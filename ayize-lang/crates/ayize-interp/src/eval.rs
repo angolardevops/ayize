@@ -392,6 +392,10 @@ pub fn slice_bounds(
 /// em silêncio.
 #[inline(never)]
 pub(crate) fn slice_value(b: &Value, lo: Option<i64>, hi: Option<i64>, inclusive: bool) -> EvalResult<Value> {
+    if crate::tensor_index::is_indexable_tensor(b) {
+        // Num tensor, a fatia é do eixo 0 (AEP-0047 §1).
+        return crate::tensor_index::subscript(b, &[ayize_stdlib::linalg::Sub::Range(lo, hi, inclusive)]);
+    }
     slice_of(b, lo, hi, inclusive).map_err(|(code, m)| rt(code, m))
 }
 
@@ -417,7 +421,7 @@ pub(crate) fn slice_of(b: &Value, lo: Option<i64>, hi: Option<i64>, inclusive: b
         }
         other => Err((
             Code::E0503,
-            format!("a {} cannot be sliced: `[a..b]` is for list, string and bytes", type_name(other)),
+            format!("a {} cannot be sliced: `[a..b]` is for list, string, bytes, Tensor and Var", type_name(other)),
         )),
     }
 }
@@ -425,6 +429,10 @@ pub(crate) fn slice_of(b: &Value, lo: Option<i64>, hi: Option<i64>, inclusive: b
 /// `b[i]`.
 #[inline(never)]
 pub(crate) fn index_value(b: &Value, i: &Value) -> EvalResult<Value> {
+    if crate::tensor_index::is_indexable_tensor(b) {
+        let i = crate::tensor_index::sub_int(i)?;
+        return crate::tensor_index::subscript(b, &[ayize_stdlib::linalg::Sub::At(i)]);
+    }
     let wide = if matches!(b, Value::Map(_)) { None } else { num::index(i) };
     let i = wide.as_ref().unwrap_or(i);
     match (b, i) {
@@ -854,6 +862,13 @@ pub(crate) fn for_items(iterable: Value, vars: usize) -> EvalResult<Vec<Value>> 
             })
             .collect(),
         Value::Set(s) => s.borrow().to_vec(),
+        // Um `Loader` dá os lotes da época 0 (`l.epoch(e)` escolhe outra) (AEP-0046 §1).
+        Value::Object { ref type_name, ref data } if type_name.as_str() == "Loader" => {
+            match data.downcast_ref::<ayize_stdlib::loader::Loader>() {
+                Some(l) => crate::modules::loader_epoch_batches(l, 0),
+                None => return Err(rt(Code::E0504, "bad Loader")),
+            }
+        }
         // Deque: snapshot da frente para trás (mutá-la no corpo não afecta a volta).
         Value::Object { ref type_name, ref data } if type_name.as_str() == "Deque" => {
             match data.downcast_ref::<crate::ds::DequeCell>() {
@@ -863,7 +878,7 @@ pub(crate) fn for_items(iterable: Value, vars: usize) -> EvalResult<Vec<Value>> 
         }
         other => {
             return Err(rt(Code::E0504,
-                format!("`for` only iterates over lists, maps, sets, bytes, deques and iterators, but this is {}", type_name(&other)),
+                format!("`for` only iterates over lists, maps, sets, bytes, deques, loaders and iterators, but this is {}", type_name(&other)),
             ))
         }
     })

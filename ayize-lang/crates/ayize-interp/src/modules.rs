@@ -69,6 +69,9 @@ pub fn load_module(name: &str) -> Option<Value> {
             &[("gc", runtime_gc), ("prometheus", runtime_prometheus), ("stats", runtime_stats)],
         )),
         "trace" => Some(module("trace", &[("span", trace_span)])),
+        // O formato de `"${x:.2f}"` no executável nativo (a ponte chama-o pelo nome; não é
+        // para importar).
+        "__fmt" => Some(module("__fmt", &[("format", fmt_format)])),
         "error" => Some(module("error", &[("new", error_new), ("wrap", error_wrap)])),
         "task" => Some(module("task", &[("guard", task_guard), ("scope", task_scope)])),
         "context" => Some(module(
@@ -254,6 +257,10 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("device", la_device),
                 ("gpu_threshold", la_gpu_threshold),
                 ("set_gpu_threshold", la_set_gpu_threshold),
+                ("cat", la_cat),
+                ("stack", la_stack),
+                ("tril", la_tril),
+                ("triu", la_triu),
             ],
         )),
         "data" => Some(module(
@@ -277,6 +284,7 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("stream",     data_stream_jsonl),
                 ("from_jsonl", data_stream_jsonl),
                 ("dataset",    data_dataset),
+                ("loader",     data_loader),
                 ("example",    data_example),
             ],
         )),
@@ -505,6 +513,7 @@ pub fn load_module(name: &str) -> Option<Value> {
             "nn",
             &[
                 ("param", nn_param),
+                ("stack", nn_stack),
                 ("sum", heavy_nn::nn_sum),
                 ("matmul", nn_matmul),
                 ("add", heavy_nn::nn_add),
@@ -709,6 +718,7 @@ fn call_method_inner(
             data.downcast_ref::<crate::bytes::BuilderCell>().map(|b| crate::bytes::builder_method(b, method, args))
         }
         "Iter" => Some(crate::fp::iter_method(data, method, args)),
+        "Loader" => data.clone().downcast::<ayize_stdlib::loader::Loader>().ok().map(|l| loader_method(&l, method, args)),
         "Deque" => data.downcast_ref::<crate::ds::DequeCell>().map(|d| {
             let track = (method.starts_with("push") || method.starts_with("extend"))
                 && args.iter().any(|a| crate::gc::tracks_in(data, a));
@@ -1198,6 +1208,16 @@ fn emit(level: ayize_stdlib::log::Level, args: &[Value]) -> Result<Value, String
     let refs: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     ayize_stdlib::log::log(level, msg, &refs);
     Ok(Value::Nil)
+}
+
+/// `__fmt.format(v, spec)`: o `"${v:spec}"` compilado (AEP-0048, §1).
+fn fmt_format(args: &[Value]) -> Result<Value, String> {
+    let [v, Value::Str(raw)] = args else {
+        return Err(crate::codes::err(Code::E0533, "__fmt.format(value, spec)"));
+    };
+    let spec = ayize_parser::fmtspec::parse(raw)
+        .map_err(|(_, why)| crate::codes::err(Code::E0562, format!("invalid format `{raw}`: {why}")))?;
+    crate::value::format_with(v, &spec).map(|s| Value::Str(Rc::new(s))).map_err(|m| crate::codes::err(Code::E0531, m))
 }
 
 fn log_info(args: &[Value]) -> Result<Value, String> {
@@ -4345,6 +4365,10 @@ fn tensor_method_inner(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[V
         "softmax" => Ok(obj("Tensor", linalg::softmax(t))),
         "argmax" => Ok(Value::Int(linalg::argmax(t) as i64)),
         "is_finite" => Ok(Value::Bool(t.data.iter().all(|x| x.is_finite()))),
+        // AEP-0047: o triângulo de um tensor 2-D, e o tipo dos elementos (hoje, sempre f64).
+        "tril" => tensor(linalg::tri_keep(t, tri_k(args, "tril")?, true)),
+        "triu" => tensor(linalg::tri_keep(t, tri_k(args, "triu")?, false)),
+        "dtype" => Ok(Value::Str(Rc::new("f64".to_string()))),
         _ => Err(format!("Tensor has no method `{method}`")),
     }
 }
@@ -8110,6 +8134,162 @@ fn dataset_method(d: &AyizeDataset, method: &str, args: &[Value]) -> Result<Valu
     }
 }
 
+
+/// `data.loader(fonte, seq_len, batch_size:, stride:, shuffle:, seed:, drop_last:)` (AEP-0046 §1).
+/// A fonte é uma `list<int>` (um corpus) ou os documentos, numa lista ou num `Iter` de `list<int>`.
+fn data_loader(args: &[Value]) -> Result<Value, String> {
+    use crate::value::type_name;
+    const WHAT: &str = "data.loader";
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["seq_len", "batch_size", "stride", "shuffle", "seed", "drop_last"], WHAT)?;
+    if pos.len() > 2 {
+        return Err(crate::codes::err(
+            Code::E0533,
+            format!("{WHAT} takes the source and seq_len by position, and the rest by name, as in {WHAT}(ids, 64, batch_size: 8)"),
+        ));
+    }
+    let source = pos.first().ok_or_else(|| {
+        crate::codes::err(Code::E0533, format!("{WHAT} expects a source and a seq_len, as in {WHAT}(ids, seq_len: 64)"))
+    })?;
+    let int_of = |name: &str, v: &Value| match v {
+        Value::Int(n) => Ok(*n),
+        other => Err(crate::codes::err(Code::E0531, format!("{WHAT}: `{name}` is an int, got {}", type_name(other)))),
+    };
+    let bool_of = |name: &str| match kw.get(name) {
+        None => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(other) => Err(crate::codes::err(Code::E0531, format!("{WHAT}: `{name}` is a bool, got {}", type_name(other)))),
+    };
+    let seq_len = match (pos.get(1), kw.get("seq_len")) {
+        (Some(_), Some(_)) => return Err(crate::codes::err(Code::E0533, format!("{WHAT}: `seq_len` is given twice"))),
+        (Some(v), None) | (None, Some(v)) => int_of("seq_len", v)?,
+        (None, None) => {
+            return Err(crate::codes::err(Code::E0533, format!("{WHAT} needs a seq_len, as in {WHAT}(ids, seq_len: 64)")))
+        }
+    };
+    let batch_size = kw.get("batch_size").map(|v| int_of("batch_size", v)).transpose()?.unwrap_or(1);
+    let stride = match kw.get("stride") {
+        None | Some(Value::Nil) => None,
+        Some(v) => Some(int_of("stride", v)?),
+    };
+    let seed = kw.get("seed").map(|v| int_of("seed", v)).transpose()?.unwrap_or(0);
+    let ids = |v: &Value, at: &str| -> Result<Vec<i64>, String> {
+        let Value::List(xs) = v else {
+            return Err(crate::codes::err(Code::E0531, format!("{WHAT}: {at} is a list<int>, got {}", type_name(v))));
+        };
+        xs.borrow()
+            .iter()
+            .map(|x| match x {
+                Value::Int(n) => Ok(*n),
+                other => Err(crate::codes::err(
+                    Code::E0531,
+                    format!("{WHAT}: {at} holds token ids (int), got {}", type_name(other)),
+                )),
+            })
+            .collect()
+    };
+    let docs: Vec<Vec<i64>> = match source {
+        // Um corpus: uma lista de ids, ou de documentos (listas de ids).
+        Value::List(xs) if xs.borrow().first().is_some_and(|x| matches!(x, Value::List(_))) => {
+            let xs = xs.borrow().clone();
+            xs.iter().enumerate().map(|(i, d)| ids(d, &format!("document {i}"))).collect::<Result<_, _>>()?
+        }
+        Value::List(_) => vec![ids(source, "the source")?],
+        Value::Object { type_name: t, .. } if t.as_str() == "Iter" => {
+            let mut docs = Vec::new();
+            crate::fp::drain(source, WHAT, |d| {
+                let at = format!("document {}", docs.len());
+                docs.push(ids(&d, &at)?);
+                Ok(())
+            })?;
+            docs
+        }
+        other => {
+            return Err(crate::codes::err(
+                Code::E0531,
+                format!("{WHAT}: the source is a list<int>, or documents in a list or an Iter, got {}", type_name(other)),
+            ))
+        }
+    };
+    let l = ayize_stdlib::loader::Loader::new(
+        docs,
+        seq_len,
+        batch_size,
+        stride,
+        bool_of("shuffle")?,
+        seed,
+        bool_of("drop_last")?,
+    )?;
+    Ok(obj("Loader", l))
+}
+
+/// Um lote: a lista dos pares `(x, y)`.
+fn loader_batch(l: &ayize_stdlib::loader::Loader, order: &[usize], b: usize) -> Value {
+    let ints = |xs: Vec<i64>| Value::list(xs.into_iter().map(Value::Int).collect::<Vec<_>>());
+    let pairs: Vec<Value> =
+        l.batch(order, b).into_iter().map(|(x, y)| Value::Tuple(Rc::new(vec![ints(x), ints(y)]))).collect();
+    Value::list(pairs)
+}
+
+/// Os lotes de uma época, pela ordem dessa época.
+pub(crate) fn loader_epoch_batches(l: &ayize_stdlib::loader::Loader, epoch: i64) -> Vec<Value> {
+    let order = l.order(epoch);
+    (0..l.len()).map(|b| loader_batch(l, &order, b)).collect()
+}
+
+/// `l.epoch(e)`, `l.len()`, `l.examples()`, e os campos de configuração.
+fn loader_method(l: &Rc<ayize_stdlib::loader::Loader>, method: &str, args: &[Value]) -> Result<Value, String> {
+    let none = |m: &str| {
+        if args.is_empty() {
+            Ok(())
+        } else {
+            Err(crate::codes::err(Code::E0533, format!("Loader.{m}() takes no arguments, got {}", args.len())))
+        }
+    };
+    let int = |n: usize| Value::Int(i64::try_from(n).unwrap_or(i64::MAX));
+    match method {
+        "epoch" => {
+            let e = match args {
+                [Value::Int(e)] if *e >= 0 => *e,
+                [Value::Int(e)] => {
+                    return Err(crate::codes::err(Code::E0562, format!("Loader.epoch: the epoch is >= 0, got {e}")))
+                }
+                [other] => {
+                    return Err(crate::codes::err(
+                        Code::E0531,
+                        format!("Loader.epoch: the epoch is an int, got {}", crate::value::type_name(other)),
+                    ))
+                }
+                _ => {
+                    return Err(crate::codes::err(
+                        Code::E0533,
+                        format!("Loader.epoch takes 1 argument (the epoch), got {}", args.len()),
+                    ))
+                }
+            };
+            // Os lotes copiam-se só quando o ciclo os pede.
+            let l = l.clone();
+            let order = l.order(e);
+            let mut b = 0;
+            Ok(crate::fp::iter_source(move || {
+                if b >= l.len() {
+                    return Ok(None);
+                }
+                b += 1;
+                Ok(Some(loader_batch(&l, &order, b - 1)))
+            }))
+        }
+        "len" => none("len").map(|_| int(l.len())),
+        "examples" => none("examples").map(|_| int(l.examples())),
+        "seq_len" => none("seq_len").map(|_| int(l.seq_len)),
+        "batch_size" => none("batch_size").map(|_| int(l.batch_size)),
+        other => Err(crate::codes::err(
+            Code::E0542,
+            format!("Loader has no method `{other}` (try epoch/len/examples/seq_len/batch_size)"),
+        )),
+    }
+}
+
 /// `data.example(input: [...], label: n)` → um exemplo (struct com `input`/`label`).
 fn data_example(args: &[Value]) -> Result<Value, String> {
     let (pos, kw) = extract_kwargs(args);
@@ -9421,45 +9601,13 @@ fn nn_dropout(args: &[Value]) -> Result<Value, String> {
 
 /// `nn.cat(partes, axis)` — nesta fase só `axis: 1` (colunas); o AEP-0047 generaliza.
 fn nn_cat(args: &[Value]) -> Result<Value, String> {
-    let (pos, kw) = extract_kwargs(args);
-    kw_check(&kw, &["axis"], "nn.cat")?;
-    let parts: Vec<Var> = match pos.first() {
-        Some(Value::List(xs)) => {
-            let mut out = Vec::new();
-            for x in xs.borrow().iter() {
-                match x {
-                    Value::Object { data, .. } => match data.downcast_ref::<Var>() {
-                        Some(v) => out.push(v.clone()),
-                        None => return Err(crate::codes::err(Code::E0531, "cat expects a list of Var")),
-                    },
-                    _ => return Err(crate::codes::err(Code::E0531, "cat expects a list of Var")),
-                }
-            }
-            out
-        }
-        _ => return Err(crate::codes::err(Code::E0531, "cat expects a list of Var")),
-    };
-    let axis = kw_index(&kw, "axis", pos, 1, None, "nn.cat")?;
-    if axis != 1 {
-        return Err(crate::codes::err(
-            Code::E0562,
-            format!("cat: only axis: 1 (columns) is supported for now, got axis: {axis} (AEP-0047 adds the others)"),
-        ));
+    // Qualquer eixo (AEP-0047): as outras dimensões têm de ser iguais, senão E0562 com as formas.
+    let (items, axis) = list_and_axis(args, "nn.cat")?;
+    let vs: Vec<Var> = objects_of::<Var>(&items, "Var", "nn.cat")?.into_iter().cloned().collect();
+    if vs.is_empty() {
+        return Err(crate::codes::err(Code::E0562, "nn.cat: the list of Vars is empty"));
     }
-    if parts.is_empty() {
-        return Err(crate::codes::err(Code::E0562, "cat: the list of parts must not be empty"));
-    }
-    let (rows, _) = var_2d(&parts[0], "cat: part 0")?;
-    for (i, p) in parts.iter().enumerate() {
-        let (r, _) = var_2d(p, &format!("cat: part {i}"))?;
-        if r != rows {
-            return Err(crate::codes::err(
-                Code::E0562,
-                format!("cat on axis 1: every part needs {rows} rows, but part {i} has shape {:?}", p.shape()),
-            ));
-        }
-    }
-    Ok(obj("Var", ag::concat_cols(&parts)))
+    ag::cat_axis(&vs, axis).map(|v| obj("Var", v))
 }
 
 /// `nn.slice(x, start, end, axis = 1)` — colunas (ou, com `axis: 0`, linhas) `start..end`.
@@ -9562,6 +9710,98 @@ fn nn_adam(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Adam", std::cell::RefCell::new(ayize_stdlib::optim::Adam::new(params, lr))))
 }
 
+/// O `k` de `tril`/`triu` (a diagonal; omisso, 0).
+fn tri_k(args: &[Value], what: &str) -> Result<i64, String> {
+    match args {
+        [] => Ok(0),
+        [Value::Int(k)] => Ok(*k),
+        [other] => Err(crate::codes::err(Code::E0531, format!("{what}: the diagonal `k` is an int, got {}", crate::value::type_name(other)))),
+        _ => Err(crate::codes::err(Code::E0533, format!("{what} takes at most 1 argument (k), got {}", args.len()))),
+    }
+}
+
+/// Os argumentos de `cat`/`stack`: a lista e o eixo, por posição ou `axis:`, obrigatório e >= 0.
+fn list_and_axis(args: &[Value], what: &str) -> Result<(Vec<Value>, usize), String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["axis"], what)?;
+    let items = match pos.first() {
+        Some(Value::List(xs)) => xs.borrow().to_vec(),
+        Some(other) => return Err(crate::codes::err(Code::E0531, format!("{what} expects a list, got {}", crate::value::type_name(other)))),
+        None => return Err(crate::codes::err(Code::E0533, format!("{what} expects a list and an axis, as in {what}([a, b], axis: 0)"))),
+    };
+    let axis = match (pos.get(1), kw.get("axis")) {
+        (Some(_), Some(_)) => return Err(crate::codes::err(Code::E0533, format!("{what}: the axis is given twice"))),
+        (Some(a), None) | (None, Some(a)) => a,
+        (None, None) => return Err(crate::codes::err(Code::E0533, format!("{what} needs an axis, as in {what}([a, b], axis: 0)"))),
+    };
+    let axis = match axis {
+        Value::Int(n) => usize::try_from(*n).map_err(|_| crate::codes::err(Code::E0562, format!("{what}: the axis is >= 0, got {n} (there are no negative axes)")))?,
+        other => return Err(crate::codes::err(Code::E0531, format!("{what}: the axis is an int, got {}", crate::value::type_name(other)))),
+    };
+    if pos.len() > 2 {
+        return Err(crate::codes::err(Code::E0533, format!("{what} takes a list and an axis, got {} arguments", pos.len())));
+    }
+    Ok((items, axis))
+}
+
+/// Os objectos `T` de uma lista (`Tensor` ou `Var`), ou E0531 com a posição do que não é.
+fn objects_of<'a, T: 'static>(items: &'a [Value], ty: &str, what: &str) -> Result<Vec<&'a T>, String> {
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, v)| match v {
+            Value::Object { data, .. } => data.downcast_ref::<T>(),
+            _ => None,
+        }
+        .ok_or_else(|| crate::codes::err(Code::E0531, format!("{what}: item {i} is a {}, not a {ty}", crate::value::type_name(&items[i])))))
+        .collect()
+}
+
+/// `linalg.cat(ts, axis)`: junta tensores num eixo que existe (AEP-0047).
+fn la_cat(args: &[Value]) -> Result<Value, String> {
+    let (items, axis) = list_and_axis(args, "linalg.cat")?;
+    let ts = objects_of::<ayize_stdlib::linalg::Tensor>(&items, "Tensor", "linalg.cat")?;
+    ayize_stdlib::linalg::cat(&ts, axis).map(|t| obj("Tensor", t))
+}
+
+/// `linalg.stack(ts, axis)`: empilha tensores da mesma forma num eixo novo.
+fn la_stack(args: &[Value]) -> Result<Value, String> {
+    let (items, axis) = list_and_axis(args, "linalg.stack")?;
+    let ts = objects_of::<ayize_stdlib::linalg::Tensor>(&items, "Tensor", "linalg.stack")?;
+    ayize_stdlib::linalg::stack(&ts, axis).map(|t| obj("Tensor", t))
+}
+
+/// `nn.stack(vs, axis)`: o `stack` diferenciável.
+fn nn_stack(args: &[Value]) -> Result<Value, String> {
+    let (items, axis) = list_and_axis(args, "nn.stack")?;
+    let vs: Vec<Var> = objects_of::<Var>(&items, "Var", "nn.stack")?.into_iter().cloned().collect();
+    ag::stack_axis(&vs, axis).map(|v| obj("Var", v))
+}
+
+/// `linalg.tril(n, k)` / `linalg.triu(n, k)`: a máscara `n × n` (a causal é `linalg.tril(T)`).
+fn la_tri(args: &[Value], lower: bool) -> Result<Value, String> {
+    let what = if lower { "linalg.tril" } else { "linalg.triu" };
+    let n = match args.first() {
+        Some(Value::Int(n)) if *n >= 0 => *n as usize,
+        Some(Value::Int(n)) => return Err(crate::codes::err(Code::E0562, format!("{what}: the size is >= 0, got {n}"))),
+        Some(other) => return Err(crate::codes::err(Code::E0531, format!("{what}: the size is an int, got {}", crate::value::type_name(other)))),
+        None => return Err(crate::codes::err(Code::E0533, format!("{what} expects a size, as in {what}(4)"))),
+    };
+    if n > 46_340 {
+        return Err(crate::codes::err(Code::E0534, format!("{what}({n}) would have {} elements", n as u128 * n as u128)));
+    }
+    let k = tri_k(&args[1..], what)?;
+    Ok(obj("Tensor", ayize_stdlib::linalg::tri_mask(n, k, lower)))
+}
+
+fn la_tril(args: &[Value]) -> Result<Value, String> {
+    la_tri(args, true)
+}
+
+fn la_triu(args: &[Value]) -> Result<Value, String> {
+    la_tri(args, false)
+}
+
 fn var_method(v: &Var, method: &str, _args: &[Value]) -> Result<Value, String> {
     match method {
         "value" => { let t = v.value(); gpu_fault_check()?; Ok(obj("Tensor", t)) }
@@ -9593,8 +9833,11 @@ fn var_method(v: &Var, method: &str, _args: &[Value]) -> Result<Value, String> {
                 t.data.iter().map(|f| Value::Float(*f)).collect()
             ))
         }
+        "tril" => Ok(obj("Var", ag::tri_keep(v, tri_k(_args, "tril")?, true)?)),
+        "triu" => Ok(obj("Var", ag::tri_keep(v, tri_k(_args, "triu")?, false)?)),
+        "dtype" => Ok(Value::Str(Rc::new("f64".to_string()))),
         other => Err(crate::codes::err(Code::E0542,
-            format!("Var has no method `{other}` (try value/grad/shape/to_list/zero_grad/set_value/numel)"))),
+            format!("Var has no method `{other}` (try value/grad/shape/to_list/zero_grad/set_value/numel/tril/triu/dtype)"))),
     }
 }
 

@@ -1048,6 +1048,206 @@ pub fn arange(n: usize, start: f64, step: f64) -> Tensor {
     Tensor { shape: vec![n], data: (0..n).map(|i| start + step * i as f64).collect() }
 }
 
+/// Um componente de `t[…]` como o programa o escreveu (AEP-0047 §1): uma posição, ou um
+/// intervalo com os limites que tiver (`None` = o princípio ou o fim) e se é `..=`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Sub {
+    At(i64),
+    Range(Option<i64>, Option<i64>, bool),
+}
+
+/// Um componente de `t[…]` já dentro do eixo: uma posição, ou `[início, fim)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Pick {
+    At(usize),
+    Span(usize, usize),
+}
+
+fn show_shape(shape: &[usize]) -> String {
+    format!("[{}]", shape.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(", "))
+}
+
+/// Confere os componentes de `t[…]` contra a forma, eixo a eixo. Mais componentes do que eixos é
+/// E0562; uma posição ou uma fatia fora do eixo é E0502. Não há índices negativos nem cortes
+/// silenciosos: `t[-1]` e `t[0..99]` num eixo de 3 são erros.
+pub fn resolve_subs(shape: &[usize], subs: &[Sub]) -> Result<Vec<Pick>, String> {
+    if subs.len() > shape.len() {
+        return Err(err(
+            Code::E0562,
+            format!("the index has {} components, but the tensor has {} axes (shape {})", subs.len(), shape.len(), show_shape(shape)),
+        ));
+    }
+    subs.iter()
+        .zip(shape)
+        .enumerate()
+        .map(|(axis, (sub, &len))| match *sub {
+            Sub::At(i) => match usize::try_from(i) {
+                Ok(u) if u < len => Ok(Pick::At(u)),
+                _ => {
+                    let hint = if i < 0 && len > 0 { format!("; there are no negative indices: the last is {}", len - 1) } else { String::new() };
+                    Err(err(
+                        Code::E0502,
+                        format!("index {i} out of range for axis {axis} of a tensor of shape {} (0..{len}){hint}", show_shape(shape)),
+                    ))
+                }
+            },
+            Sub::Range(lo, hi, inclusive) => {
+                let start = lo.unwrap_or(0);
+                let end = match hi {
+                    Some(h) if inclusive => h.checked_add(1),
+                    Some(h) => Some(h),
+                    None => i64::try_from(len).ok(),
+                };
+                match (usize::try_from(start), end.map(usize::try_from)) {
+                    (Ok(a), Some(Ok(e))) if a <= e && e <= len => Ok(Pick::Span(a, e)),
+                    (a, e) => {
+                        let show = |x: Option<i64>| x.map_or(String::new(), |n| n.to_string());
+                        let dots = if inclusive { "..=" } else { ".." };
+                        let backwards = matches!((a, e), (Ok(a), Some(Ok(e))) if a > e && a <= len);
+                        let why = if backwards { "starts after it ends" } else { "out of range" };
+                        Err(err(
+                            Code::E0502,
+                            format!(
+                                "slice {}{dots}{} {why} for axis {axis} of a tensor of shape {} (0..={len})",
+                                show(lo),
+                                show(hi),
+                                show_shape(shape)
+                            ),
+                        ))
+                    }
+                }
+            }
+        })
+        .collect()
+}
+
+/// A forma de `t[picks]` e, por ordem, a posição em `t.data` de cada elemento do resultado. Um
+/// eixo com `At` sai da forma; um eixo sem componente fica inteiro. Com todos os eixos em `At`, a
+/// forma é `[]` (um elemento).
+pub fn pick_plan(shape: &[usize], picks: &[Pick]) -> (Vec<usize>, Vec<usize>) {
+    let st = strides_of(shape);
+    // Por eixo: o início e quantos se tiram, e se o eixo fica no resultado.
+    let axes: Vec<(usize, usize, bool)> = (0..shape.len())
+        .map(|d| match picks.get(d) {
+            Some(Pick::At(i)) => (*i, 1, false),
+            Some(Pick::Span(a, e)) => (*a, e - a, true),
+            None => (0, shape[d], true),
+        })
+        .collect();
+    let out_shape: Vec<usize> = axes.iter().filter(|a| a.2).map(|a| a.1).collect();
+    let n: usize = axes.iter().map(|a| a.1).product();
+    let mut offsets = Vec::with_capacity(n);
+    let mut coord = vec![0usize; shape.len()];
+    for _ in 0..n {
+        offsets.push(coord.iter().zip(&axes).zip(&st).map(|((c, a), s)| (c + a.0) * s).sum());
+        // O contador: o último eixo anda mais depressa.
+        for d in (0..shape.len()).rev() {
+            coord[d] += 1;
+            if coord[d] < axes[d].1 {
+                break;
+            }
+            coord[d] = 0;
+        }
+    }
+    (out_shape, offsets)
+}
+
+/// `t[picks]`: uma cópia (o tensor não tem *strides*). Com todos os eixos em `At`, a forma é `[]`.
+pub fn pick(t: &Tensor, picks: &[Pick]) -> Tensor {
+    let (shape, offsets) = pick_plan(&t.shape, picks);
+    Tensor { shape, data: offsets.iter().map(|&o| t.data[o]).collect() }
+}
+
+/// Junta `ts` no eixo `axis`, que tem de existir; as outras dimensões têm de ser iguais (E0562).
+pub fn cat(ts: &[&Tensor], axis: usize) -> Result<Tensor, String> {
+    let first = ts.first().ok_or_else(|| err(Code::E0562, "cat: the list of tensors is empty"))?;
+    let nd = first.shape.len();
+    if axis >= nd {
+        return Err(err(Code::E0562, format!("cat: axis {axis} does not exist in a tensor of shape {}", show_shape(&first.shape))));
+    }
+    for (k, t) in ts.iter().enumerate() {
+        let same = t.shape.len() == nd && (0..nd).all(|d| d == axis || t.shape[d] == first.shape[d]);
+        if !same {
+            return Err(err(
+                Code::E0562,
+                format!(
+                    "cat: tensor {k} has shape {}, but on axis {axis} only that dimension may differ from {}",
+                    show_shape(&t.shape),
+                    show_shape(&first.shape)
+                ),
+            ));
+        }
+    }
+    let outer: usize = first.shape[..axis].iter().product();
+    let inner: usize = first.shape[axis + 1..].iter().product();
+    let mut shape = first.shape.clone();
+    shape[axis] = ts.iter().map(|t| t.shape[axis]).sum();
+    let mut data = Vec::with_capacity(shape.iter().product());
+    for o in 0..outer {
+        for t in ts {
+            let block = t.shape[axis] * inner;
+            data.extend_from_slice(&t.data[o * block..(o + 1) * block]);
+        }
+    }
+    Ok(Tensor { shape, data })
+}
+
+/// Empilha `ts`, todos da mesma forma, num eixo novo na posição `axis` (`0..=rank`).
+pub fn stack(ts: &[&Tensor], axis: usize) -> Result<Tensor, String> {
+    let first = ts.first().ok_or_else(|| err(Code::E0562, "stack: the list of tensors is empty"))?;
+    if axis > first.shape.len() {
+        return Err(err(
+            Code::E0562,
+            format!("stack: axis {axis} is past the new rank {} of shape {}", first.shape.len() + 1, show_shape(&first.shape)),
+        ));
+    }
+    if let Some((k, t)) = ts.iter().enumerate().find(|(_, t)| t.shape != first.shape) {
+        return Err(err(
+            Code::E0562,
+            format!("stack: tensor {k} has shape {}, but stack needs equal shapes ({})", show_shape(&t.shape), show_shape(&first.shape)),
+        ));
+    }
+    let mut shape = first.shape.clone();
+    shape.insert(axis, 1);
+    let lifted: Vec<Tensor> = ts.iter().map(|t| Tensor { shape: shape.clone(), data: t.data.clone() }).collect();
+    cat(&lifted.iter().collect::<Vec<_>>(), axis)
+}
+
+/// A máscara `n × n` com uns em `j <= i + k` (`lower`, o `tril`) ou em `j >= i + k` (o `triu`).
+/// A máscara causal de uma atenção é `tri_mask(T, 0, true)`.
+pub fn tri_mask(n: usize, k: i64, lower: bool) -> Tensor {
+    let mut data = vec![0.0; n * n];
+    for i in 0..n {
+        for j in 0..n {
+            let (i, j) = (i as i64, j as i64);
+            let keep = if lower { j <= i + k } else { j >= i + k };
+            if keep {
+                data[(i * n as i64 + j) as usize] = 1.0;
+            }
+        }
+    }
+    Tensor { shape: vec![n, n], data }
+}
+
+/// `t.tril(k)` / `t.triu(k)`: um tensor 2-D com zeros fora do triângulo.
+pub fn tri_keep(t: &Tensor, k: i64, lower: bool) -> Result<Tensor, String> {
+    let what = if lower { "tril" } else { "triu" };
+    let [r, c] = t.shape[..] else {
+        return Err(err(Code::E0562, format!("{what}: needs a 2-D tensor, got shape {}", show_shape(&t.shape))));
+    };
+    let mut out = t.clone();
+    for i in 0..r {
+        for j in 0..c {
+            let (ii, jj) = (i as i64, j as i64);
+            let keep = if lower { jj <= ii + k } else { jj >= ii + k };
+            if !keep {
+                out.data[i * c + j] = 0.0;
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Sub-região `[start, end)` ao longo de um eixo (cópia). Os outros eixos ficam inteiros.
 pub fn slice(a: &Tensor, axis: usize, start: usize, end: usize) -> Result<Tensor, String> {
     if axis >= a.shape.len() {

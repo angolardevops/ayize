@@ -112,6 +112,7 @@ define_codes! {
     (E0620, "the process ended in the middle of a test (`os.exit`, a crash, or a memory limit)"),
     (E0623, "`@pure` function that changes a value, does I/O, or uses something that is not pure"),
     (E0621, "a test left spawned tasks blocked or still running"),
+    (E0622, "invalid `const`: not a constant expression, a name reused, or a float as a match pattern"),
     (E0590, "regex: unexpected character"),
     (E0591, "regex: unbalanced `(`"),
     (E0592, "regex: trailing `\\`"),

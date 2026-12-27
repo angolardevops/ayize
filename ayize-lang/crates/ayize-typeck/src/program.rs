@@ -691,6 +691,12 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
                 collect_names_expr(e, names);
             }
         }
+        Expr::MultiIndex { base, items } => {
+            collect_names_expr(base, names);
+            for e in items.iter().flat_map(|s| s.exprs()) {
+                collect_names_expr(e, names);
+            }
+        }
         Expr::List(items) | Expr::Tuple(items) | Expr::SetLit(items) => {
             for it in items {
                 collect_names_expr(it, names);
@@ -712,7 +718,7 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
         }
         Expr::Interp(parts) => {
             for p in parts {
-                if let ayize_parser::ast::InterpPart::Expr(e) = p {
+                if let ayize_parser::ast::InterpPart::Expr(e, _) = p {
                     collect_names_expr(e, names);
                 }
             }
@@ -1164,6 +1170,12 @@ fn assigns_expr<'a>(e: &'a Expr, acc: &mut Assigns<'a>) {
                 assigns_expr(e, acc);
             }
         }
+        Expr::MultiIndex { base, items } => {
+            assigns_expr(base, acc);
+            for e in items.iter().flat_map(|s| s.exprs()) {
+                assigns_expr(e, acc);
+            }
+        }
         Expr::List(items) | Expr::Tuple(items) | Expr::SetLit(items) => {
             for it in items {
                 assigns_expr(it, acc);
@@ -1184,7 +1196,7 @@ fn assigns_expr<'a>(e: &'a Expr, acc: &mut Assigns<'a>) {
         }
         Expr::Interp(parts) => {
             for p in parts {
-                if let ayize_parser::ast::InterpPart::Expr(e) = p {
+                if let ayize_parser::ast::InterpPart::Expr(e, _) = p {
                     assigns_expr(e, acc);
                 }
             }
@@ -1258,6 +1270,12 @@ fn scan_matches(e: &Expr, env: &TypeEnv, sp: &Span, out: &mut Vec<TypeDiag>) {
         Expr::Slice { base, start, end, .. } => {
             scan_matches(base, env, sp, out);
             for e in [start, end].into_iter().flatten() {
+                scan_matches(e, env, sp, out);
+            }
+        }
+        Expr::MultiIndex { base, items } => {
+            scan_matches(base, env, sp, out);
+            for e in items.iter().flat_map(|s| s.exprs()) {
                 scan_matches(e, env, sp, out);
             }
         }

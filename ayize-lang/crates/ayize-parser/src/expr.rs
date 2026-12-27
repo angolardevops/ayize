@@ -27,6 +27,7 @@ pub(crate) fn keyword_text(t: &Token) -> Option<&'static str> {
         Token::Select => "select",
         Token::Contract => "contract",
         Token::Enum => "enum",
+        Token::Const => "const",
         Token::Type => "type",
         Token::Import => "import",
         Token::True => "true",
@@ -67,6 +68,8 @@ enum Bracket {
     Index(Box<Expr>),
     /// O início, o fim (omissos = princípio, fim) e se `..=`.
     Slice(Option<Box<Expr>>, Option<Box<Expr>>, bool),
+    /// Mais de um componente: `t[i, a..b]`.
+    Many(Vec<Subscript>),
 }
 
 /// Força de ligação dos operadores binários: `(esquerda, direita)`.
@@ -234,9 +237,14 @@ impl Parser {
                 h = self.wrap_height(h)?;
                 continue;
             }
-            // `xs[a..]`: um `..` logo antes de `]` é uma fatia aberta, que o `[` resolve.
+            // `xs[a..]`: um `..` logo antes de `]` é uma fatia aberta, que o `[` resolve; num índice
+            // de vários componentes (`t[a.., 0]`), também antes de `,`.
             if matches!(tok, Token::DotDot | Token::DotDotEq)
-                && matches!(self.toks.get(self.pos + 1), Some((Token::RBracket, _)))
+                && match self.toks.get(self.pos + 1) {
+                    Some((Token::RBracket, _)) => true,
+                    Some((Token::Comma, _)) => self.in_subscript,
+                    _ => false,
+                }
             {
                 break;
             }
@@ -283,36 +291,58 @@ impl Parser {
         Ok(left)
     }
 
-    /// O que vem dentro de `base[…]`, depois do `[`: um índice, ou os limites de uma fatia
-    /// (AEP-0048 §3). Consome o `]`.
+    /// O que vem dentro de `base[…]`, depois do `[`: um índice, os limites de uma fatia (AEP-0048
+    /// §3) ou, com vírgulas, um componente por eixo (AEP-0047 §1). Consome o `]`.
     fn parse_index_or_slice(&mut self) -> Result<Bracket, ParseError> {
-        let open = |p: &Self| matches!(p.peek(), Some(Token::DotDot | Token::DotDotEq));
-        let r = if open(self) {
-            let inclusive = self.advance() == Some(Token::DotDotEq);
+        let saved = std::mem::replace(&mut self.in_subscript, true);
+        let r = self.parse_subscripts();
+        self.in_subscript = saved;
+        r
+    }
+
+    fn parse_subscripts(&mut self) -> Result<Bracket, ParseError> {
+        let mut items = vec![self.parse_subscript()?];
+        while self.eat(&Token::Comma) {
             if self.peek() == Some(&Token::RBracket) {
+                break; // vírgula final
+            }
+            items.push(self.parse_subscript()?);
+        }
+        self.expect(Token::RBracket)?;
+        let mut it = items.into_iter();
+        Ok(match (it.next(), it.next()) {
+            (Some(Subscript::At(e)), None) => Bracket::Index(Box::new(e)),
+            (Some(Subscript::Span { start, end, inclusive }), None) => Bracket::Slice(start, end, inclusive),
+            (first, second) => Bracket::Many(first.into_iter().chain(second).chain(it).collect()),
+        })
+    }
+
+    /// Um componente: `e`, `a..b`, `a..=b`, `a..`, `..b` ou `..`. Não consome o `,` nem o `]`.
+    fn parse_subscript(&mut self) -> Result<Subscript, ParseError> {
+        let open = |p: &Self| matches!(p.peek(), Some(Token::DotDot | Token::DotDotEq));
+        let closes = |p: &Self| matches!(p.peek(), Some(Token::RBracket | Token::Comma));
+        if open(self) {
+            let inclusive = self.advance() == Some(Token::DotDotEq);
+            if closes(self) {
                 if inclusive {
                     return Err(self.error("`..=` needs an end, as in `xs[..=b]`; for all of it, write `xs[..]`"));
                 }
-                Bracket::Slice(None, None, false)
-            } else {
-                // A força do lado direito de `..`: `xs[..n |> f]` é como `(..n) |> f`, um erro.
-                let end = self.parse_expr(RANGE_BP.1)?;
-                Bracket::Slice(None, Some(Box::new(end)), inclusive)
+                return Ok(Subscript::Span { start: None, end: None, inclusive: false });
             }
-        } else {
-            match self.parse_expr(0)? {
-                Expr::Range { start, end, inclusive } => Bracket::Slice(Some(start), Some(end), inclusive),
-                start if open(self) => {
-                    if self.advance() == Some(Token::DotDotEq) {
-                        return Err(self.error("`..=` needs an end, as in `xs[a..=b]`; to the end, write `xs[a..]`"));
-                    }
-                    Bracket::Slice(Some(Box::new(start)), None, false)
+            // A força do lado direito de `..`: `xs[..n |> f]` é como `(..n) |> f`, um erro.
+            let end = self.parse_expr(RANGE_BP.1)?;
+            return Ok(Subscript::Span { start: None, end: Some(Box::new(end)), inclusive });
+        }
+        Ok(match self.parse_expr(0)? {
+            Expr::Range { start, end, inclusive } => Subscript::Span { start: Some(start), end: Some(end), inclusive },
+            start if open(self) => {
+                if self.advance() == Some(Token::DotDotEq) {
+                    return Err(self.error("`..=` needs an end, as in `xs[a..=b]`; to the end, write `xs[a..]`"));
                 }
-                index => Bracket::Index(Box::new(index)),
+                Subscript::Span { start: Some(Box::new(start)), end: None, inclusive: false }
             }
-        };
-        self.expect(Token::RBracket)?;
-        Ok(r)
+            index => Subscript::At(index),
+        })
     }
 
     /// `>>`: dois `>` sem nada no meio.
@@ -615,8 +645,22 @@ impl Parser {
             match part {
                 StrPart::Text(t) => parts.push(InterpPart::Text(unescape(&t))),
                 StrPart::Expr(code) => {
-                    let mut toks = ayize_lexer::tokenize(&code)
-                        .map_err(|e| self.error(&format!("invalid interpolation `${{{code}}}`: {e:?}")))?;
+                    // Um formato pode ter caracteres que não são tokens (`${s:'^9}`, `${x:?}`): se a
+                    // interpolação não se lê inteira, lê-se até ao primeiro `:` que deixa uma
+                    // expressão inteira para trás, e o resto é o formato.
+                    let mut toks = match ayize_lexer::tokenize(&code) {
+                        Ok(t) => t,
+                        Err(e) => code
+                            .match_indices(':')
+                            .find_map(|(k, _)| {
+                                let mut t = ayize_lexer::tokenize(&code[..k]).ok()?;
+                                let mut probe = Parser::new(t.clone());
+                                probe.parse_expr(0).ok().filter(|_| probe.at_end())?;
+                                t.push((Token::Colon, k..k + 1));
+                                Some(t)
+                            })
+                            .ok_or_else(|| self.error(&format!("invalid interpolation `${{{code}}}`: {e:?}")))?,
+                    };
                     // O trecho foi lexado à parte: os spans saem relativos ao `${`. Desloca-os
                     // para a posição REAL na fonte, para que um diagnóstico sobre um nome dentro
                     // de `"${...}"` aponte à linha/coluna certas (antes: linha 1, coluna 0) e o
@@ -632,25 +676,30 @@ impl Parser {
                     sub.depth = self.depth;
                     sub.spelling = self.spelling.clone();
                     let expr = sub.parse_expr(0)?;
-                    // O `${...}` tem de ser UMA expressão. Antes, o que viesse depois dela era
-                    // deitado fora: `"${x:.2f}"` imprimia `x` por inteiro (AEP-0044, B2).
+                    // O `${...}` é UMA expressão, e depois dela só pode vir o `:` do formato
+                    // (AEP-0048, §1). O `:` é o primeiro fora de `()`, `[]`, `{}` e de strings,
+                    // porque o sub-parser pára nele: `"${f(x: 1)}"` continua a ser só uma chamada.
+                    let mut spec = None;
                     if !sub.at_end() {
-                        let msg = if sub.peek() == Some(&Token::Colon) {
-                            // o valor é o código até ao `:` (o span do token, menos o deslocamento)
-                            let cut = sub.cur_span().start.saturating_sub(shift).min(code.len());
-                            format!(
-                                "format specifiers are not supported in interpolation: `${{{}}}` \
-                                 (AEP-0048 proposes them); interpolate the value alone, `${{{}}}`",
-                                code.trim(),
-                                code.get(..cut).unwrap_or(&code).trim()
-                            )
-                        } else {
-                            format!("interpolation `${{{}}}` must be a single expression", code.trim())
-                        };
-                        return Err(sub.error(&msg));
+                        if sub.peek() != Some(&Token::Colon) {
+                            let msg = format!("interpolation `${{{}}}` must be a single expression", code.trim());
+                            return Err(sub.error(&msg));
+                        }
+                        // o formato é o texto depois do `:`, tal como foi escrito
+                        let colon = sub.cur_span().start.saturating_sub(shift).min(code.len());
+                        let raw = code.get(colon + 1..).unwrap_or("");
+                        match crate::fmtspec::parse(raw) {
+                            Ok(f) => spec = Some(f),
+                            Err((at, why)) => {
+                                let col: usize = raw.chars().take(at).map(char::len_utf8).sum();
+                                let pos = shift + colon + 1 + col;
+                                let msg = format!("invalid format `{raw}` in `${{{}}}`: {why}", code.trim());
+                                return Err(self.error_at(&(pos..pos + 1), &msg));
+                            }
+                        }
                     }
                     self.height = self.height.max(sub.height);
-                    parts.push(InterpPart::Expr(expr));
+                    parts.push(InterpPart::Expr(expr, spec));
                 }
             }
         }
@@ -782,6 +831,7 @@ impl Parser {
                 *left = match self.parse_index_or_slice()? {
                     Bracket::Index(index) => Expr::Index { base, index },
                     Bracket::Slice(start, end, inclusive) => Expr::Slice { base, start, end, inclusive },
+                    Bracket::Many(items) => Expr::MultiIndex { base, items },
                 };
                 Ok(true)
             }

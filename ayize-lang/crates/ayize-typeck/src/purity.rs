@@ -808,7 +808,7 @@ impl<'a, 'u> Walk<'a, 'u> {
             Expr::Bool(_) | Expr::Nil => {}
             Expr::Interp(parts) => {
                 for p in parts {
-                    if let InterpPart::Expr(e) = p {
+                    if let InterpPart::Expr(e, _) = p {
                         self.expr(e, s);
                     }
                 }
@@ -842,6 +842,10 @@ impl<'a, 'u> Walk<'a, 'u> {
             Expr::Slice { base, start, end, .. } => {
                 self.expr(base, s);
                 start.iter().chain(end).for_each(|e| self.expr(e, s));
+            }
+            Expr::MultiIndex { base, items } => {
+                self.expr(base, s);
+                items.iter().flat_map(|i| i.exprs()).for_each(|e| self.expr(e, s));
             }
             Expr::Range { start, end, .. } => {
                 self.expr(start, s);
@@ -1216,7 +1220,10 @@ impl<'a, 'u> Walk<'a, 'u> {
     fn span(&self, e: &Expr) -> Span {
         match e {
             Expr::Ident(_, at) => at.clone(),
-            Expr::Field { base, .. } | Expr::Index { base, .. } | Expr::Slice { base, .. } => self.span(base),
+            Expr::Field { base, .. }
+            | Expr::Index { base, .. }
+            | Expr::Slice { base, .. }
+            | Expr::MultiIndex { base, .. } => self.span(base),
             Expr::Call { callee, .. } => match callee.as_ref() {
                 Expr::Field { base, name } => self.member_span(base, name),
                 f => self.span(f),
@@ -1245,7 +1252,7 @@ impl<'a, 'u> Walk<'a, 'u> {
         match e {
             Expr::Ident(_, at) if at.end > at.start => Some(at.end),
             Expr::Field { base, name } => Some(self.member_span(base, name).end),
-            Expr::Index { base, .. } | Expr::Slice { base, .. } => self.end(base),
+            Expr::Index { base, .. } | Expr::Slice { base, .. } | Expr::MultiIndex { base, .. } => self.end(base),
             Expr::Try { expr } => self.end(expr),
             Expr::Call { callee, args } => args.iter().filter_map(|a| self.end(a.expr())).max().or_else(|| self.end(callee)),
             _ => None,

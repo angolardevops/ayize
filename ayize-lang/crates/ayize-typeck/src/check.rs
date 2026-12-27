@@ -391,6 +391,9 @@ impl TypeEnv {
             Expr::Slice { base, start, end, .. } => {
                 self.has_soft(base) || [start, end].into_iter().flatten().any(|e| self.has_soft(e))
             }
+            Expr::MultiIndex { base, items } => {
+                self.has_soft(base) || items.iter().flat_map(|s| s.exprs()).any(|e| self.has_soft(e))
+            }
             Expr::Call { callee, args } => self.has_soft(callee) || args.iter().any(|a| self.has_soft(a.expr())),
             Expr::List(xs) | Expr::Tuple(xs) => xs.iter().any(|x| self.has_soft(x)),
             _ => false,
@@ -593,6 +596,7 @@ impl TypeEnv {
             | Expr::Lambda { .. }
             | Expr::Index { .. }
             | Expr::Slice { .. }
+            | Expr::MultiIndex { .. }
             | Expr::Field { .. } => true,
             Expr::Call { callee, .. } if matches!(callee.as_ref(), Expr::Field { .. }) => true,
             Expr::Call { callee, args } => {
@@ -651,7 +655,10 @@ impl TypeEnv {
             | Expr::Range { .. }
             | Expr::Lambda { .. } => true,
             Expr::Field { base, name } if self.type_method(base, name).is_some() => true,
-            Expr::Index { base, .. } | Expr::Slice { base, .. } | Expr::Field { base, .. } => {
+            Expr::Index { base, .. }
+            | Expr::Slice { base, .. }
+            | Expr::MultiIndex { base, .. }
+            | Expr::Field { base, .. } => {
                 self.is_known_expr(base) || self.in_module(base)
             }
             Expr::Call { callee, args } => match callee.as_ref() {
@@ -1268,9 +1275,48 @@ impl Infer {
             Ty::Int | Ty::Float | Ty::Bool | Ty::Char | Ty::Num(_) | Ty::Set(_) | Ty::Dict(..) | Ty::Tuple(_) => {
                 Err(TypeError::Coded {
                     code: "E0503",
-                    msg: format!("{} cannot be sliced: `[a..b]` is for list, string and bytes", display_ty(&b)),
+                    msg: format!("{} cannot be sliced: `[a..b]` is for list, string, bytes, Tensor and Var", display_ty(&b)),
                 })
             }
+            _ => Ok(Ty::Dyn),
+        }
+    }
+
+    /// `base[i, a..b]` (AEP-0047 §1): só um tensor ou um `Var`, que o verificador não segue por
+    /// dentro (dá `dyn`); uma colecção conhecida é E0503, e os componentes são `int`.
+    fn multi_index_ty(
+        &mut self,
+        base: &Expr,
+        items: &[ayize_parser::ast::Subscript],
+        env: &TypeEnv,
+    ) -> Result<Ty, TypeError> {
+        let b = self.check_expr(base, env)?;
+        let b = self.zonk(&b);
+        for e in items.iter().flat_map(|s| s.exprs()) {
+            let t = self.check_expr(e, env)?;
+            let t = self.zonk(&t);
+            let got = match &t {
+                Ty::Num(k) => format!("{}: convert it with `int(x)`", k.name()),
+                t if conflict(&Ty::Int, t, env) => display_ty(t),
+                _ => continue,
+            };
+            return Err(TypeError::Coded { code: "E0503", msg: format!("the index of a tensor is int, got {got}") });
+        }
+        match &b {
+            Ty::List(_) | Ty::Str | Ty::Dict(..) | Ty::Tuple(_) | Ty::Set(_) | Ty::Int | Ty::Float | Ty::Bool => {
+                Err(TypeError::Coded {
+                    code: "E0503",
+                    msg: format!(
+                        "{} takes one index, not {}: `t[i, j]` is for a Tensor or a Var; for a list of lists, write `xs[i][j]`",
+                        display_ty(&b),
+                        items.len()
+                    ),
+                })
+            }
+            Ty::Named(n) if n == "bytes" => Err(TypeError::Coded {
+                code: "E0503",
+                msg: format!("bytes takes one index, not {}", items.len()),
+            }),
             _ => Ok(Ty::Dyn),
         }
     }
@@ -1387,8 +1433,26 @@ impl Infer {
             // Uma string interpolada é uma string, mas as partes têm de ser válidas.
             Expr::Interp(parts) => {
                 for p in parts {
-                    if let InterpPart::Expr(e) = p {
-                        self.check_expr(e, env)?;
+                    if let InterpPart::Expr(e, spec) = p {
+                        let t = self.check_expr(e, env)?;
+                        // `${s:.2f}` com `s` uma string é erro já aqui (AEP-0048, §1). Só os
+                        // tipos que o runtime não alarga: um `float` pode chegar como `int`,
+                        // e esse caso fica para a execução (E0531).
+                        use ayize_parser::fmtspec::Kind;
+                        let kind = match self.zonk(&t) {
+                            Ty::Str => Some(Kind::Str),
+                            Ty::Bool | Ty::List(_) | Ty::Set(_) | Ty::Dict(..) | Ty::Tuple(_) => Some(Kind::Other),
+                            _ => None,
+                        };
+                        if let (Some(f), Some(k)) = (spec, kind) {
+                            if let Err(msg) = f.accepts(k) {
+                                let msg = match k {
+                                    Kind::Other => msg.replace("this value", &format!("a {}", display_ty(&self.zonk(&t)))),
+                                    _ => msg,
+                                };
+                                return Err(TypeError::Coded { code: "E0531", msg });
+                            }
+                        }
                     }
                 }
                 Ok(Ty::Str)
@@ -1506,6 +1570,7 @@ impl Infer {
             }
             Expr::Index { base, index } => self.index_ty(base, index, env),
             Expr::Slice { base, start, end, .. } => self.slice_ty(base, [start, end], env),
+            Expr::MultiIndex { base, items } => self.multi_index_ty(base, items, env),
             // `Ponto.norma`: o método, com `self` como primeiro parâmetro.
             Expr::Field { base, name } if env.type_method(base, name).is_some() => {
                 Ok(env.type_method(base, name).unwrap_or(Ty::Dyn))

@@ -131,11 +131,21 @@ module linalg
 @impure fn gpu_threshold() -> int
 // Devolve o limiar anterior.
 @impure fn set_gpu_threshold(n: int) -> int
+// AEP-0047: juntar num eixo que existe, empilhar num eixo novo, e as máscaras triangulares n × n.
+@pure named fn cat(ts: list<Tensor>, axis: int) -> Tensor
+@pure named fn stack(ts: list<Tensor>, axis: int) -> Tensor
+@pure fn tril(n: int, k?: int) -> Tensor
+@pure fn triu(n: int, k?: int) -> Tensor
 
 type Tensor
 @pure fn shape() -> list<int>
 @pure fn to_list() -> list<float>
 @pure fn ndim() -> int
+// Um tensor 2-D com zeros fora do triângulo da diagonal `k`.
+@pure fn tril(k?: int) -> Tensor
+@pure fn triu(k?: int) -> Tensor
+// O tipo dos elementos: hoje, sempre "f64".
+@pure fn dtype() -> string
 @pure fn matmul(other: Tensor) -> Tensor
 @pure fn matmul_f16(other: Tensor) -> Tensor
 @pure fn matmul_bf16(other: Tensor) -> Tensor
@@ -192,6 +202,7 @@ type Q4Tensor
 
 @impure module nn
 fn param(t: Tensor) -> Var
+named fn stack(vs: list<Var>, axis: int) -> Var
 fn matmul(a: Var, b: Var) -> Var
 fn add(a: Var, b: Var) -> Var
 fn sub(a: Var, b: Var) -> Var
@@ -240,6 +251,9 @@ fn to_list() -> list<float>
 // Troca o valor por outro da mesma forma, e apaga o gradiente.
 fn set_value(t: Tensor)
 fn numel() -> int
+fn tril(k?: int) -> Var
+fn triu(k?: int) -> Var
+fn dtype() -> string
 
 @impure type Sgd
 fn step()

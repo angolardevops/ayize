@@ -287,6 +287,12 @@ fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
                 free_in_expr(e, bound, out);
             }
         }
+        Expr::MultiIndex { base, items } => {
+            free_in_expr(base, bound, out);
+            for e in items.iter().flat_map(|s| s.exprs()) {
+                free_in_expr(e, bound, out);
+            }
+        }
         Expr::List(es) | Expr::SetLit(es) | Expr::Tuple(es) => {
             for e in es {
                 free_in_expr(e, bound, out);
@@ -310,7 +316,7 @@ fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
         }
         Expr::Interp(parts) => {
             for p in parts {
-                if let InterpPart::Expr(e) = p {
+                if let InterpPart::Expr(e, _) = p {
                     free_in_expr(e, bound, out);
                 }
             }
@@ -518,6 +524,12 @@ fn assigned_names_in_expr(e: &Expr, out: &mut std::collections::HashSet<String>)
                 assigned_names_in_expr(e, out);
             }
         }
+        Expr::MultiIndex { base, items } => {
+            assigned_names_in_expr(base, out);
+            for e in items.iter().flat_map(|s| s.exprs()) {
+                assigned_names_in_expr(e, out);
+            }
+        }
         Expr::List(es) | Expr::SetLit(es) | Expr::Tuple(es) => {
             for e in es {
                 assigned_names_in_expr(e, out);
@@ -538,7 +550,7 @@ fn assigned_names_in_expr(e: &Expr, out: &mut std::collections::HashSet<String>)
         }
         Expr::Interp(parts) => {
             for p in parts {
-                if let InterpPart::Expr(e) = p {
+                if let InterpPart::Expr(e, _) = p {
                     assigned_names_in_expr(e, out);
                 }
             }
@@ -912,6 +924,9 @@ fn expr_has_try(e: &Expr) -> bool {
         Expr::Index { base, index } => expr_has_try(base) || expr_has_try(index),
         Expr::Slice { base, start, end, .. } => {
             expr_has_try(base) || [start, end].into_iter().flatten().any(|e| expr_has_try(e))
+        }
+        Expr::MultiIndex { base, items } => {
+            expr_has_try(base) || items.iter().flat_map(|s| s.exprs()).any(expr_has_try)
         }
         _ => false,
     }
@@ -3095,7 +3110,33 @@ fn lower_interp(ctx: &mut Ctx, parts: &[InterpPart]) -> MVal {
             InterpPart::Text(t) => ctx
                 .b
                 .emit(MInst::StrConst(t.clone().into_bytes()), Ty::Str),
-            InterpPart::Expr(e) => {
+            // `${e:spec}`: o executável formata pela ponte da stdlib, com a função do
+            // interpretador, para os dois darem o mesmo texto (AEP-0048, §1).
+            InterpPart::Expr(e, Some(spec)) => {
+                let v = lower_expr_mir(ctx, e);
+                if ctx.poisoned {
+                    return v;
+                }
+                let vty = ctx.ty_of(v);
+                let boxed = match &vty {
+                    Ty::List(elem) if matches!(**elem, Ty::I64 | Ty::F64) => {
+                        let elem_is_float = matches!(**elem, Ty::F64);
+                        ctx.b.emit(MInst::ScalarListToDyn { list: v, elem_is_float }, Ty::Dynamic)
+                    }
+                    _ => ctx.box_to_dynamic(v),
+                };
+                if ctx.poisoned {
+                    return boxed;
+                }
+                let raw = ctx.b.emit(MInst::StrConst(spec.raw.clone().into_bytes()), Ty::Str);
+                let raw = ctx.box_to_dynamic(raw);
+                let out = ctx.b.emit(
+                    MInst::StdCall { module: "__fmt".into(), func: "format".into(), args: vec![boxed, raw] },
+                    Ty::Dynamic,
+                );
+                ctx.b.emit(MInst::DynToStr { value: out }, Ty::Str)
+            }
+            InterpPart::Expr(e, None) => {
                 let v = lower_expr_mir(ctx, e);
                 let ty = ctx.b.value_types[v.0 as usize].clone();
                 match ty {

@@ -851,6 +851,10 @@ fn walk_expr<'a>(e: &'a Expr, out: &mut Annotated<'a>) {
             w(base);
             [start, end].into_iter().flatten().for_each(|e| w(e));
         }
+        Expr::MultiIndex { base, items } => {
+            w(base);
+            items.iter().flat_map(|s| s.exprs()).for_each(&mut w);
+        }
         Expr::List(xs) | Expr::SetLit(xs) | Expr::Tuple(xs) => xs.iter().for_each(w),
         Expr::ListComp { expr, iter, cond, .. } => {
             w(expr);
@@ -867,7 +871,7 @@ fn walk_expr<'a>(e: &'a Expr, out: &mut Annotated<'a>) {
         }
         Expr::Interp(parts) => {
             for p in parts {
-                if let InterpPart::Expr(x) = p {
+                if let InterpPart::Expr(x, _) = p {
                     w(x);
                 }
             }

@@ -117,12 +117,13 @@ fn children(e: &Expr) -> Vec<&Expr> {
         Expr::Slice { base, start, end, .. } => {
             std::iter::once(base).chain([start, end].into_iter().flatten()).map(|e| e.as_ref()).collect()
         }
+        Expr::MultiIndex { base, items } => std::iter::once(base.as_ref()).chain(items.iter().flat_map(|i| i.exprs())).collect(),
         Expr::Field { base, .. } => vec![base],
         Expr::Call { callee, args } => std::iter::once(callee.as_ref()).chain(args.iter().map(CallArg::expr)).collect(),
         Expr::List(xs) | Expr::SetLit(xs) | Expr::Tuple(xs) => xs.iter().collect(),
         Expr::Map(kvs) => kvs.iter().flat_map(|(k, v)| [k, v]).collect(),
         Expr::StructLit { base, fields, .. } => base.iter().map(|b| b.as_ref()).chain(fields.iter().map(|(_, e)| e)).collect(),
-        Expr::Interp(ps) => ps.iter().filter_map(|p| if let InterpPart::Expr(e) = p { Some(e) } else { None }).collect(),
+        Expr::Interp(ps) => ps.iter().filter_map(|p| if let InterpPart::Expr(e, _) = p { Some(e) } else { None }).collect(),
         _ => Vec::new(),
     }
 }

@@ -40,6 +40,7 @@ pub mod io;
 pub mod json;
 pub mod kvcache;
 pub mod linalg;
+pub mod loader;
 pub mod log;
 pub mod model;
 #[cfg(feature = "sql")]

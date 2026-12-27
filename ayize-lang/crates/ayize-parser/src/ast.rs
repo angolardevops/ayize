@@ -174,6 +174,28 @@ impl CallArg {
     }
 }
 
+/// Um componente de `base[a, b..c]` (AEP-0047 §1): uma posição, ou uma fatia num eixo.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Subscript {
+    At(Expr),
+    Span {
+        start: Option<Box<Expr>>,
+        end: Option<Box<Expr>>,
+        inclusive: bool,
+    },
+}
+
+impl Subscript {
+    /// As expressões que o componente tem (zero, uma ou duas), por ordem.
+    pub fn exprs(&self) -> impl Iterator<Item = &Expr> {
+        let (a, b, c) = match self {
+            Subscript::At(e) => (Some(e), None, None),
+            Subscript::Span { start, end, .. } => (None, start.as_deref(), end.as_deref()),
+        };
+        a.into_iter().chain(b).chain(c)
+    }
+}
+
 /// Uma expressão — algo que produz um valor.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
@@ -237,6 +259,12 @@ pub enum Expr {
         start: Option<Box<Expr>>,
         end: Option<Box<Expr>>,
         inclusive: bool,
+    },
+    /// `base[i, a..b, ..]`: mais de um componente, um por eixo (AEP-0047 §1). Só um tensor ou um
+    /// `Var` o aceitam; uma lista de listas escreve-se `xs[i][j]`.
+    MultiIndex {
+        base: Box<Expr>,
+        items: Vec<Subscript>,
     },
     /// Literal de lista: `[e1, e2, ...]` (vírgula final opcional).
     List(Vec<Expr>),
@@ -353,8 +381,9 @@ pub enum Expr {
 pub enum InterpPart {
     /// Texto literal (já sem aspas exteriores).
     Text(String),
-    /// Uma sub-expressão `${...}`, avaliada e convertida para texto.
-    Expr(Expr),
+    /// Uma sub-expressão `${...}`, avaliada e convertida para texto, com o formato de
+    /// `${x:.2f}` se o houver (AEP-0048, §1).
+    Expr(Expr, Option<crate::fmtspec::FormatSpec>),
 }
 
 /// Operadores binários (precedência definida no parser, não aqui).
@@ -822,6 +851,7 @@ pub enum ItemRef {
     Graph(usize),
     Dataset(usize),
     Checkpoint(usize),
+    Const(usize),
 }
 
 /// Onde um item de topo está na fonte. PORQUÊ fora das declarações: só o formatter precisa disto, para
@@ -850,6 +880,9 @@ pub struct Program {
     pub graphs: Vec<GraphDecl>,
     pub datasets: Vec<DatasetDecl>,
     pub checkpoints: Vec<CheckpointDecl>,
+    /// `const N = 3` (AEP-0048, §2). Fora do formatter, o `value` já vem dobrado num literal
+    /// e cada uso do nome foi trocado por ele (ver `consts.rs`).
+    pub consts: Vec<ConstDecl>,
     /// A ordem de origem dos itens de topo (índices nas categorias acima). Vazio quando
     /// a AST é construída sem passar pelo parser (testes com `Default`). O formatter
     /// percorre-a para reemitir os itens na ordem em que foram escritos.
@@ -872,6 +905,16 @@ impl Program {
     pub fn is_pure(&self, f: &Function) -> bool {
         f.pure || self.file_pure.is_some()
     }
+}
+
+/// `const NOME (: Tipo)? = expressão-constante`, só ao nível de topo (AEP-0048, §2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConstDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub ty: Option<Type>,
+    pub value: Expr,
+    pub doc: Option<String>,
 }
 
 /// Declaração de um `enum` (tipo-soma): `enum Shape { Circle(float), Empty }`.

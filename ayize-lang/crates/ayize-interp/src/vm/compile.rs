@@ -4,7 +4,7 @@
 //! (`I::Fail`); só uma função grande de mais para as tabelas não se compila (E0616).
 
 use super::last_use::LastUses;
-use super::{Ai, Bop, Code, Pack, Pad, Select, Site, I};
+use super::{Ai, Bop, Code, Pack, Pad, Piece, Select, Site, I};
 use crate::codes::Code as Err_;
 use crate::env::Env;
 use crate::eval;
@@ -12,7 +12,7 @@ use crate::num;
 use crate::typing::Check;
 use crate::value::{Closure, Value};
 use ayize_lexer::Span;
-use ayize_parser::ast::{BinOp, Block, CallArg, Expr, InterpPart, MatchArm, Pattern, SelectOp, Spanned, Stmt, UnOp};
+use ayize_parser::ast::{BinOp, Block, CallArg, Expr, InterpPart, MatchArm, Pattern, SelectOp, Spanned, Stmt, Subscript, UnOp};
 use ayize_parser::name::Name;
 use ayize_parser::num::{adapts, keeps_type, untyped, NumKind};
 use std::collections::HashSet;
@@ -313,6 +313,9 @@ fn may_assign(e: &Expr) -> bool {
         Expr::Slice { base, start, end, .. } => {
             may_assign(base) || [start, end].into_iter().flatten().any(|e| may_assign(e))
         }
+        Expr::MultiIndex { base, items } => {
+            may_assign(base) || items.iter().flat_map(|s| s.exprs()).any(may_assign)
+        }
         Expr::Call { callee, args: xs } => may_assign(callee) || args(xs),
         Expr::Field { base, .. } => may_assign(base),
         Expr::List(xs) | Expr::SetLit(xs) | Expr::Tuple(xs) => xs.iter().any(may_assign),
@@ -320,7 +323,7 @@ fn may_assign(e: &Expr) -> bool {
         Expr::StructLit { base, fields, .. } => {
             base.as_ref().is_some_and(|b| may_assign(b)) || fields.iter().any(|(_, e)| may_assign(e))
         }
-        Expr::Interp(ps) => ps.iter().any(|p| matches!(p, InterpPart::Expr(e) if may_assign(e))),
+        Expr::Interp(ps) => ps.iter().any(|p| matches!(p, InterpPart::Expr(e, _) if may_assign(e))),
         Expr::Train { model, config, .. } => {
             may_assign(model) || config.iter().any(|(_, e)| may_assign(e))
         }
@@ -797,11 +800,11 @@ impl Gen {
                 let a = self.next;
                 for p in parts {
                     text.push(match p {
-                        InterpPart::Text(t) => Some(t.clone()),
-                        InterpPart::Expr(e) => {
+                        InterpPart::Text(t) => Piece::Text(t.clone()),
+                        InterpPart::Expr(e, spec) => {
                             let t = self.temp()?;
                             self.into(e, t)?;
-                            None
+                            Piece::Val(spec.clone())
                         }
                     });
                 }
@@ -847,6 +850,36 @@ impl Gen {
                 let a = self.reg(base, &[index])?;
                 let b = self.reg(index, &[])?;
                 I::Index { d, a, b }
+            }
+            // A base e, a seguir, os registos de cada componente (um por posição, dois por fatia).
+            Expr::MultiIndex { base, items } => {
+                let a = self.temp()?;
+                self.into(base, a)?;
+                let mut kinds = Vec::with_capacity(items.len());
+                for item in items {
+                    match item {
+                        Subscript::At(e) => {
+                            let r = self.temp()?;
+                            self.into(e, r)?;
+                            kinds.push(None);
+                        }
+                        Subscript::Span { start, end, inclusive } => {
+                            for bound in [start, end] {
+                                let r = self.temp()?;
+                                match bound {
+                                    Some(e) => {
+                                        self.into(e, r)?;
+                                        self.emit(I::CheckInt { a: r, role: eval::SLICE_BOUNDS })?;
+                                    }
+                                    None => self.load(Value::Nil, r)?,
+                                }
+                            }
+                            kinds.push(Some(*inclusive));
+                        }
+                    }
+                }
+                self.c.subscripts.push(kinds);
+                I::IndexN { d, a, k: idx(self.c.subscripts.len() - 1)? }
             }
             // A base e os dois limites em registos seguidos; um limite omisso é `nil` (um limite
             // escrito nunca o é: o `CheckInt` exige um `int`).

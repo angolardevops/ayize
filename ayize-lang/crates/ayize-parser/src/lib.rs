@@ -5,6 +5,13 @@
 pub mod ast;
 pub mod builtin_types;
 pub mod cover;
+mod consts;
+
+/// Dobra as constantes de um programa lido sem passar pelo `parse_program` (o REPL lê item a item).
+pub fn fold_consts(prog: &mut ast::Program) -> Result<(), ParseError> {
+    consts::fold(prog)
+}
+pub mod fmtspec;
 pub mod name;
 pub mod num;
 pub mod pattern;
@@ -45,6 +52,8 @@ pub struct Parser {
     /// a ambiguidade com o `{` de blocos em `if cond { ... }`). Ligado ao parsear
     /// condições de `if`/`while`/`for`; desligado dentro de `(...)` e args de chamada.
     no_struct_literal: bool,
+    /// Dentro de `base[…]`: um `..` antes de `,` é uma fatia aberta (`t[a.., 0]`).
+    in_subscript: bool,
     /// Offsets (em bytes) onde cada linha começa, para converter o `Span` de um
     /// token na sua linha 1-indexada (tracebacks). Vazio → linhas desconhecidas (0).
     line_starts: Vec<usize>,
@@ -80,6 +89,7 @@ impl Parser {
             toks,
             pos: 0,
             no_struct_literal: false,
+            in_subscript: false,
             line_starts: Vec::new(),
             depth: 0,
             height: 0,
@@ -997,7 +1007,7 @@ mod tests {
                 }
                 Expr::Interp(parts) => {
                     for p in parts {
-                        if let InterpPart::Expr(x) = p {
+                        if let InterpPart::Expr(x, _) = p {
                             walk(x, out);
                         }
                     }

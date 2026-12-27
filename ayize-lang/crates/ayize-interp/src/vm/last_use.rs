@@ -360,8 +360,11 @@ impl Walk {
             Expr::Slice { base, start, end, .. } => {
                 self.all(std::iter::once(&**base).chain([start, end].into_iter().flatten().map(|e| &**e)));
             }
+            Expr::MultiIndex { base, items } => {
+                self.all(std::iter::once(&**base).chain(items.iter().flat_map(|i| i.exprs())));
+            }
             Expr::Interp(ps) => self.all(ps.iter().filter_map(|p| match p {
-                InterpPart::Expr(e) => Some(e),
+                InterpPart::Expr(e, _) => Some(e),
                 InterpPart::Text(_) => None,
             })),
             Expr::Train { model, config, .. } => {

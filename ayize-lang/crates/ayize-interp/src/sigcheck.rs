@@ -201,6 +201,7 @@ mod tests {
         ("Classifier", "modules.rs", "classifier_method"),
         ("Prompt", "modules.rs", "prompt_method"),
         ("Dataset", "modules.rs", "dataset_method"),
+        ("Loader", "modules.rs", "loader_method"),
         ("ChatSession", "modules.rs", "chat_session_method"),
         ("KnowledgeBase", "modules.rs", "kb_method"),
         ("RagChat", "modules.rs", "rag_chat_method"),

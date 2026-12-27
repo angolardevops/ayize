@@ -22,11 +22,11 @@ Err([E0562] dropout: p must be in [0, 1), got 1
   traceback (most recent call last):
     main (line 16)
     <lambda> (line 16))
-Err([E0562] cat: only axis: 1 (columns) is supported for now, got axis: 0 (AEP-0047 adds the others)
+Err([E0562] cat: axis 2 does not exist in a tensor of shape [3, 4]
   traceback (most recent call last):
     main (line 17)
     <lambda> (line 17))
-Err([E0562] cat on axis 1: every part needs 3 rows, but part 1 has shape [5, 4]
+Err([E0562] cat: tensor 1 has shape [5, 4], but on axis 1 only that dimension may differ from [3, 4]
   traceback (most recent call last):
     main (line 18)
     <lambda> (line 18))
