@@ -26,3 +26,5 @@ jobs:
         [
           {"name": "linux-x64", "runner": "ubuntu-24.04", "triple": "x86_64-unknown-linux-musl"}
         ]
+      # O AOT ainda não gera código para Windows.
+      native_hosts: '[]'
