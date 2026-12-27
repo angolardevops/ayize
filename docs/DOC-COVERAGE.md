@@ -8,7 +8,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 
 | Componente | Implementado | Documentado | Executado | Verificado |
 |---|---:|---:|---:|---:|
-| Biblioteca padrão | 359 | 311 | 168 | 167 |
+| Biblioteca padrão | 361 | 313 | 170 | 169 |
 | Métodos dos tipos nativos | 138 | 133 | 92 | 92 |
 | Códigos de erro | 141 | 141 | 30 | 30 |
 
@@ -24,7 +24,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 | `collections` | 2/2 |  |
 | `complex` | 3/6 | **por documentar:** `complex.dft`, `complex.idft`<br>**sem exemplo executado:** `complex.i` |
 | `context` | 2/3 | **sem exemplo executado:** `context.with_signal` |
-| `crypto` | 1/4 | **por documentar:** `crypto.rand_below`, `crypto.rand_u64`<br>**sem exemplo executado:** `crypto.rand_bytes` |
+| `crypto` | 3/6 | **por documentar:** `crypto.rand_below`, `crypto.rand_u64`<br>**sem exemplo executado:** `crypto.rand_bytes` |
 | `csv` | 3/3 |  |
 | `data` | 5/19 | **por documentar:** `data.column`, `data.frame`<br>**sem exemplo executado:** `data.csv`, `data.from_jsonl`, `data.json`, `data.parquet`, `data.read_csv`, `data.read_parquet`, `data.scan_csv`, `data.scan_ipc`, `data.scan_parquet`, `data.sink_csv`, `data.sink_parquet`, `data.stream` |
 | `dataset` | 1/5 | **por documentar:** `dataset.shard`<br>**sem exemplo executado:** `dataset.jsonl`, `dataset.lines`, `dataset.text` |

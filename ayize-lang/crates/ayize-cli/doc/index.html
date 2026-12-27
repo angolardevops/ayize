@@ -6649,7 +6649,7 @@ fn main() {
 <h1>crypto e encoding</h1>
 <p class="lead">Bytes aleatórios seguros do sistema, Base64, hexadecimal e percent-encoding.</p>
 
-<p>CSPRNG do SO (chaves, tokens seguros) e codificações web. Todas devolvem <code>Result</code>.</p>
+<p>CSPRNG do SO (chaves, tokens seguros) e codificações web.</p>
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>crypto.rand_bytes(n) -&gt; Result&lt;list[int]&gt;</code> · <code>crypto.token_hex(n)</code></td><td>bytes / token hex seguros</td></tr>
@@ -6664,6 +6664,42 @@ fn main() {
     let e = encoding.base64_encode(b)                 // "QXlpemU="
     print(from_bytes(encoding.base64_decode(e)?)?)    // =&gt; Ayize
 }</code></pre>
+
+<h2 id="crypto-chaves">Chaves secretas</h2>
+<p class="note"><strong>Experimental.</strong> Esta parte do <code>crypto</code> ainda não teve uma revisão externa, e pode
+mudar entre versões. Hoje há o tipo de chave e a comparação; as funções para cifrar e assinar ainda não existem.</p>
+<p>Uma chave guardada em <code>bytes</code> vai parar a um log com um <code>print</code> esquecido. Uma
+<code>SealKey</code> mostra-se só pelo nome do tipo: no <code>print</code>, nas mensagens de erro, no
+<code>--trace</code> e no depurador. O <code>json</code>, o <code>yaml</code> e o <code>toml</code> recusam-na com
+<code>E0535</code>.</p>
+<table>
+  <tr><th>Função</th><th>Descrição</th></tr>
+  <tr><td><code>crypto.seal_key() -&gt; Result&lt;SealKey&gt;</code></td><td>uma chave nova, de 32 bytes do CSPRNG</td></tr>
+  <tr><td><code>crypto.seal_key(b: bytes) -&gt; Result&lt;SealKey&gt;</code></td><td>a chave que esses 32 bytes guardam; outro tamanho é <code>Err</code></td></tr>
+  <tr><td><code>k.export_secret() -&gt; bytes</code></td><td>o conteúdo, para o guardar num sítio seguro</td></tr>
+  <tr><td><code>crypto.equal(a, b) -&gt; bool</code></td><td>compara dois <code>bytes</code>, ou duas chaves do mesmo tipo, em tempo constante</td></tr>
+</table>
+<pre><code>import crypto
+
+fn main() {
+    let key = crypto.seal_key()?
+    print(key, "key: ${key}")                   // =&gt; &lt;SealKey&gt; key: &lt;SealKey&gt;
+
+    let saved = key.export_secret()             // the only way out
+    let again = crypto.seal_key(saved)?
+    print(crypto.equal(key, again))             // =&gt; true
+}</code></pre>
+<p>O <code>==</code> pára no primeiro byte diferente, e o tempo que demora diz onde foi. Por isso, entre duas chaves é
+o erro <code>E0510</code>. Usa <code>crypto.equal</code> também para comparar um código de autenticação ou um token. O
+tamanho não é segredo: dois <code>bytes</code> de tamanhos diferentes dão logo <code>false</code>.</p>
+<p>Uma chave atravessa canais e tarefas sem ser copiada, e a memória é apagada quando a última referência acaba. O
+apagar <strong>não cobre</strong>:</p>
+<ul>
+  <li>os <code>bytes</code> que entraram em <code>seal_key(b)</code> ou saíram de <code>export_secret()</code>;</li>
+  <li>uma página de memória que o sistema tenha passado para disco;</li>
+  <li>um <em>core dump</em>.</li>
+</ul>
+<p>Estas funções correm no interpretador.</p>
 </section>
 
 <section class="page" id="hash">

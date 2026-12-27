@@ -136,6 +136,8 @@ pub enum OwnedValue {
     /// Um `Context`: atravessa como uma CÓPIA que partilha o estado (`Arc`) — cancelar do
     /// lado de quem o passou é visto pela tarefa que o recebeu, como no Go.
     Ctx(ayize_stdlib::context::Context),
+    /// Uma chave do `crypto`: partilha a memória, para não haver outra cópia por apagar.
+    Key(ayize_stdlib::secret::Key),
 }
 
 /// Em que é que uma tarefa está bloqueada (para decidir se já é executável).

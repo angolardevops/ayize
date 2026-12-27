@@ -3,6 +3,7 @@
 use crate::infer::{Infer, TypeError};
 use crate::ty::{display_ty, NumKind, Ty};
 use ayize_parser::builtin_types::{STDLIB_OBJECTS, STDLIB_STRUCTS};
+use ayize_parser::builtin_types::is_secret;
 use ayize_parser::num;
 use ayize_parser::stdlib::{stdlib, Sig};
 use ayize_parser::ast::{BinOp, CallArg, Expr, InterpPart, Type, UnOp};
@@ -673,6 +674,8 @@ fn op_symbol(op: &BinOp) -> &'static str {
         BinOp::BitXor => "^",
         BinOp::Shl => "<<",
         BinOp::Shr => ">>",
+        BinOp::Eq => "==",
+        BinOp::Ne => "!=",
         _ => ">=",
     }
 }
@@ -1160,6 +1163,15 @@ impl Infer {
                 // Um `char` é, em runtime, uma string.
                 let as_str = |t: Ty| if t == Ty::Char { Ty::Str } else { t };
                 let (lt, rt) = (as_str(self.resolve(&lt)), as_str(self.resolve(&rt)));
+                if let (BinOp::Eq | BinOp::Ne, Ty::Named(a), Ty::Named(b)) = (op, &lt, &rt) {
+                    if is_secret(a) && is_secret(b) {
+                        let msg = format!(
+                            "invalid operation `{}` between {a} and {b} (compare secret keys with `crypto.equal(a, b)`)",
+                            op_symbol(op)
+                        );
+                        return Err(TypeError::Annotated { msg });
+                    }
+                }
                 // `Tensor`, `Column` e os outros têm operadores próprios.
                 let own_operators = |t: &Ty| matches!(t, Ty::Named(n) if env.is_native(n));
                 if (own_operators(&lt) || own_operators(&rt)) && !matches!(op, BinOp::And | BinOp::Or | BinOp::In) {

@@ -47,6 +47,12 @@ fn rand_bytes(n: int) -> Result<list<int>, string>
 fn rand_u64() -> Result<int, string>
 fn rand_below(max: int) -> Result<int, string>
 fn token_hex(n: int) -> Result<string, string>
+// Sem argumento, uma chave nova; com 32 bytes, a que eles guardam.
+fn seal_key(data?: bytes) -> Result<SealKey, string>
+fn equal(a: bytes | SealKey, b: bytes | SealKey) -> bool
+
+type SealKey
+fn export_secret() -> bytes
 
 module hash
 fn sha256_hex(data: bytes | list<int>) -> string

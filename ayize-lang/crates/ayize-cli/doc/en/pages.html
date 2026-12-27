@@ -3364,12 +3364,12 @@ gradient as one backward of the batch mean. To train with a batch larger than fi
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="crypto" data-src="98b41b4662c065f9">
+<section class="page" id="crypto" data-src="7a6b4cfc5ef4456d">
 <p class="eyebrow">Library · system and network</p>
 <h1>crypto and encoding</h1>
 <p class="lead">Secure random bytes from the system, Base64, hexadecimal and percent-encoding.</p>
 
-<p>The CSPRNG of the OS (keys, secure tokens) and web encodings. They all return a <code>Result</code>.</p>
+<p>The CSPRNG of the OS (keys, secure tokens) and web encodings.</p>
 <table>
   <tr><th>Function</th><th>Description</th></tr>
   <tr><td><code>crypto.rand_bytes(n) -&gt; Result&lt;list[int]&gt;</code> · <code>crypto.token_hex(n)</code></td><td>secure bytes / hex token</td></tr>
@@ -3377,6 +3377,26 @@ gradient as one backward of the batch mean. To train with a batch larger than fi
   <tr><td><code>encoding.hex_encode/hex_decode</code> · <code>url_encode/url_decode</code></td><td>hexadecimal / percent-encoding</td></tr>
 </table>
 <pre data-n="1"></pre>
+
+<h2 id="crypto-chaves">Secret keys</h2>
+<p class="note"><strong>Experimental.</strong> This part of <code>crypto</code> has not had an external review yet, and can change between versions. Today there is the key type and the comparison; the functions to encrypt and sign do not exist yet.</p>
+<p>A key kept in <code>bytes</code> ends up in a log with one forgotten <code>print</code>. A <code>SealKey</code> shows only the name of its type: in <code>print</code>, in error messages, in <code>--trace</code> and in the debugger. <code>json</code>, <code>yaml</code> and <code>toml</code> refuse it with <code>E0535</code>.</p>
+<table>
+  <tr><th>Function</th><th>Description</th></tr>
+  <tr><td><code>crypto.seal_key() -&gt; Result&lt;SealKey&gt;</code></td><td>a new key, of 32 bytes from the CSPRNG</td></tr>
+  <tr><td><code>crypto.seal_key(b: bytes) -&gt; Result&lt;SealKey&gt;</code></td><td>the key that those 32 bytes hold; any other size is <code>Err</code></td></tr>
+  <tr><td><code>k.export_secret() -&gt; bytes</code></td><td>the content, to keep it somewhere safe</td></tr>
+  <tr><td><code>crypto.equal(a, b) -&gt; bool</code></td><td>compares two <code>bytes</code>, or two keys of the same type, in constant time</td></tr>
+</table>
+<pre data-n="2"></pre>
+<p><code>==</code> stops at the first different byte, and the time it takes says where that was. So between two keys it is the error <code>E0510</code>. Use <code>crypto.equal</code> to compare an authentication code or a token too. The size is not secret: two <code>bytes</code> of different sizes give <code>false</code> right away.</p>
+<p>A key crosses channels and tasks without being copied, and the memory is wiped when the last reference ends. The wiping <strong>does not cover</strong>:</p>
+<ul>
+  <li>the <code>bytes</code> that went into <code>seal_key(b)</code> or came out of <code>export_secret()</code>;</li>
+  <li>a memory page that the system has moved to disk;</li>
+  <li>a core dump.</li>
+</ul>
+<p>These functions run in the interpreter.</p>
 </section>
 
 <section class="page" id="hash" data-src="df7320e9f6b71d58">

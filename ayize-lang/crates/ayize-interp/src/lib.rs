@@ -10,6 +10,7 @@ mod arity;
 pub mod bytes;
 pub mod conc;
 pub(crate) mod ds;
+mod crypto;
 pub mod env;
 pub mod gc;
 pub mod mem;

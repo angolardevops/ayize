@@ -60,6 +60,7 @@ pub mod safetensors;
 pub mod scan;
 pub mod sample;
 pub mod sci;
+pub mod secret;
 #[cfg(feature = "sql")]
 pub mod sql_wire;
 #[cfg(feature = "sql")]

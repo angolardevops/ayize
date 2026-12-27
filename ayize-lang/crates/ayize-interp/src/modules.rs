@@ -90,6 +90,8 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("rand_u64", crypto_rand_u64),
                 ("rand_below", crypto_rand_below),
                 ("token_hex", crypto_token_hex),
+                ("seal_key", crate::crypto::seal_key),
+                ("equal", crate::crypto::equal),
             ],
         )),
         "hash" => Some(module(
@@ -696,6 +698,7 @@ fn call_method_inner(
         "Llama" => data.downcast_ref::<ayize_stdlib::gpt::Llama>().map(|m| llama_method(m, method, args)),
         "HfBpe" => data.downcast_ref::<ayize_stdlib::bpe::Bpe>().map(|t| hf_bpe_method(t, method, args)),
         "Queue" => data.downcast_ref::<usize>().map(|id| queue_method(*id, method, args)),
+        "SealKey" => data.downcast_ref::<ayize_stdlib::secret::Key>().map(|k| crate::crypto::key_method(k, method, args)),
         "BytesBuilder" => {
             data.downcast_ref::<crate::bytes::BuilderCell>().map(|b| crate::bytes::builder_method(b, method, args))
         }

@@ -164,6 +164,7 @@ mod tests {
         ("bytes", "bytes.rs", "method"),
         ("BytesBuilder", "bytes.rs", "builder_method"),
         ("Deque", "ds.rs", "deque_method"),
+        ("SealKey", "crypto.rs", "key_method"),
         ("Heap", "ds.rs", "heap_method"),
         ("Iter", "fp.rs", "iter_method"),
         ("FfiBuffer", "ffi.rs", "buffer_method"),

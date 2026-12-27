@@ -89,6 +89,12 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
   `fs.*`, e um item de `Dataset.to_frame` que não cabe numa célula são erros; antes davam um resultado errado.
 - `Prompt.fill` lê o modelo uma só vez: um valor com `{{outra}}` fica como está.
 
+### Stdlib — chaves secretas (AEP-0063, experimental)
+
+- **`crypto.seal_key`** devolve uma `SealKey`: não se imprime, o `json` recusa-a e a memória é apagada no fim. Só
+  `export_secret()` dá o conteúdo.
+- **`crypto.equal(a, b)`** compara em tempo constante. `==` entre duas chaves é `E0510`.
+
 ## [0.2.0] — 2026-06-26
 
 **Ayize AI-Native** — marco que define a identidade da linguagem: IA é agora um conceito

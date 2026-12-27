@@ -7,6 +7,7 @@ use crate::codes::Code;
 use crate::env::{lookup, Env};
 use crate::task_ctx;
 use crate::value::{type_name, Value};
+use ayize_parser::builtin_types::is_secret;
 use ayize_parser::name::Name;
 use ayize_parser::ast::{BinOp, Block, Expr, Pattern, Spanned, Stmt, UnOp};
 use std::cell::RefCell;
@@ -2295,6 +2296,15 @@ pub(crate) fn apply_binop(op: &BinOp, l: Value, r: Value) -> EvalResult<Value> {
         }
         // `==`/`!=` estruturais para QUALQUER par (listas, tuplos, mapas, nil, tipos
         // mistos) — usa a igualdade do `Value`. Tipos diferentes ⇒ `!=` (não erro).
+        // `==` pára no primeiro byte diferente, e o tempo diria onde.
+        (Object { type_name: a, .. }, Object { type_name: b, .. })
+            if matches!(op, BinOp::Eq | BinOp::Ne) && is_secret(a) && is_secret(b) =>
+        {
+            Err(rt(
+                Code::E0510,
+                format!("invalid operation `{}` between {a} and {b} (compare secret keys with `crypto.equal(a, b)`)", op_sym(op)),
+            ))
+        }
         _ if matches!(op, BinOp::Eq | BinOp::Ne) => {
             let eq = l == r;
             Ok(Value::Bool(if matches!(op, BinOp::Eq) { eq } else { !eq }))

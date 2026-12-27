@@ -108,6 +108,9 @@ CSPRNG do SO: bytes/inteiros/tokens criptograficamente seguros. Todas devolvem *
 | `crypto.rand_u64() -> Result<int>` | inteiro aleatório de 64 bits |
 | `crypto.rand_below(max: int) -> Result<int>` | uniforme em `[0, max)`, `max > 0` |
 | `crypto.token_hex(n: int) -> Result<string>` | token hex a partir de `n` bytes |
+| `crypto.seal_key(b?: bytes) -> Result<SealKey>` | chave secreta nova, ou a que 32 bytes guardam; não se imprime nem se serializa. **Experimental** |
+| `SealKey.export_secret() -> bytes` | o conteúdo da chave |
+| `crypto.equal(a, b) -> bool` | dois `bytes`, ou duas chaves do mesmo tipo, em tempo constante |
 
 ### `ffi`
 Chama funções de uma biblioteca C (macOS e Linux; interpretador, JIT e AOT). A biblioteca tem de estar autorizada em
