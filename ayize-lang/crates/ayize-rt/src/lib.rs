@@ -83,6 +83,10 @@
 //! valgrind (ver os testes em `ayize-compiler`/`ayize-cli`).
 
 use std::alloc::{alloc, dealloc, Layout};
+
+#[cfg(all(feature = "mimalloc", target_env = "musl"))]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use std::io::Write;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
