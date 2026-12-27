@@ -1,0 +1,50 @@
+// Módulo da 87-spawn-de-modulo: funções que correm em tarefas.
+import passo
+
+struct Ponto {
+    x: int
+}
+
+fn dobra(c, n: int) {
+    c <- _duas_vezes(n)
+}
+
+fn soma(a: int, b: int) -> int {
+    return a + b
+}
+
+fn falha() {
+    return 1 / 0
+}
+
+// O programa também tem uma `quem`: `spawn quem(c)` corre a do ficheiro onde está escrito.
+fn quem(c) {
+    c <- "tarefas"
+}
+
+fn chama_quem(c) {
+    spawn quem(c)
+}
+
+// Uma função privada não se vê de fora, mas o módulo pode lançá-la.
+fn chama_privada(c) {
+    spawn _privada(c)
+}
+
+fn _privada(c) {
+    c <- "privada"
+}
+
+// Um módulo que lança uma função de outro.
+fn chama_passo(c, n: int) {
+    spawn passo.anda(c, n)
+}
+
+fn tipo(c) {
+    let p = Ponto { x: 7 }
+    c <- p.x
+}
+
+fn _duas_vezes(n: int) -> int {
+    return n * 2
+}
