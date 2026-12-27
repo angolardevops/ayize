@@ -430,7 +430,7 @@ impl Seen {
                 let error = Some(ended(&format!("{} in the middle of the test", died(status))));
                 seen.done.push(path.clone());
                 let can_retry = !is_top_level(&path);
-                seen.results.push((TestResult { path, passed: false, error, duration_ms: 0, kind: "unit", fuzz_cases: None }, can_retry));
+                seen.results.push((TestResult { path, passed: false, error, duration_ms: 0, kind: "unit", fuzz_cases: None, values: None }, can_retry));
             }
         }
         Ok(seen)

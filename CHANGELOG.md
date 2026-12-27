@@ -5,6 +5,17 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Linguagem — asserções que mostram os valores (AEP-0073, PR 1)
+
+- `assert(a == b)` mostra a condição e os dois lados quando falha. Vale para `==`, `!=`, `<`, `<=`, `>` e `>=`.
+- `assert_eq`, `assert_ne`, `assert_err` (devolve o erro) e `assert_close` (números, listas de números e `Tensor`),
+  sem `import`. Em listas, mapas e structs, a falha diz onde está a primeira diferença.
+- **Quebra, falsos verdes no `test.expect`:** um limite que não é número (`to_be_greater_than("dez")`), e
+  `to_contain`, `to_be_empty` ou `to_have_length` num valor sem elementos, são `E0531`. Antes, esse limite
+  contava como 0 (e no `to_be_between` não limitava nada), e `to_contain` e `to_be_empty` passavam com `not()`.
+- **Quebra:** `to_equal` usa o `==` da linguagem (`1` é igual a `1.0`), e `to_match` recebe uma expressão regular.
+  Para procurar um texto exacto há `to_contain`, que passa a procurar também em chaves de mapas, conjuntos e tuplos.
+
 ### Toolchain — o executor do `ayize test`
 
 - **Quebra:** os ficheiros de testes correm em paralelo, tantos quantos os núcleos (`--jobs N`). O de um teste

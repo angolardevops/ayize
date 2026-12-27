@@ -554,7 +554,13 @@ pub fn display(v: &Value) -> String {
 
 /// A representação de um valor dentro de uma lista, de um mapa…: numa só linha.
 pub fn display_nested(v: &Value) -> String {
-    display_guarded(v, &mut Vec::new())
+    display_guarded(v, &mut Vec::new(), false)
+}
+
+/// Como [`display_nested`], com os textos entre aspas: `"1"` não se confunde com `1`. É como as asserções
+/// mostram um valor.
+pub(crate) fn display_quoted(v: &Value) -> String {
+    display_guarded(v, &mut Vec::new(), true)
 }
 
 /// Limite de profundidade de contentores no `display` — protege a stack de Rust contra
@@ -566,7 +572,7 @@ const MAX_DISPLAY_DEPTH: usize = 256;
 /// (list/set/map/struct) que já está a ser impresso nesta cadeia imprime `<cycle>` em
 /// vez de recursar sem fim — `xs.push(xs)` seguido de `print(xs)` abortava o processo
 /// inteiro por stack overflow (o guard de profundidade do `call` não cobre isto).
-fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
+fn display_guarded(v: &Value, seen: &mut Vec<*const ()>, quote: bool) -> String {
     // Entra no contentor só se ainda não estiver na cadeia atual; devolve None em ciclo.
     fn enter(seen: &mut Vec<*const ()>, ptr: *const ()) -> Option<()> {
         if seen.contains(&ptr) {
@@ -591,6 +597,7 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
         }
         Value::Num(k, bits) => crate::num::text(*k, *bits),
         Value::Bool(b) => b.to_string(),
+        Value::Str(s) if quote => ayize_parser::show::quoted(s),
         Value::Str(s) => s.to_string(),
         Value::Bytes(b) => b.to_string(),
         Value::Nil => "nil".to_string(),
@@ -598,12 +605,12 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
             let Some(()) = enter(seen, Rc::as_ptr(xs) as *const ()) else {
                 return "<cycle>".to_string();
             };
-            let items: Vec<String> = xs.borrow().iter().map(|x| display_guarded(x, seen)).collect();
+            let items: Vec<String> = xs.borrow().iter().map(|x| display_guarded(x, seen, quote)).collect();
             seen.pop();
             format!("[{}]", items.join(", "))
         }
         Value::Tuple(xs) => {
-            let items: Vec<String> = xs.iter().map(|x| display_guarded(x, seen)).collect();
+            let items: Vec<String> = xs.iter().map(|x| display_guarded(x, seen, quote)).collect();
             format!("({})", items.join(", "))
         }
         Value::Map(m) => {
@@ -613,7 +620,10 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
             let items: Vec<String> = m
                 .borrow()
                 .iter()
-                .map(|(k, v)| format!("{k}: {}", display_guarded(v, seen)))
+                .map(|(k, v)| {
+                    let k = if quote { ayize_parser::show::quoted(k) } else { k.clone() };
+                    format!("{k}: {}", display_guarded(v, seen, quote))
+                })
                 .collect();
             seen.pop();
             format!("{{{}}}", items.join(", "))
@@ -629,14 +639,14 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
             keys.sort();
             let parts: Vec<String> = keys
                 .iter()
-                .map(|k| format!("{k}: {}", display_guarded(&f[*k], seen)))
+                .map(|k| format!("{k}: {}", display_guarded(&f[*k], seen, quote)))
                 .collect();
             drop(f);
             seen.pop();
             format!("{type_name} {{ {} }}", parts.join(", "))
         }
-        Value::Result(true, v) => format!("Ok({})", display_guarded(v, seen)),
-        Value::Result(false, v) => format!("Err({})", display_guarded(v, seen)),
+        Value::Result(true, v) => format!("Ok({})", display_guarded(v, seen, quote)),
+        Value::Result(false, v) => format!("Err({})", display_guarded(v, seen, quote)),
         Value::Closure(_) => "<fn>".to_string(),
         Value::Native(_) | Value::NativeFn(_) => "<native>".to_string(),
         // Um callback nativo (trampolim) imprime como uma função (`<fn>`) — espelha o
@@ -648,7 +658,7 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
             let Some(()) = enter(seen, Rc::as_ptr(s) as *const ()) else {
                 return "<cycle>".to_string();
             };
-            let items: Vec<String> = s.borrow().iter().map(|x| display_guarded(x, seen)).collect();
+            let items: Vec<String> = s.borrow().iter().map(|x| display_guarded(x, seen, quote)).collect();
             seen.pop();
             format!("set{{{}}}", items.join(", "))
         }
@@ -659,7 +669,7 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
             let Some(()) = enter(seen, Rc::as_ptr(data) as *const ()) else {
                 return "<cycle>".to_string();
             };
-            let items: Vec<String> = crate::ds::deque_items(d).iter().map(|x| display_guarded(x, seen)).collect();
+            let items: Vec<String> = crate::ds::deque_items(d).iter().map(|x| display_guarded(x, seen, quote)).collect();
             seen.pop();
             format!("deque([{}])", items.join(", "))
         }
@@ -675,7 +685,7 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
             if payload.is_empty() {
                 variant.to_string()
             } else {
-                let parts: Vec<String> = payload.iter().map(|x| display_guarded(x, seen)).collect();
+                let parts: Vec<String> = payload.iter().map(|x| display_guarded(x, seen, quote)).collect();
                 format!("{variant}({})", parts.join(", "))
             }
         }

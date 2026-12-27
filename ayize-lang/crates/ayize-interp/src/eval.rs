@@ -2416,30 +2416,4 @@ fn str_binop(op: &BinOp, a: &str, b: &str) -> EvalResult<Value> {
 }
 
 /// Símbolo textual de um operador binário (para mensagens de erro legíveis).
-pub(crate) fn op_sym(op: &BinOp) -> &'static str {
-    use BinOp::*;
-    match op {
-        Add => "+",
-        Sub => "-",
-        Mul => "*",
-        Div => "/",
-        Mod => "%",
-        MatMul => "@",
-        Pow => "**",
-        Eq => "==",
-        Ne => "!=",
-        Lt => "<",
-        Gt => ">",
-        Le => "<=",
-        Ge => ">=",
-        And => "&&",
-        Or => "||",
-        Pipe => "|>",
-        In => "in",
-        BitAnd => "&",
-        BitOr => "|",
-        BitXor => "^",
-        Shl => "<<",
-        Shr => ">>",
-    }
-}
+pub(crate) use ayize_parser::show::symbol as op_sym;

@@ -333,7 +333,7 @@ test.it("igual", fn() { test.expect(vez("dois")).to_equal(1) })
 test.it("sai", fn() { if vez("sai") == 0 { os.exit(0) } })
 "#;
     let d = Dir::new("retries_nomes", &[("a.az", src)]);
-    d.run(&["--retries", "1", "a.az"]).want(0, &["3 test(s)", "3 passed (2 flaky)", "expected 0 == 1", "E0620"], &["FAIL"]);
+    d.run(&["--retries", "1", "a.az"]).want(0, &["3 test(s)", "3 passed (2 flaky)", "actual:   0", "expected: 1", "E0620"], &["FAIL"]);
     let vezes = |n: &str| std::fs::read_to_string(d.0.join(n)).unwrap_or_default().len();
     assert_eq!((vezes("um"), vezes("dois"), vezes("sai")), (1, 2, 2));
 }

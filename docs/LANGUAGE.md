@@ -446,7 +446,7 @@ fn main() {
 }
 ```
 
-Builtins de erro: `Ok`, `Err`, `is_ok`, `is_err`, `unwrap_or`, `assert`.
+Builtins de erro: `Ok`, `Err`, `is_ok`, `is_err`, `unwrap_or`, `assert`, `assert_eq`, `assert_ne`, `assert_err`, `assert_close`.
 
 ## Concorrência
 

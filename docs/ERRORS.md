@@ -232,8 +232,9 @@ error running 'try.az': [E0523] `?` applied to a non-Result value (got integer)
 
 ### `E0550` — asserção falhou
 
-Causa: `assert(cond, msg)` com `cond` falsa. É o erro que `ayize test` reporta numa
-falha. Remediação: a mensagem diz o que era esperado (ver [TESTING.md](TESTING.md)).
+Causa: um `assert(cond, msg)` com `cond` falsa, ou outra asserção que não se verificou (`assert_eq`,
+`assert_close`, `test.expect(…)`). É o erro que `ayize test` reporta numa falha. Remediação: a mensagem mostra os
+valores comparados (ver [TESTING.md](TESTING.md)).
 
 Um teste que chama `test.expect(x)` sem comparar nada (falta o `.to_equal(…)`) também falha com
 este código: não verificou coisa nenhuma.
@@ -246,9 +247,14 @@ fn main() {
 
 ```console
 $ ayize run assert.az
-error running 'assert.az': [E0550] assertion failed: math is broken
-  traceback (most recent call last):
-    main (line 2)
+Traceback (most recent call last):
+  File "assert.az", line 2, in main
+        assert(1 + 1 == 3, "math is broken")
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0550] assertion failed: math is broken
+  1 + 1 == 3
+  left:  2
+  right: 3
 ```
 
 ### `E0576` — deadlock
