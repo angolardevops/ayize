@@ -1,0 +1,5 @@
+[E0581] error: `schedule.cosine` has no parameter `totl` (parameters: step, base, warmup, total, min)
+[E0510] error: argument 2 of `schedule.constant` expects float, found string
+[E0510] error: argument 1 of `schedule.linear` expects int, found float
+[E0510] error: argument 3 of `checkpoint.save_tensors` expects string, found int
+[E0510] error: argument 3 of `checkpoint.save_tensors` expects map<string, string>, found list<string>

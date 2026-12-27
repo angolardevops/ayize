@@ -154,6 +154,10 @@ fn system() -> string
 fn save(model: Gpt, path: string) -> Result<(), string>
 fn load(model: Gpt, path: string) -> Result<(), string>
 fn info(path: string) -> Result<CheckpointInfo, string>
+// AEP-0045 §6: safetensors com nomes e metadados; "f64" (omissão) é exacto, os outros exportam.
+// Os valores do mapa são Tensor ou Var (o valor do Var, não o gradiente).
+named fn save_tensors(path: string, tensors: map<string, dyn>, *, meta?: map<string, string>, dtype?: string) -> Result<(), string>
+fn load_tensors(path: string) -> Result<(map<string, Tensor>, map<string, string>), string>
 
 type CheckpointInfo
 let tensors: int

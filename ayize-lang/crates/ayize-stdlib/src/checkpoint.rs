@@ -22,6 +22,74 @@ pub fn save_state(named: &[(String, Tensor)]) -> Vec<u8> {
     safetensors::save(&infos)
 }
 
+/// Tensores com nome, pela ordem.
+pub type Named = Vec<(String, Tensor)>;
+
+/// O tipo dos números ao gravar com [`save_tensors`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Dtype {
+    F64,
+    F32,
+    Bf16,
+    F16,
+}
+
+impl Dtype {
+    /// `"f64"`, `"f32"`, `"bf16"` ou `"f16"`.
+    pub fn parse(s: &str) -> Option<Dtype> {
+        Some(match s {
+            "f64" => Dtype::F64,
+            "f32" => Dtype::F32,
+            "bf16" => Dtype::Bf16,
+            "f16" => Dtype::F16,
+            _ => return None,
+        })
+    }
+}
+
+/// Grava tensores com nome e metadados (AEP-0045 §6), pela ordem dada. Em `f64` a ida e
+/// volta é exacta (um treino retomado é bit-idêntico); `f32`, `bf16` e `f16` são para
+/// exportar. Os dois de 16 bits passam por `f32` primeiro (o `f64 → f32` e o `f32 → 16 bits`
+/// arredondam ambos ao mais próximo, com empates para o par), como o `.half()` do PyTorch a
+/// partir de um `float64`.
+pub fn save_tensors(named: &[(String, Tensor)], meta: &[(String, String)], dtype: Dtype) -> Vec<u8> {
+    let infos: Vec<TensorInfo> = named
+        .iter()
+        .map(|(name, t)| {
+            let (dt, data) = match dtype {
+                Dtype::F64 => ("F64", safetensors::f64_to_le_bytes(&t.data)),
+                Dtype::F32 => {
+                    let v: Vec<f32> = t.data.iter().map(|&x| x as f32).collect();
+                    ("F32", safetensors::f32_to_le_bytes(&v))
+                }
+                Dtype::Bf16 => ("BF16", t.data.iter().flat_map(|&x| safetensors::f32_to_bf16(x as f32).to_le_bytes()).collect()),
+                Dtype::F16 => ("F16", t.data.iter().flat_map(|&x| safetensors::f32_to_f16(x as f32).to_le_bytes()).collect()),
+            };
+            TensorInfo { name: name.clone(), dtype: dt.into(), shape: t.shape.clone(), data }
+        })
+        .collect();
+    safetensors::save_meta(&infos, meta)
+}
+
+/// Lê tensores e metadados pela ordem do ficheiro, ampliados para `f64` (F64, F32, F16, BF16).
+pub fn load_tensors(bytes: &[u8]) -> Result<(Named, safetensors::Meta), String> {
+    let (infos, meta) = safetensors::load_meta(bytes)?;
+    let ts = infos
+        .into_iter()
+        .map(|i| {
+            let data = match i.dtype.as_str() {
+                "F64" => safetensors::le_bytes_to_f64(&i.data),
+                "F32" => safetensors::le_bytes_to_f32(&i.data).into_iter().map(|x| x as f64).collect(),
+                "F16" => safetensors::le_bytes_to_f16(&i.data),
+                "BF16" => safetensors::le_bytes_to_bf16(&i.data),
+                other => return Err(format!("checkpoint: `{}` has dtype `{other}`; expected F64, F32, F16 or BF16", i.name)),
+            };
+            Ok((i.name, Tensor { shape: i.shape, data }))
+        })
+        .collect::<Result<_, String>>()?;
+    Ok((ts, meta))
+}
+
 /// Carrega um *state dict* de bytes safetensors: nome → `Tensor` (`f64`). Aceita os
 /// dtypes em que os modelos do ecossistema vêm: `F64` (pesos da Ayize, sem perda),
 /// `F32`, e — o que destrava carregar modelos Hugging Face reais — **`F16`** (IEEE
@@ -316,4 +384,40 @@ mod tests {
         assert!(crate::gpt::Gpt::from_gpt2_hf(&hf_gpt2_tiny(None), 3).is_err(), "d=4 não divide por 3 cabeças");
     }
 
+}
+
+#[cfg(test)]
+mod tensors_tests {
+    use super::*;
+
+    fn t(shape: Vec<usize>, data: Vec<f64>) -> Tensor {
+        Tensor { shape, data }
+    }
+
+    #[test]
+    fn ida_e_volta_em_f64_e_exacta_e_pela_ordem() {
+        let named = vec![
+            ("z".to_string(), t(vec![2, 2], vec![0.1, -1e-300, f64::MAX, std::f64::consts::PI])),
+            ("a".to_string(), t(vec![3], vec![1.0 / 3.0, -0.0, 5e-324])),
+        ];
+        let meta = vec![("step".to_string(), "12".to_string())];
+        let (back, m) = load_tensors(&save_tensors(&named, &meta, Dtype::F64)).unwrap();
+        assert_eq!(m, meta);
+        assert_eq!(back.len(), 2);
+        for ((n1, a), (n2, b)) in named.iter().zip(&back) {
+            assert_eq!(n1, n2);
+            assert_eq!(a.shape, b.shape);
+            let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&a.data), bits(&b.data), "{n1}");
+        }
+    }
+
+    #[test]
+    fn exportar_arredonda_em_cada_dtype() {
+        let named = vec![("w".to_string(), t(vec![3], vec![0.1, 1.0, 65519.0]))];
+        let lido = |d| load_tensors(&save_tensors(&named, &[], d)).unwrap().0[0].1.data.clone();
+        assert_eq!(lido(Dtype::F32), vec![0.1f32 as f64, 1.0, 65519.0]);
+        assert_eq!(lido(Dtype::F16), vec![0.0999755859375, 1.0, 65504.0]);
+        assert_eq!(lido(Dtype::Bf16), vec![0.10009765625, 1.0, 65536.0]);
+    }
 }

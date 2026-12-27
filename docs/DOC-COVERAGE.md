@@ -8,7 +8,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 
 | Componente | Implementado | Documentado | Executado | Verificado |
 |---|---:|---:|---:|---:|
-| Biblioteca padrão | 374 | 326 | 179 | 178 |
+| Biblioteca padrão | 379 | 331 | 182 | 181 |
 | Métodos dos tipos nativos | 154 | 149 | 93 | 93 |
 | Códigos de erro | 144 | 144 | 32 | 32 |
 
@@ -20,7 +20,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 | `bpe` | 0/1 | **sem exemplo executado:** `bpe.from_file` |
 | `bytes` | 2/4 | **sem exemplo executado:** `bytes.from`, `bytes.read` |
 | `chat` | 0/1 | **por documentar:** `chat.render` |
-| `checkpoint` | 3/3 |  |
+| `checkpoint` | 5/5 |  |
 | `collections` | 2/2 |  |
 | `complex` | 3/6 | **por documentar:** `complex.dft`, `complex.idft`<br>**sem exemplo executado:** `complex.i` |
 | `context` | 2/3 | **sem exemplo executado:** `context.with_signal` |
@@ -70,6 +70,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 | `retry` | 1/1 |  |
 | `runtime` | 2/3 | **sem exemplo executado:** `runtime.prometheus` |
 | `sample` | 3/6 | **por documentar:** `sample.multinomial`<br>**sem exemplo executado:** `sample.repetition_penalty`, `sample.top_p` |
+| `schedule` | 1/3 | **sem exemplo executado:** `schedule.constant`, `schedule.linear` |
 | `sci` | 1/4 | **por documentar:** `sci.from_rows`<br>**sem exemplo executado:** `sci.identity`, `sci.zeros` |
 | `spm` | 0/1 | **sem exemplo executado:** `spm.from_file` |
 | `sql` | 3/7 | **por documentar:** `sql.sqlite_vacuum`<br>**sem exemplo executado:** `sql.mysql`, `sql.postgres`, `sql.sqlite_query` |

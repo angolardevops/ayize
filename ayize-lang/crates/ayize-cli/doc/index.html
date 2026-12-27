@@ -5916,6 +5916,29 @@ fn main() {
 <p>Um <code>lr</code> que não seja maior do que 0, um <code>beta</code> fora de <code>[0, 1)</code>, uma lista
 vazia ou o mesmo <code>Var</code> duas vezes na lista são <code>E0562</code> no construtor. Seriam erros
 que não falham no primeiro passo e estragam o treino devagar.</p>
+<h3 id="schedule">A taxa ao longo do treino: <code>schedule</code></h3>
+<p>Um <em>schedule</em> é uma função do passo, sem estado: <code>opt.set_lr(schedule.cosine(s, …))</code>
+antes de cada passo. Por não ter estado, um treino retomado no passo 5000 tem a taxa que teria sem
+parar, e cada valor confere-se com a fórmula.</p>
+<table>
+  <tr><th>Função</th><th>Assinatura</th><th>Valor</th></tr>
+  <tr><td><code>schedule.constant</code></td><td><code>(step: int, base: float, warmup: int = 0) -&gt; float</code></td><td>o aquecimento, depois <code>base</code></td></tr>
+  <tr><td><code>schedule.linear</code></td><td><code>(step: int, base: float, warmup: int = 0, total: int, min: float = 0.0) -&gt; float</code></td><td>o aquecimento, depois desce em linha recta de <code>base</code> até <code>min</code> no passo <code>total</code></td></tr>
+  <tr><td><code>schedule.cosine</code></td><td><code>(step: int, base: float, warmup: int = 0, total: int, min: float = 0.0) -&gt; float</code></td><td>o aquecimento, depois <code>min + ½(base − min)(1 + cos(π·p))</code>, com <code>p</code> a fracção já feita entre <code>warmup</code> e <code>total</code></td></tr>
+</table>
+<p>O aquecimento é <code>base·(step + 1)/warmup</code> nos passos <code>step &lt; warmup</code>, como no nanoGPT: sobe
+até <code>base</code> no último passo de aquecimento e nunca dá 0. Do passo <code>total</code> em diante, a taxa é
+<code>min</code>; com <code>min: 0.0</code>, o <code>set_lr</code> desse passo é <code>E0562</code>, por isso o
+ciclo acaba antes de <code>total</code>. Um passo negativo, <code>total ≤ warmup</code>, <code>base ≤ 0</code> ou
+<code>min</code> fora de <code>[0, base]</code> são <code>E0562</code>. As opções, além do passo, vão sempre
+por nome.</p>
+<pre><code>import math
+import schedule
+
+fn main() {
+    let rate = fn(s) => schedule.cosine(s, base: 3e-4, warmup: 100, total: 5000)
+    print([0, 99, 100, 2550, 4999].map(fn(s) => math.round(rate(s) * 1e6, 3)))   // => [3.0, 300.0, 300.0, 150.0, 0.0]
+}</code></pre>
 </section>
 
 <section class="page" id="linalg">
@@ -6197,6 +6220,8 @@ fn main() {
   <tr><td><code>checkpoint.save</code></td><td><code>(model, path: string) -&gt; Result&lt;nil&gt;</code></td><td>grava o modelo (safetensors), com os adaptadores LoRA se estiverem activos</td></tr>
   <tr><td><code>checkpoint.load</code></td><td><code>(model, path: string) -&gt; Result&lt;nil&gt;</code></td><td>restaura os pesos; um ficheiro com adaptadores exige <code>.lora(rank)</code> antes</td></tr>
   <tr><td><code>checkpoint.info</code></td><td><code>(path: string) -&gt; Result&lt;CheckpointInfo&gt;</code></td><td>metadados: <code>bytes</code>, <code>path</code> e o número de <code>tensors</code></td></tr>
+  <tr><td><code>checkpoint.save_tensors</code></td><td><code>(path: string, tensors: map[string, Tensor | Var], meta: map[string, string] = {}, dtype: string = "f64") -&gt; Result&lt;nil&gt;</code></td><td>grava tensores com nome, pela ordem do mapa; de um <code>Var</code> grava o valor, não o gradiente</td></tr>
+  <tr><td><code>checkpoint.load_tensors</code></td><td><code>(path: string) -&gt; Result&lt;(map[string, Tensor], map[string, string])&gt;</code></td><td>lê os tensores e os metadados, pela ordem do ficheiro, em <code>f64</code></td></tr>
 </table>
 <pre><code>import checkpoint
 import gpt
@@ -6207,6 +6232,47 @@ fn main() {
     let info = checkpoint.info("model.safetensors")?
     print(info)                        // CheckpointInfo { bytes: …, path: …, tensors: 22 }
     checkpoint.load(m, "model.safetensors")?    // restores into a new model
+}</code></pre>
+<h3 id="checkpoint-tensores">Tensores com nome: um modelo em <code>struct</code> e o optimizador</h3>
+<p>O <code>checkpoint.save</code> grava um <code>Gpt</code>. Para um modelo escrito como <code>struct</code>, grava-se
+o <code>nn.state(m)</code> e o <code>opt.state()</code> com <code>checkpoint.save_tensors</code>, e
+retoma-se com <code>nn.load_params</code> e <code>opt.load_state</code>. O ficheiro é
+<em>safetensors</em>: os nomes são as chaves, o <code>meta</code> vai para o <code>__metadata__</code> (só
+strings, como o formato exige) e a escrita é atómica.</p>
+<ul>
+<li><code>dtype: "f64"</code>, a omissão, grava os números como estão: um treino retomado dá os mesmos pesos
+bit a bit.</li>
+<li><code>"f32"</code>, <code>"bf16"</code> e <code>"f16"</code> são para exportar. Arredondam ao mais próximo, com
+os empates para o par; os de 16 bits passam por <code>f32</code> primeiro, como o <code>.half()</code> do
+PyTorch a partir de um <code>float64</code>. Outro valor é <code>E0562</code>.</li>
+<li>Ler aceita os quatro, e devolve tudo em <code>f64</code>. Um ficheiro em falta é <code>Err</code> com
+<code>E0536</code>; um ficheiro estragado, <code>E0563</code>.</li>
+</ul>
+<pre><code>import checkpoint
+import linalg
+import nn
+
+struct Model {
+    w: Var
+}
+
+fn main() {
+    let m = Model { w: nn.param(linalg.matrix(1, 2, [3.0, 4.0])?) }
+    let opt = nn.adamw(nn.params(m), 0.01)
+    opt.zero_grad()
+    nn.backward(nn.mse(m.w, linalg.zeros([1, 2])))
+    opt.step()
+    checkpoint.save_tensors("model.safetensors", nn.state(m), meta: {"step": str(opt.steps())})?
+    checkpoint.save_tensors("optimizer.safetensors", opt.state())?
+
+    // later, in another run: the same weights and the same optimizer state
+    let (weights, meta) = checkpoint.load_tensors("model.safetensors")?
+    let (state, _) = checkpoint.load_tensors("optimizer.safetensors")?
+    let again = Model { w: nn.param(linalg.zeros([1, 2])) }
+    nn.load_params(again, weights)?
+    let opt2 = nn.adamw(nn.params(again), 0.01)
+    opt2.load_state(state)
+    print(meta["step"], opt2.steps(), again.w.to_list() == m.w.to_list())   // => 1 1 true
 }</code></pre>
 </section>
 
