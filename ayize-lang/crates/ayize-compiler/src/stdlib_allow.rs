@@ -356,6 +356,7 @@ pub fn column_method_returns_column(method: &str) -> bool {
     matches!(
         method,
         "is_null" | "fill_null" | "cast" | "contains" | "lower" | "upper" | "trim" | "replace" | "split_get" | "map" | "unique"
+            | "capitalize" | "trim_start" | "trim_end" | "starts_with" | "ends_with" | "slice" | "pad_start" | "pad_end"
             | "year" | "month" | "day" | "hour" | "minute" | "second" | "weekday" | "trunc" | "format" | "unix_nanos"
     )
 }

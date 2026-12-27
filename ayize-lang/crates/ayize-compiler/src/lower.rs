@@ -1000,6 +1000,8 @@ enum DynKind {
     /// Uma `Column` ou `LazyColumn` (AEP-0072): um `Object` com operadores, que dão outra coluna e não
     /// um `bool`. Os métodos despacham como os de `Object`.
     Column,
+    /// `coluna.rolling(n)`: todos os métodos dão uma coluna.
+    Rolling,
     /// Um `Result` cujo `Ok` é COMPROVADAMENTE um `Object` — o resultado de um construtor falível
     /// `fn_returns_result_object` (`sql.sqlite`/`net.listen`/`regex.new`/`sci.matrix`/…). NÃO é
     /// directamente methodável (é um Result); o `?`/`unwrap` desempacota-o e marca o payload como
@@ -1665,7 +1667,7 @@ fn lower_for(ctx: &mut Ctx, vars: &[String], iter: &Expr, body: &Block) -> bool 
             Some(DynKind::Map) => return lower_for_map_or_set(ctx, var, iter_v, body, true),
             Some(DynKind::Set) => return lower_for_map_or_set(ctx, var, iter_v, body, false),
             // iterar sobre um handle opaco / Result não é suportado (não é iterável) → fallback.
-            Some(DynKind::Object | DynKind::Column | DynKind::ResultObject | DynKind::ResultBytes | DynKind::FfiBuffer) | None => {}
+            Some(DynKind::Object | DynKind::Column | DynKind::Rolling | DynKind::ResultObject | DynKind::ResultBytes | DynKind::FfiBuffer) | None => {}
         }
         return match ity {
             Ty::List(elem) => lower_for_list(ctx, var, iter_v, (*elem).clone(), body),
@@ -3916,9 +3918,14 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                     return match name.as_str() {
                         _ if ctx.poisoned => r,
                         "value_counts" => ctx.mark_kind(r, DynKind::Object),
+                        "rolling" => ctx.mark_kind(r, DynKind::Rolling),
                         n if crate::stdlib_allow::column_method_returns_column(n) => ctx.mark_kind(r, DynKind::Column),
                         _ => r,
                     };
+                }
+                Some(DynKind::Rolling) => {
+                    let r = lower_std_method(ctx, bv, name, args);
+                    return if ctx.poisoned { r } else { ctx.mark_kind(r, DynKind::Column) };
                 }
                 Some(DynKind::FfiBuffer) => {
                     let r = lower_std_method(ctx, bv, name, args);

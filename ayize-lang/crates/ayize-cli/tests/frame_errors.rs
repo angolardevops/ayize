@@ -90,6 +90,17 @@ fn operacoes_que_falhavam_em_silencio_sao_erros() {
         ("data.concat([df, df.with_column(\"qtd\", data.column([nil, \"2024-01-05\"]).cast(\"datetime\"))])", "[E0531] concat: column `qtd` is int in table 1 and datetime in table 2"),
         ("data.from_csv(\"d\\n05/01/2024\\n\", dtype: {\"d\": \"datetime\"})", "[E0563] row 2: column `d` value `05/01/2024` is not a valid datetime\n  hint: read it as \"string\""),
         ("data.from_csv(\"d\\n1\\n\", dtype: {\"d\": \"date\"})", "unknown dtype `date` for column `d` (use int/float/string/bool/datetime)"),
+        ("df[\"qtd\"].capitalize()", "[E0531] capitalize needs strings, but row 0 is int `3`\n  hint: convert it first with .cast(\"string\")"),
+        ("df[\"loja\"].slice(2, 1)", "[E0534] slice expects two integers, with 0 <= start <= end"),
+        ("df[\"loja\"].pad_start(-1)", "[E0534] pad_start expects a non-negative width"),
+        ("df[\"loja\"].pad_end(3, \"ab\")", "[E0534] pad_end: `fill` must be a single character, got `ab`"),
+        ("df[\"loja\"].pad_end(2000000000)", "[E0559] pad_end:"),
+        ("\"a\".pad_end(2000000000)", "[E0559] padding to 2000000000 characters"),
+        ("df[\"loja\"].rolling(2).mean()", "[E0531] rolling(2).mean needs numbers, but row 0 is string `A`"),
+        ("dia().rolling(2).max()", "[E0531] rolling(2).max needs numbers, but row 0 is datetime"),
+        ("df[\"qtd\"].rolling(0)", "[E0534] rolling: the window needs at least 1 row, got 0"),
+        ("df[\"qtd\"].rolling(2, min: 3)", "[E0534] rolling: `min` must be between 1 and the window (2), got 3"),
+        ("df[\"qtd\"].rolling(2).first()", "[E0542] a rolling window has no method `first`\n  hint: use sum, mean, min"),
     ];
     for (i, (expr, want)) in cases.iter().enumerate() {
         let err = error_of(&i.to_string(), expr);

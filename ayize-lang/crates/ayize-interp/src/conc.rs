@@ -241,7 +241,7 @@ pub fn value_work(v: &Value) -> usize {
 /// Objectos da stdlib que são SÓ DADOS (não guardam callbacks nem tocam no escalonador).
 /// Qualquer outro objecto nos argumentos de uma chamada nativa mantém-na no token.
 const PURE_DATA_OBJECTS: &[&str] = &[
-    "Tensor", "Var", "Frame", "Column", "Matrix", "Regex", "Complex", "Image", "QTensor",
+    "Tensor", "Var", "Frame", "Column", "Rolling", "Matrix", "Regex", "Complex", "Image", "QTensor",
     "Q4Tensor", "Duration", "Timestamp", "Instant", "Error",
 ];
 

@@ -1,0 +1,10 @@
+// `rolling` ainda não é uma coluna: falta dizer o que calcular em cada janela.
+import data
+
+fn main() {
+    let v = data.column([1, 2, 3])
+    print(v.rolling(2).to_list())
+    print(v.rolling())
+    print(v.rolling(2, min_periods: 1).mean())
+    print(v.pad_start("4"))
+}

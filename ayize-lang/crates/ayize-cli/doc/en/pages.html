@@ -2907,7 +2907,7 @@ gradient as one backward of the batch mean. To train with a batch larger than fi
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="data" data-src="b437ee3706995e7b">
+<section class="page" id="data" data-src="55e8c5926528b69a">
 <p class="eyebrow">Library · data</p>
 <h1>data</h1>
 <p class="lead">A semantic layer for training (<code>dataset</code>/<code>example</code>) and a columnar mini-<em>DataFrame</em> (<code>Frame</code>) for tabular data.</p>
@@ -3013,10 +3013,25 @@ gradient as one backward of the batch mean. To train with a batch larger than fi
   <li><strong>Subtracting.</strong> <code>a - b</code> between dates is <code>E0531</code>, because it does not say the unit. <code>(b.unix_nanos() - a.unix_nanos()) / 86400000000000</code> gives the days.</li>
   <li><strong>Writing.</strong> The table shows only the day when no value has a time. <code>to_csv()</code> and <code>to_json()</code> write the full RFC 3339; for other text there is <code>format("%d/%m/%Y")</code>. In Parquet dates are dates, both ways.</li>
 </ul>
-<h3 id="data-lazy"><code>Lazy</code>: the same code, deferred</h3>
-<p><code>df.lazy()</code> stores the steps and only runs them at <code>collect()</code>. <code>lz["qty"]</code> is a <code>LazyColumn</code>: it has the same operators and cleaning methods as <code>Column</code>, and reads the table as it is at that step. Aggregations and <code>to_list()</code> need data, so they come after <code>collect()</code>.</p>
+<h3 id="data-texto">Text</h3>
+<p>The methods have the names of the <a href="#m-string"><code>string</code></a> ones, and apply to each row. Null stays null, and a column that is not text is <code>E0531</code>.</p>
 <pre data-n="16"></pre>
 <pre data-n="17"></pre>
+<p>The number of characters of each row has no method of its own, because <code>len()</code> is the number of rows: use <code>c.fill_null("").map(fn(s) =&gt; s.len())</code>.</p>
+<h3 id="data-rolling">Rolling windows</h3>
+<p><code>c.rolling(n)</code> joins each row with the <code>n - 1</code> before it, and you say what to compute: <code>sum</code>, <code>mean</code>, <code>min</code>, <code>max</code>, <code>count</code>, <code>median</code>, <code>std</code> or <code>var</code>, as in <code>group_by</code>. The result is a column of the same length.</p>
+<pre data-n="18"></pre>
+<pre data-n="19"></pre>
+<ul>
+  <li><strong>An incomplete window, or one with a null, gives null.</strong> <code>min: 1</code> accepts a window with a single value, and computes with the ones there are.</li>
+  <li><strong>The window counts rows, not days.</strong> Sort first with <code>sort</code>, and note that a day missing from the table does not count.</li>
+  <li><strong><code>std</code> and <code>var</code> are sample statistics</strong> (÷N-1): with a single value they give null.</li>
+  <li>In <code>Lazy</code> it is written the same way: <code>lz["qty"].rolling(3).mean()</code>.</li>
+</ul>
+<h3 id="data-lazy"><code>Lazy</code>: the same code, deferred</h3>
+<p><code>df.lazy()</code> stores the steps and only runs them at <code>collect()</code>. <code>lz["qty"]</code> is a <code>LazyColumn</code>: it has the same operators and cleaning methods as <code>Column</code>, and reads the table as it is at that step. Aggregations and <code>to_list()</code> need data, so they come after <code>collect()</code>.</p>
+<pre data-n="20"></pre>
+<pre data-n="21"></pre>
 <h3 id="data-metodos-de-column">Methods of <code>Column</code></h3>
 <table>
   <tr><th>Method</th><th>Description</th></tr>
@@ -3025,9 +3040,11 @@ gradient as one backward of the batch mean. To train with a batch larger than fi
   <tr><td><code>fill_null(v)</code></td><td>fills the nulls with <code>v</code>, of the type of the column; a float in an int column promotes it</td></tr>
   <tr><td><code>cast(dtype[, strict:, format:])</code></td><td>converts to <code>"int"/"float"/"string"/"bool"/"datetime"</code> (<code>format:</code> only for this one); a value that does not convert is <code>E0563</code>, with the line and the text; <code>strict: false</code> turns it into null; bool accepts <code>true/false/yes/no/1/0</code></td></tr>
   <tr><td><code>contains(sub)</code> · <code>lower()</code> · <code>upper()</code> · <code>trim()</code></td><td>text, with the names of the <code>string</code> methods; a column that is not text is <code>E0531</code></td></tr>
+  <tr><td><code>capitalize()</code> · <code>trim_start()</code> · <code>trim_end()</code> · <code>starts_with(s)</code> · <code>ends_with(s)</code> · <code>slice(start, end)</code> · <code>pad_start(width, fill?)</code> · <code>pad_end(width, fill?)</code></td><td>likewise; they count characters, not bytes (see <a href="#data-texto">Text</a>)</td></tr>
   <tr><td><code>replace(from, to)</code> · <code>split_get(sep, i)</code></td><td>literal replacement of every occurrence / part <code>i</code> of the split (beyond the parts → null)</td></tr>
   <tr><td><code>year()</code> · <code>month()</code> · <code>day()</code> · <code>hour()</code> · <code>minute()</code> · <code>second()</code> · <code>weekday()</code></td><td>one field of each date, in UTC; in <code>weekday()</code>, 0 is Sunday (see <a href="#data-datas">Dates</a>)</td></tr>
   <tr><td><code>trunc(unit)</code> · <code>format(layout?)</code> · <code>unix_nanos()</code></td><td>the start of the period / the date as text / nanoseconds since 1970</td></tr>
+  <tr><td><code>rolling(window, min?)</code></td><td>a window of <code>window</code> rows, with <code>sum/mean/min/max/count/median/std/var</code> (see <a href="#data-rolling">Rolling windows</a>)</td></tr>
   <tr><td><code>map(f)</code></td><td>applies a closure cell by cell (an error in the closure → an error with the row)</td></tr>
   <tr><td><code>sum/mean/min/max/count</code> · <code>median()</code> · <code>std(sample?)</code> · <code>var(sample?)</code> · <code>quantile(q)</code></td><td>aggregations that skip nulls; only nulls → <code>nil</code>, and text or bool is <code>E0531</code> (except in <code>count</code>); <code>sample</code> is <code>true</code> by default (÷N-1)</td></tr>
 </table>
@@ -3038,11 +3055,11 @@ gradient as one backward of the batch mean. To train with a batch larger than fi
   <li><strong>Aggregations skip nulls.</strong> <code>count</code> says how many values went in.</li>
   <li><strong>In <code>group_by</code> null is a group; in <code>join</code> it never matches.</strong></li>
 </ul>
-<pre data-n="18"></pre>
+<pre data-n="22"></pre>
 <p>A wrong column name is <code>E0553</code>, with the closest one. <code>==</code> between two <code>Frame</code>s is <code>E0510</code>: compare the rows, with <code>a.to_rows() == b.to_rows()</code>.</p>
-<pre data-n="19"></pre>
-<pre data-n="20"></pre>
-<pre data-n="21"></pre>
+<pre data-n="23"></pre>
+<pre data-n="24"></pre>
+<pre data-n="25"></pre>
 <p><code>strict:</code> and <code>sample:</code> have to be booleans: any other type is an error, never ignored.</p>
 </section>
 

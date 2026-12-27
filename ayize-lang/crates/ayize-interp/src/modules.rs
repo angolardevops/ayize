@@ -697,6 +697,7 @@ fn call_method_inner(
         }
         "Column" => column_cells(data).map(|c| column_method(data, c, method, args)),
         "LazyColumn" => data.downcast_ref::<column::Expr>().map(|e| lazy_column_method(e, method, args)),
+        "Rolling" | "LazyRolling" => data.downcast_ref::<RollingPayload>().map(|r| rolling_method(r, method)),
         "Lazy" => {
             data.downcast_ref::<ayize_stdlib::frame::Lazy>().map(|l| lazy_method(l, method, args))
         }
@@ -4419,6 +4420,7 @@ fn reduce_method(
 // ── Frame colunar (R7) — mini-DataFrame ─────────────────────────────────────
 
 use ayize_stdlib::datetime::{Field, Layout, Timestamp, Unit};
+use ayize_stdlib::rolling::{Agg, Window};
 use ayize_stdlib::frame::{self, Cell, Frame};
 
 fn cell_to_value(c: &Cell) -> Value {
@@ -5418,6 +5420,9 @@ fn column_dtype(data: &std::rc::Rc<dyn std::any::Any>) -> Option<ayize_stdlib::f
 /// `map`, que chama uma closure `.az` por célula — o interpretador nunca corre fora do token.
 fn column_method(data: &std::rc::Rc<dyn std::any::Any>, c: &[Cell], method: &str, args: &[Value]) -> Result<Value, String> {
     let dtype = column_dtype(data);
+    if method == "rolling" {
+        return rolling_obj(Value::Object { type_name: Rc::new("Column".to_string()), data: data.clone() }, args);
+    }
     if method == "map" {
         return column_method_inner(c, dtype, method, args);
     }
@@ -5578,6 +5583,39 @@ pub(crate) fn column_unop(not: bool, v: &Value) -> Result<Value, String> {
     crate::conc::heavy(c.len(), run).map(|(c, dt)| column_obj(c, dt))
 }
 
+/// `coluna.rolling(n)`: a coluna (ou a expressão do `Lazy`) e a janela, à espera da agregação.
+struct RollingPayload {
+    of: Value,
+    window: Window,
+}
+
+fn rolling_obj(of: Value, args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["min"], "rolling")?;
+    let min = kw.get("min").or_else(|| pos.get(1)).map(|v| as_int(v, "rolling `min`")).transpose()?;
+    let size = as_int(pos.first().ok_or_else(|| crate::codes::err(Code::E0533, "rolling expects the number of rows of the window"))?, "rolling")?;
+    let window = Window::new(size, min)?;
+    let kind = if is_lazy_column(&of) { "LazyRolling" } else { "Rolling" };
+    Ok(obj(kind, RollingPayload { of, window }))
+}
+
+fn rolling_method(r: &RollingPayload, method: &str) -> Result<Value, String> {
+    let agg = match method {
+        "sum" | "mean" | "min" | "max" | "count" | "median" | "std" | "var" => Agg::from_name(method),
+        _ => None,
+    };
+    let agg = agg.ok_or_else(|| {
+        crate::codes::err(Code::E0542, format!("a rolling window has no method `{method}`\n  hint: use sum, mean, min, max, count, median, std or var"))
+    })?;
+    let f = column::Func::Rolling(r.window, agg);
+    if let Some(e) = lazy_column(&r.of) {
+        return e.with(f).map(|e| obj("LazyColumn", e));
+    }
+    let Value::Object { data, .. } = &r.of else { return Err(crate::codes::err(Code::E0531, "expected a Column")) };
+    let c = column_cells(data).ok_or_else(|| crate::codes::err(Code::E0531, "expected a Column"))?;
+    crate::conc::heavy(c.len(), || f.apply(c, column_dtype(data))).map(|(c, dt)| column_obj(c, dt))
+}
+
 /// Os métodos que `Column` e `LazyColumn` têm em comum. `None`: não é um deles.
 fn column_func(method: &str, args: &[Value]) -> Result<Option<column::Func>, String> {
     use column::Func;
@@ -5617,6 +5655,27 @@ fn column_func(method: &str, args: &[Value]) -> Result<Option<column::Func>, Str
             let i = i.ok_or_else(|| crate::codes::err(Code::E0534, "split_get expects (separator, non-negative index)"))?;
             Func::SplitGet(arg_str(args, 0, "split_get")?, i)
         }
+        "capitalize" => Func::Capitalize,
+        "trim_start" => Func::TrimStart,
+        "trim_end" => Func::TrimEnd,
+        "starts_with" => Func::StartsWith(arg_str(args, 0, "starts_with")?),
+        "ends_with" => Func::EndsWith(arg_str(args, 0, "ends_with")?),
+        "slice" => match (args.first(), args.get(1)) {
+            (Some(Value::Int(a)), Some(Value::Int(b))) if 0 <= *a && a <= b => Func::Slice(*a as usize, *b as usize),
+            _ => return Err(crate::codes::err(Code::E0534, "slice expects two integers, with 0 <= start <= end")),
+        },
+        "pad_start" | "pad_end" => {
+            let width = match args.first() {
+                Some(Value::Int(n)) if *n >= 0 => *n as usize,
+                _ => return Err(crate::codes::err(Code::E0534, format!("{method} expects a non-negative width"))),
+            };
+            let fill = if args.len() > 1 { arg_str(args, 1, method)? } else { " ".to_string() };
+            let mut it = fill.chars();
+            let (Some(fill), None) = (it.next(), it.next()) else {
+                return Err(crate::codes::err(Code::E0534, format!("{method}: `fill` must be a single character, got `{fill}`")));
+            };
+            Func::Pad { width, fill, at_start: method == "pad_start" }
+        }
         "year" | "month" | "day" | "hour" | "minute" | "second" | "weekday" => match Field::from_name(method) {
             Some(f) => Func::TimeField(f),
             None => return Ok(None),
@@ -5629,6 +5688,9 @@ fn column_func(method: &str, args: &[Value]) -> Result<Option<column::Func>, Str
 }
 
 fn lazy_column_method(e: &column::Expr, method: &str, args: &[Value]) -> Result<Value, String> {
+    if method == "rolling" {
+        return rolling_obj(obj("LazyColumn", e.clone()), args);
+    }
     match column_func(method, args)? {
         Some(f) => e.with(f).map(|e| obj("LazyColumn", e)),
         None => Err(crate::codes::err(Code::E0542,

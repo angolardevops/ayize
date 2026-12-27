@@ -1,0 +1,47 @@
+// Texto e janelas móveis em colunas: `s.trim().capitalize()`, `s.rolling(3).mean()`.
+import data
+
+fn main() {
+    let df = data.from_cols({
+        "nome": ["  ana ", "BRUNO", nil, "évora"],
+        "cod": ["7", "42", "1234", nil],
+        "v": [1, 2, nil, 4],
+    })
+
+    // Os nomes são os de `string`, contam caracteres, e o nulo propaga.
+    let nome = df["nome"].trim().capitalize()
+    print(nome.to_list())
+    print(df["nome"].trim_start().to_list())
+    print(df["nome"].trim_end().to_list())
+    print(nome.slice(0, 3).to_list())
+    print(nome.starts_with("É").to_list())
+    print(nome.ends_with("a").to_list())
+    print(df["cod"].pad_start(4, "0").to_list())
+    print(df["cod"].pad_end(3).to_list())
+    print(df.filter(nome.starts_with("A"))["cod"].to_list())
+
+    // Uma janela incompleta, ou com um nulo, dá nulo; `min:` diz quantos valores chegam.
+    let v = data.column([1, 2, 3, nil, 5, 6, 7])
+    print(v.rolling(3).sum().to_list())
+    print(v.rolling(3, min: 1).sum().to_list())
+    print(v.rolling(2).mean().to_list())
+    print(v.rolling(3, min: 2).min().to_list())
+    print(v.rolling(3, min: 2).max().to_list())
+    print(v.rolling(3, min: 1).count().to_list())
+    print(v.rolling(3, min: 2).median().to_list())
+    print(v.rolling(3, min: 1).var().to_list())
+    print(v.rolling(3, min: 1).std().to_list())
+    // `count` conta qualquer tipo; uma janela maior do que a coluna nunca se completa.
+    print(df["nome"].rolling(2, min: 1).count().to_list())
+    print(v.rolling(100).sum().to_list())
+    print(v.rolling(100, min: 6).sum().to_list())
+    print(data.column([]).rolling(2).mean().len())
+
+    // A mesma janela serve para várias contas, e o resultado é uma coluna como as outras.
+    let w = v.rolling(2)
+    print((w.max() - w.min()).to_list())
+
+    // `Lazy` com o mesmo código.
+    let lz = df.lazy()
+    print(lz.with_column("m", lz["v"].rolling(2, min: 1).mean()).filter(lz["cod"].pad_start(4, "0") > "0005").collect())
+}

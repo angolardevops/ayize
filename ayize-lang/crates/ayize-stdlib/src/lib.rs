@@ -57,6 +57,7 @@ pub mod path;
 pub mod postgres;
 pub mod quant;
 pub mod reshape;
+pub mod rolling;
 pub mod random;
 pub mod regex;
 pub mod s3;
@@ -71,6 +72,7 @@ pub mod sqlite;
 #[cfg(feature = "sql")]
 pub mod sqlite_write;
 pub mod stats;
+pub mod strings;
 pub mod serve;
 pub mod dist;
 pub mod transport;

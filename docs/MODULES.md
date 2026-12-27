@@ -908,7 +908,10 @@ mais parecido.
 (AEP-0072): `+ - *` (dois `int` dão `int`), `/` (sempre `float`), `> < >= <= == !=` (coluna de bool), `& | !`
 entre colunas de bool, e `-c`; `unique()`, `value_counts() -> Frame` (`value, count`; o nulo conta); `is_null()`, `fill_null(v)`; `cast(dtype, strict?: bool = true, format?: string)` (`"int"`, `"float"`, `"string"`, `"bool"`, `"datetime"`; `format` só neste); `map(f)`;
 texto com os nomes de `string`: `contains(s)`, `lower()`, `upper()`, `trim()`, `replace(from, to)`,
-`split_get(sep, i)`;
+`split_get(sep, i)`, `capitalize()`, `trim_start()`, `trim_end()`, `starts_with(s)`, `ends_with(s)`, `slice(start, end)`,
+`pad_start(width, fill?)`, `pad_end(width, fill?)`;
+janelas móveis: `rolling(window, min?: int = window) -> Rolling`, com `sum/mean/min/max/count/median/std/var()`, que dão uma
+`Column`; com menos de `min` valores na janela, nulo;
 datas (coluna `datetime`): `year()`, `month()`, `day()`, `hour()`, `minute()`, `second()`, `weekday()` (0 é domingo),
 `trunc(unit)`, `format(layout?)`, `unix_nanos()`, e só `min/max/count` nas agregações;
 agregações `sum/mean/min/max/count/median()`, `std/var(sample?: bool = true)` e `quantile(q)`.
@@ -923,7 +926,7 @@ as agregações saltam os `null`; no `group_by` o `null` é um grupo, e no `join
 `drop_null()`, `fill_null(value)`, `rename(from, to)` e `collect() -> Frame` (executa).
 
 **`LazyColumn`** — uma expressão, como `lz["qtd"] * 2 > 5`: os operadores da `Column` e `is_null`, `fill_null`,
-`cast`, `contains`, `lower`, `upper`, `trim`, `replace`, `split_get` e os de datas. É avaliada no `collect()`, contra a tabela
+`cast`, `contains`, `lower`, `upper`, `trim`, `replace`, `split_get`, os outros de texto, os de datas e `rolling`. É avaliada no `collect()`, contra a tabela
 desse passo.
 
 ### `objstore`
