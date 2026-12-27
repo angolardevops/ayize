@@ -5025,7 +5025,8 @@ src/cart.az: 1 error(s) — static analysis failed.
 
 3 files: 1 error(s), 0 warning(s)</code></pre>
 <p>Cada <code>import</code> é procurado como no <code>run</code>: um módulo que não existe é
-<a href="#E0426"><code>E0426</code></a>. Por isso, o <code>check</code> e o <code>lint</code> resolvem primeiro as
+<a href="#E0426"><code>E0426</code></a>, e um que acaba por se importar a si próprio é
+<a href="#E0427"><code>E0427</code></a>. Por isso, o <code>check</code> e o <code>lint</code> resolvem primeiro as
 <a href="#pkgs">dependências</a> do projecto. Um nome que o módulo não tem (<code>math.nada()</code>) só dá erro a
 correr.</p>
 <p><strong>O <code>ayize fmt</code> reescreve os ficheiros.</strong> Um com erros de sintaxe fica como estava.
@@ -10040,6 +10041,7 @@ selecção dos mais comuns:</p>
   <tr id="E0317"><td><code>E0317</code></td><td>nem todos os caminhos retornam (função com tipo de retorno declarado)</td></tr>
   <tr id="E0425"><td><code>E0425</code></td><td>nome usado que não existe no scope (com sugestão, se houver um parecido)</td></tr>
   <tr id="E0426"><td><code>E0426</code></td><td>reatribuir/usar um nome não declarado (ou módulo indisponível)</td></tr>
+  <tr id="E0427"><td><code>E0427</code></td><td><code>import</code> circular: a mensagem mostra o caminho (<code>a.az -&gt; b.az -&gt; a.az</code>). Um ficheiro com o nome do módulo que quer importar importa-se a si próprio, porque o que está ao lado é encontrado primeiro: muda-lhe o nome</td></tr>
   <tr id="E0431"><td><code>E0431</code></td><td>variável local nunca usada (usa o prefixo <code>_</code>)</td></tr>
   <tr id="E0432"><td><code>E0432</code></td><td><code>import</code> nunca usado</td></tr>
   <tr id="E0433"><td><code>E0433</code></td><td>valor de uma expressão calculado e nunca usado (ex.: <code>fn f(x) { x * 2 }</code>, sem <code>return</code> nem <code>-&gt; int</code>)</td></tr>

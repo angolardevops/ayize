@@ -2184,6 +2184,9 @@ fn diag_hint(d: &Diagnostic) -> Option<String> {
 
 fn hint_for_diag(d: &Diagnostic) -> Option<&'static str> {
     let msg = &d.msg;
+    if d.code == "E0427" {
+        return runtime_hint_for_code(d.code, msg); // a mesma a correr
+    }
     if use_pt() {
         if msg.contains("is never used") && d.code == "E0431" {
             return Some("usa o valor, ou muda o nome para `_nome` para suprimir este aviso");
@@ -2300,6 +2303,10 @@ fn runtime_hint_for_code(code: &str, msg: &str) -> Option<&'static str> {
         },
         // Um módulo que não existe: a mensagem já diz onde se procurou.
         "E0426" if msg.starts_with("module `") => None,
+        // Um ficheiro com o nome do módulo que queria importar: ganha o que está ao lado, ele próprio.
+        "E0427" if msg.ends_with(" imports itself") =>
+            Some(if pt { "um módulo ao lado do ficheiro é encontrado primeiro: para importar outro com este nome, muda o nome deste ficheiro; senão, tira o `import`" }
+                 else   { "a module next to the file is found first: to import another one with this name, rename this file; otherwise, remove the `import`" }),
         // Nome desconhecido em runtime.
         "E0420" | "E0425" | "E0426" =>
             Some(if pt { "verifica se a variável foi declarada com `let nome = valor` antes de ser usada" }

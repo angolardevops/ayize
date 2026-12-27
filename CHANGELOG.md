@@ -134,6 +134,8 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - Um erro de sintaxe num módulo importado mostra o ficheiro e a linha do módulo e o `import` que o pediu, em
   vez de `[E0500] … <source>`.
 - **`ayize check`** e `ayize lint` analisam os módulos importados. Antes diziam «no problems».
+- Os dois dão `E0427` num `import` circular, que antes só falhava a correr. A mensagem mostra o caminho
+  (`a.az -> b.az -> a.az`) e, num ficheiro que se importa a si próprio, sugere mudar-lhe o nome.
 - Um módulo inexistente é `[E0426]` e um ciclo é `[E0427]`, em vez de `[E0500] E0426: …`.
 
 ### Toolchain — código nativo para outras plataformas (AEP-0034, Fase 2)
