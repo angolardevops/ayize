@@ -208,6 +208,32 @@ pub(crate) fn sign_secret(args: &[Value]) -> Result<Value, String> {
     Ok(result(SignSecret::from_slice(alg, b).map(|k| value(Key::Sign(k)))))
 }
 
+fn text<'a>(what: &str, v: &'a Value) -> Result<&'a str, String> {
+    match v {
+        Value::Str(s) => Ok(s.as_str()),
+        v => Err(err(Code::E0531, format!("crypto.{what} expects a string, got {}", named(v)))),
+    }
+}
+
+/// Fora do escalonador, como `password_verify`: dezenas de milissegundos que não param as outras tarefas.
+pub(crate) fn password_hash(args: &[Value]) -> Result<Value, String> {
+    let [password] = args else {
+        return Err(err(Code::E0581, format!("crypto.password_hash expects 1 argument, got {}", args.len())));
+    };
+    let password = text("password_hash", password)?;
+    let made = crate::conc::computing(|| ayize_stdlib::password::hash(password));
+    Ok(result(made.map(|h| Value::Str(Rc::new(h)))))
+}
+
+pub(crate) fn password_verify(args: &[Value]) -> Result<Value, String> {
+    let [password, stored] = args else {
+        return Err(err(Code::E0581, format!("crypto.password_verify expects 2 arguments, got {}", args.len())));
+    };
+    let (password, stored) = (text("password_verify", password)?, text("password_verify", stored)?);
+    let checked = crate::conc::computing(|| ayize_stdlib::password::verify(password, stored));
+    Ok(result(checked.map(Value::Bool)))
+}
+
 /// O contexto de `sign` e `verify`. Um que o algoritmo não leva é um erro do programa.
 fn context<'a>(what: &str, alg: Alg, v: Option<&'a Value>) -> Result<&'a [u8], String> {
     let context = match v {

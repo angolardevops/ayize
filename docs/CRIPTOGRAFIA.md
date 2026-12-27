@@ -20,10 +20,13 @@ da base [RustSec](https://rustsec.org/advisories/) e as notas da versão nova.
 | `ml-kem` | 0.3.8 | o ML-KEM-768 do anterior | Apache-2.0 ou MIT |
 | `x25519-dalek` | 3.0.0 | o X25519 do mesmo | BSD-3-Clause |
 | `curve25519-dalek` | 5.1.1 | a curva do anterior | BSD-3-Clause |
-| `sha3` | 0.12.0 | SHA3-256, dentro do `x-wing` | MIT ou Apache-2.0 |
+| `sha3` | 0.12.0 | `hash.sha3_256` e `hash.sha3_512`; também dentro do `x-wing` | MIT ou Apache-2.0 |
 | `shake` | 0.1.0 | SHAKE256, dentro do `x-wing` | MIT ou Apache-2.0 |
 | `aws-lc-rs` | 1.20.0 | assinaturas (`VerifyKey`, `SignSecret`) | ISC e Apache-2.0 |
 | `aws-lc-sys` | 0.48.0 | a AWS-LC, em C e assembly, do anterior | ISC, Apache-2.0, MIT e BSD-3-Clause |
+| `argon2` | 0.6.0 | `crypto.password_hash` e `crypto.password_verify` | MIT ou Apache-2.0 |
+| `blake2` | 0.11.0 | o BLAKE2b do anterior | MIT ou Apache-2.0 |
+| `blake3` | 1.8.9 | `hash.blake3`, com C e assembly | CC0-1.0 ou Apache-2.0 |
 | `pbkdf2` | 0.13.0 | autenticação SCRAM do PostgreSQL | MIT ou Apache-2.0 |
 | `sha1` | 0.11.0 | só compatibilidade | MIT ou Apache-2.0 |
 | `md-5` | 0.11.0 | só compatibilidade | MIT ou Apache-2.0 |

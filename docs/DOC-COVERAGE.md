@@ -8,7 +8,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 
 | Componente | Implementado | Documentado | Executado | Verificado |
 |---|---:|---:|---:|---:|
-| Biblioteca padrão | 371 | 323 | 177 | 176 |
+| Biblioteca padrão | 379 | 331 | 179 | 178 |
 | Métodos dos tipos nativos | 138 | 133 | 92 | 92 |
 | Códigos de erro | 141 | 141 | 30 | 30 |
 
@@ -24,7 +24,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 | `collections` | 2/2 |  |
 | `complex` | 3/6 | **por documentar:** `complex.dft`, `complex.idft`<br>**sem exemplo executado:** `complex.i` |
 | `context` | 2/3 | **sem exemplo executado:** `context.with_signal` |
-| `crypto` | 10/16 | **por documentar:** `crypto.rand_below`, `crypto.rand_u64`<br>**sem exemplo executado:** `crypto.kem_secret`, `crypto.rand_bytes`, `crypto.sign_secret`, `crypto.verify_key` |
+| `crypto` | 12/18 | **por documentar:** `crypto.rand_below`, `crypto.rand_u64`<br>**sem exemplo executado:** `crypto.kem_secret`, `crypto.rand_bytes`, `crypto.sign_secret`, `crypto.verify_key` |
 | `csv` | 3/3 |  |
 | `data` | 5/19 | **por documentar:** `data.column`, `data.frame`<br>**sem exemplo executado:** `data.csv`, `data.from_jsonl`, `data.json`, `data.parquet`, `data.read_csv`, `data.read_parquet`, `data.scan_csv`, `data.scan_ipc`, `data.scan_parquet`, `data.sink_csv`, `data.sink_parquet`, `data.stream` |
 | `dataset` | 1/5 | **por documentar:** `dataset.shard`<br>**sem exemplo executado:** `dataset.jsonl`, `dataset.lines`, `dataset.text` |
@@ -41,7 +41,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 | `fuzz` | 0/8 | **por documentar:** `fuzz.bool`, `fuzz.float`, `fuzz.int`, `fuzz.list`, `fuzz.one_of`, `fuzz.str`, `fuzz.tuple2`<br>**sem exemplo executado:** `fuzz.run` |
 | `gguf` | 0/2 | **sem exemplo executado:** `gguf.info`, `gguf.load` |
 | `gpt` | 3/7 | **sem exemplo executado:** `gpt.classifier`, `gpt.full`, `gpt.load`, `gpt.prompt` |
-| `hash` | 2/6 | **por documentar:** `hash.hmac_sha256`<br>**sem exemplo executado:** `hash.sha256`, `hash.sha512`, `hash.sha512_hex` |
+| `hash` | 2/12 | **por documentar:** `hash.hmac_sha256`<br>**sem exemplo executado:** `hash.blake3`, `hash.blake3_hex`, `hash.sha256`, `hash.sha3_256`, `hash.sha3_256_hex`, `hash.sha3_512`, `hash.sha3_512_hex`, `hash.sha512`, `hash.sha512_hex` |
 | `heap` | 2/2 |  |
 | `http` | 2/9 | **sem exemplo executado:** `http.delete`, `http.get`, `http.post`, `http.put`, `http.request`, `http.serve`, `http.stream` |
 | `image` | 0/2 | **sem exemplo executado:** `image.from_ppm`, `image.new` |

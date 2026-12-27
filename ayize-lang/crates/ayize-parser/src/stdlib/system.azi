@@ -64,6 +64,9 @@ fn derive(shared: SharedSecret, info: string, transcript?: bytes) -> SealKey
 fn sign_keypair(alg?: string) -> Result<(VerifyKey, SignSecret), string>
 fn verify_key(data: bytes, alg?: string) -> Result<VerifyKey, string>
 fn sign_secret(data: bytes, alg?: string) -> Result<SignSecret, string>
+// Argon2id, no formato PHC. `stored` é o que `password_hash` devolveu.
+fn password_hash(password: string) -> Result<string, string>
+fn password_verify(password: string, stored: string) -> Result<bool, string>
 
 type SealKey
 fn export_secret() -> bytes
@@ -94,6 +97,12 @@ fn sha256_hex(data: bytes | list<int>) -> string
 fn sha256(data: bytes | list<int>) -> list<int>
 fn sha512_hex(data: bytes | list<int>) -> string
 fn sha512(data: bytes | list<int>) -> list<int>
+fn sha3_256_hex(data: bytes | list<int>) -> string
+fn sha3_256(data: bytes | list<int>) -> list<int>
+fn sha3_512_hex(data: bytes | list<int>) -> string
+fn sha3_512(data: bytes | list<int>) -> list<int>
+fn blake3_hex(data: bytes | list<int>) -> string
+fn blake3(data: bytes | list<int>) -> list<int>
 fn hmac_sha256_hex(key: bytes | list<int>, message: bytes | list<int>) -> string
 fn hmac_sha256(key: bytes | list<int>, message: bytes | list<int>) -> list<int>
 

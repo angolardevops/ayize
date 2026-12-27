@@ -2,6 +2,8 @@
  *   cc libsodium.c -lsodium -o gen && ./gen > libsodium.txt
  *   ./gen kem > libsodium-kem.txt
  *   ./gen sign > libsodium-sign.txt
+ *   ./gen password > libsodium-password.txt   (o sal muda de cada vez)
+ *   ./gen check PASSWORD RESUMO               (sai com 0 se conferir)
  *   ./gen open CHAVE SELADO AAD    (em hexadecimal) abre o que a Ayize selou
  *   ./gen enc PUBLICA              combina um segredo com uma chave da Ayize */
 #include <sodium.h>
@@ -52,6 +54,20 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
+    if (argc == 2 && strcmp(argv[1], "password") == 0) {
+        static const char *words[] = {"", "a", "correct horse battery staple", "\xc3\xa7orreia"};
+        char stored[crypto_pwhash_STRBYTES];
+        printf("# libsodium %s\n# password resumo\n", sodium_version_string());
+        for (int i = 0; i < 12; i++) {
+            size_t memory = (size_t)(i % 3 == 2 ? 19456 : 8 << i % 3 * 5) * 1024;
+            if (crypto_pwhash_str_alg(stored, words[i % 4], strlen(words[i % 4]), 1 + (unsigned)i % 5, memory,
+                                      crypto_pwhash_ALG_ARGON2ID13) != 0) return 3;
+            printf("%s %s\n", words[i % 4], stored);
+        }
+        return 0;
+    }
+    if (argc == 4 && strcmp(argv[1], "check") == 0)
+        return crypto_pwhash_str_verify(argv[3], argv[2], strlen(argv[2]));
     if (argc == 2 && strcmp(argv[1], "sign") == 0) {
         static unsigned char pk[32], sk[64], sig[64];
         printf("# libsodium %s\n# semente publica mensagem assinatura\n", sodium_version_string());

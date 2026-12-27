@@ -99,6 +99,8 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - **`crypto.kem_keypair`** combina um segredo entre duas pessoas com o X-Wing (X25519 e ML-KEM-768), e
   **`crypto.derive`** tira dele uma `SealKey`.
 - **`crypto.sign_keypair`** assina e confere com ML-DSA-65 e Ed25519 juntos (RFC 10073), ou só com um deles.
+- **`crypto.password_hash` e `crypto.password_verify`** guardam e conferem passwords com Argon2id.
+- **`hash.sha3_256`, `hash.sha3_512` e `hash.blake3`**, e as formas `_hex`.
 
 ## [0.2.0] — 2026-06-26
 

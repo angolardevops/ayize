@@ -6834,8 +6834,33 @@ máximo 255 bytes. O <code>"ed25519"</code> não o tem. Um <code>context</code> 
 e ela confere. Põe um número ou uma data dentro da mensagem.</p>
 <p>Uma <code>SignSecret</code> segue as regras da <code>SealKey</code>: não se mostra, não se serializa e compara-se
 com <code>crypto.equal</code>. Duas <code>VerifyKey</code> comparam-se com <code>==</code>.</p>
-<p>As funções das chaves, <code>equal</code>, <code>seal</code>, <code>open</code>, <code>kdf</code>, <code>derive</code> e
-as de assinar correm no interpretador.</p>
+
+<h2 id="crypto-passwords">Guardar passwords</h2>
+<p>Não guardes uma password, nem o seu <code>hash.sha256</code>: quem roubar a base de dados experimenta milhares de
+milhões por segundo. <code>password_hash</code> usa o Argon2id, que gasta 19 MiB e algum tempo em cada tentativa.</p>
+<table>
+  <tr><th>Função</th><th>Descrição</th></tr>
+  <tr><td><code>crypto.password_hash(password: string) -&gt; Result&lt;string&gt;</code></td><td>o texto a guardar, no formato PHC</td></tr>
+  <tr><td><code>crypto.password_verify(password: string, stored: string) -&gt; Result&lt;bool&gt;</code></td><td>se a password é a do texto guardado</td></tr>
+</table>
+<pre><code>import crypto
+
+fn main() {
+    let stored = crypto.password_hash("correct horse")?
+    print(stored)                                            // $argon2id$v=19$m=19456,t=2,p=1$…
+
+    print(crypto.password_verify("correct horse", stored)?)    // =&gt; true
+    print(crypto.password_verify("wrong horse", stored)?)      // =&gt; false
+}</code></pre>
+<p>O texto já traz o algoritmo, os custos e um sal novo: basta guardá-lo numa coluna. Duas pessoas com a mesma password
+ficam com textos diferentes.</p>
+<p><code>password_verify</code> devolve <code>Err</code> se <code>stored</code> não for um texto Argon2id válido, ou se pedir
+mais de 256 MiB ou de 16 passagens. Trata esse caso à parte: o problema está nos dados, e não na password.</p>
+<p class="note"><strong>Limita as tentativas.</strong> Cada conferência gasta a memória que o texto pede, e as de várias
+tarefas somam-se. Num servidor, limita os pedidos de entrada por utilizador e quantos corres ao mesmo tempo.</p>
+
+<p>As funções das chaves, <code>equal</code>, <code>seal</code>, <code>open</code>, <code>kdf</code>, <code>derive</code>, as
+de assinar e as de passwords correm no interpretador.</p>
 </section>
 
 <section class="page" id="hash">
@@ -6847,6 +6872,9 @@ as de assinar correm no interpretador.</p>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>hash.sha256_hex(bytes) -&gt; string</code> · <code>hash.sha256(bytes) -&gt; list[int]</code></td><td>SHA-256 (hex / 32 bytes)</td></tr>
   <tr><td><code>hash.sha512_hex(bytes) -&gt; string</code> · <code>hash.sha512(bytes)</code></td><td>SHA-512</td></tr>
+  <tr><td><code>hash.sha3_256_hex(bytes) -&gt; string</code> · <code>hash.sha3_256(bytes) -&gt; list[int]</code></td><td>SHA3-256 (FIPS 202)</td></tr>
+  <tr><td><code>hash.sha3_512_hex(bytes) -&gt; string</code> · <code>hash.sha3_512(bytes)</code></td><td>SHA3-512</td></tr>
+  <tr><td><code>hash.blake3_hex(bytes) -&gt; string</code> · <code>hash.blake3(bytes)</code></td><td>BLAKE3, 32 bytes; o mais rápido para muitos dados</td></tr>
   <tr><td><code>hash.hmac_sha256_hex(key, msg) -&gt; string</code></td><td>HMAC-SHA256 (RFC 2104)</td></tr>
 </table>
 <pre><code>import hash
@@ -6854,6 +6882,8 @@ fn main() {
     print(hash.sha256_hex("ayize".to_bytes()))           // 2fd3fcec…: 64 hexadecimal digits
     print(hash.hmac_sha256_hex(b"key", b"msg"))                 // authenticated MAC
 }</code></pre>
+<p>Para passwords usa <a href="#crypto-passwords"><code>crypto.password_hash</code></a>: estes resumos são rápidos de mais.</p>
+<p>O <code>sha3_256</code>, o <code>sha3_512</code> e o <code>blake3</code> correm no interpretador.</p>
 </section>
 
 <section class="page" id="ffi">

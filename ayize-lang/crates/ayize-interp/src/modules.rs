@@ -102,6 +102,8 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("sign_keypair", crate::crypto::sign_keypair),
                 ("verify_key", crate::crypto::verify_key),
                 ("sign_secret", crate::crypto::sign_secret),
+                ("password_hash", crate::crypto::password_hash),
+                ("password_verify", crate::crypto::password_verify),
             ],
         )),
         "hash" => Some(module(
@@ -111,6 +113,12 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("sha256", hash_sha256),
                 ("sha512_hex", hash_sha512_hex),
                 ("sha512", hash_sha512),
+                ("sha3_256_hex", hash_sha3_256_hex),
+                ("sha3_256", hash_sha3_256),
+                ("sha3_512_hex", hash_sha3_512_hex),
+                ("sha3_512", hash_sha3_512),
+                ("blake3_hex", hash_blake3_hex),
+                ("blake3", hash_blake3),
                 ("hmac_sha256_hex", hash_hmac_sha256_hex),
                 ("hmac_sha256", hash_hmac_sha256),
             ],
@@ -1296,6 +1304,27 @@ fn hash_sha512_hex(args: &[Value]) -> Result<Value, String> {
 }
 fn hash_sha512(args: &[Value]) -> Result<Value, String> {
     Ok(byte_array_value(&ayize_stdlib::hash::sha512(&as_bytes(args.first())?)))
+}
+fn hash_sha3_256_hex(args: &[Value]) -> Result<Value, String> {
+    let digest = ayize_stdlib::hash::sha3_256(&as_bytes(args.first())?);
+    Ok(Value::Str(Rc::new(ayize_stdlib::encoding::hex_encode(&digest))))
+}
+fn hash_sha3_256(args: &[Value]) -> Result<Value, String> {
+    Ok(byte_array_value(&ayize_stdlib::hash::sha3_256(&as_bytes(args.first())?)))
+}
+fn hash_sha3_512_hex(args: &[Value]) -> Result<Value, String> {
+    let digest = ayize_stdlib::hash::sha3_512(&as_bytes(args.first())?);
+    Ok(Value::Str(Rc::new(ayize_stdlib::encoding::hex_encode(&digest))))
+}
+fn hash_sha3_512(args: &[Value]) -> Result<Value, String> {
+    Ok(byte_array_value(&ayize_stdlib::hash::sha3_512(&as_bytes(args.first())?)))
+}
+fn hash_blake3_hex(args: &[Value]) -> Result<Value, String> {
+    let digest = ayize_stdlib::hash::blake3(&as_bytes(args.first())?);
+    Ok(Value::Str(Rc::new(ayize_stdlib::encoding::hex_encode(&digest))))
+}
+fn hash_blake3(args: &[Value]) -> Result<Value, String> {
+    Ok(byte_array_value(&ayize_stdlib::hash::blake3(&as_bytes(args.first())?)))
 }
 fn hash_hmac_sha256_hex(args: &[Value]) -> Result<Value, String> {
     let key = as_bytes(args.first())?;

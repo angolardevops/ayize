@@ -3364,7 +3364,7 @@ gradient as one backward of the batch mean. To train with a batch larger than fi
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="crypto" data-src="5e23ba7a8cbca003">
+<section class="page" id="crypto" data-src="3b1d0fd3bfd74edf">
 <p class="eyebrow">Library · system and network</p>
 <h1>crypto and encoding</h1>
 <p class="lead">Secure random bytes from the system, Base64, hexadecimal and percent-encoding.</p>
@@ -3457,10 +3457,23 @@ gradient as one backward of the batch mean. To train with a batch larger than fi
 <p>The <code>context</code> separates the uses of the same key: a signature made for one does not work for another. It has at most 255 bytes. <code>"ed25519"</code> does not have one. A <code>context</code> that the key does not accept is the error <code>E0562</code>.</p>
 <p class="note"><strong>It does not protect against replays.</strong> Someone who keeps a signed message can send it again, and it checks out. Put a number or a date inside the message.</p>
 <p>A <code>SignSecret</code> follows the rules of <code>SealKey</code>: it is not shown, not serialized, and is compared with <code>crypto.equal</code>. Two <code>VerifyKey</code> are compared with <code>==</code>.</p>
-<p>The key functions, <code>equal</code>, <code>seal</code>, <code>open</code>, <code>kdf</code>, <code>derive</code> and the signing ones run in the interpreter.</p>
+
+<h2 id="crypto-passwords">Storing passwords</h2>
+<p>Do not store a password, nor its <code>hash.sha256</code>: whoever steals the database tries billions per second. <code>password_hash</code> uses Argon2id, which spends 19 MiB and some time on each attempt.</p>
+<table>
+  <tr><th>Function</th><th>Description</th></tr>
+  <tr><td><code>crypto.password_hash(password: string) -&gt; Result&lt;string&gt;</code></td><td>the text to store, in the PHC format</td></tr>
+  <tr><td><code>crypto.password_verify(password: string, stored: string) -&gt; Result&lt;bool&gt;</code></td><td>whether the password is the one of the stored text</td></tr>
+</table>
+<pre data-n="7"></pre>
+<p>The text already carries the algorithm, the costs and a new salt: just store it in a column. Two people with the same password get different texts.</p>
+<p><code>password_verify</code> returns <code>Err</code> if <code>stored</code> is not a valid Argon2id text, or if it asks for more than 256 MiB or 16 passes. Handle that case separately: the problem is in the data, not in the password.</p>
+<p class="note"><strong>Limit the attempts.</strong> Each check spends the memory that the text asks for, and those of several tasks add up. On a server, limit the login requests per user and how many you run at the same time.</p>
+
+<p>The key functions, <code>equal</code>, <code>seal</code>, <code>open</code>, <code>kdf</code>, <code>derive</code>, the signing ones and the password ones run in the interpreter.</p>
 </section>
 
-<section class="page" id="hash" data-src="df7320e9f6b71d58">
+<section class="page" id="hash" data-src="81810139df75f22f">
 <p class="eyebrow">Library · system and network</p>
 <h1>hash</h1>
 <p class="lead">Digests and MACs over <a href="#bytes"><code>bytes</code></a> or lists of integers (use <code>s.to_bytes()</code> to convert a string).</p>
@@ -3469,9 +3482,14 @@ gradient as one backward of the batch mean. To train with a batch larger than fi
   <tr><th>Function</th><th>Description</th></tr>
   <tr><td><code>hash.sha256_hex(bytes) -&gt; string</code> · <code>hash.sha256(bytes) -&gt; list[int]</code></td><td>SHA-256 (hex / 32 bytes)</td></tr>
   <tr><td><code>hash.sha512_hex(bytes) -&gt; string</code> · <code>hash.sha512(bytes)</code></td><td>SHA-512</td></tr>
+  <tr><td><code>hash.sha3_256_hex(bytes) -&gt; string</code> · <code>hash.sha3_256(bytes) -&gt; list[int]</code></td><td>SHA3-256 (FIPS 202)</td></tr>
+  <tr><td><code>hash.sha3_512_hex(bytes) -&gt; string</code> · <code>hash.sha3_512(bytes)</code></td><td>SHA3-512</td></tr>
+  <tr><td><code>hash.blake3_hex(bytes) -&gt; string</code> · <code>hash.blake3(bytes)</code></td><td>BLAKE3, 32 bytes; the fastest for a lot of data</td></tr>
   <tr><td><code>hash.hmac_sha256_hex(key, msg) -&gt; string</code></td><td>HMAC-SHA256 (RFC 2104)</td></tr>
 </table>
 <pre data-n="1"></pre>
+<p>For passwords use <a href="#crypto-passwords"><code>crypto.password_hash</code></a>: these digests are too fast.</p>
+<p><code>sha3_256</code>, <code>sha3_512</code> and <code>blake3</code> run in the interpreter.</p>
 </section>
 
 <section class="page" id="ffi" data-src="c548b93b5dca31c9">

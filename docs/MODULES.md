@@ -125,6 +125,8 @@ CSPRNG do SO: bytes/inteiros/tokens criptograficamente seguros. Todas devolvem *
 | `SignSecret.sign(msg, context?) -> Result<bytes>` | a assinatura |
 | `VerifyKey.verify(msg, sig, context?) -> bool` | `false` para tudo o que não confere |
 | `VerifyKey.to_bytes()` · `VerifyKey.fingerprint()` | os bytes, e o SHA-256 deles em hexadecimal |
+| `crypto.password_hash(password) -> Result<string>` | Argon2id (19 MiB, 2 passagens), no formato PHC. **Experimental** |
+| `crypto.password_verify(password, stored) -> Result<bool>` | `Err` se `stored` estiver mal formado ou pedir mais de 256 MiB ou 16 passagens |
 
 ### `ffi`
 Chama funções de uma biblioteca C (macOS e Linux; interpretador, JIT e AOT). A biblioteca tem de estar autorizada em
@@ -483,6 +485,9 @@ Resumos e MAC sobre `bytes` ou listas de inteiros (usa `s.to_bytes()` para conve
 |---|---|
 | `hash.sha256_hex(bytes) -> string` · `hash.sha256(bytes) -> list[int]` | SHA-256 (hex / 32 bytes) |
 | `hash.sha512_hex(bytes) -> string` · `hash.sha512(bytes) -> list[int]` | SHA-512 (hex / 64 bytes) |
+| `hash.sha3_256_hex(bytes) -> string` · `hash.sha3_256(bytes) -> list[int]` | SHA3-256 |
+| `hash.sha3_512_hex(bytes) -> string` · `hash.sha3_512(bytes) -> list[int]` | SHA3-512 |
+| `hash.blake3_hex(bytes) -> string` · `hash.blake3(bytes) -> list[int]` | BLAKE3 (32 bytes) |
 | `hash.hmac_sha256_hex(key, msg) -> string` · `hash.hmac_sha256(key, msg) -> list[int]` | HMAC-SHA256 (RFC 2104) |
 
 ### `encoding`

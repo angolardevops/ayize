@@ -7,5 +7,5 @@ A origem é o português. Uma tradução está atrasada quando a página origina
 ## en
 
 - Traduzidas: 126 de 126
-- Atrasadas: `crypto`
+- Atrasadas: nenhuma
 - Por traduzir: nenhuma

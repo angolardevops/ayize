@@ -1,9 +1,10 @@
-//! Hashing: SHA-2, HMAC, PBKDF2, e o SHA-1 e o MD5 dos protocolos antigos. Os algoritmos são
-//! dos crates RustCrypto (LE-010): a Ayize não implementa criptografia. O `xxh64` é daqui,
+//! Hashing: SHA-2, SHA-3, BLAKE3, HMAC, PBKDF2, e o SHA-1 e o MD5 dos protocolos antigos. Os algoritmos são
+//! dos crates RustCrypto e do `blake3` (LE-010): a Ayize não implementa criptografia. O `xxh64` é daqui,
 //! porque não é criptografia.
 
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256, Sha512};
+use sha3::{Sha3_256, Sha3_512};
 
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
@@ -21,6 +22,21 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 /// SHA-256 como string hexadecimal (para checksums legíveis).
 pub fn sha256_hex(data: &[u8]) -> String {
     hex(&sha256(data))
+}
+
+/// SHA3-256 (FIPS 202).
+pub fn sha3_256(data: &[u8]) -> [u8; 32] {
+    Sha3_256::digest(data).into()
+}
+
+/// SHA3-512 (FIPS 202).
+pub fn sha3_512(data: &[u8]) -> [u8; 64] {
+    Sha3_512::digest(data).into()
+}
+
+/// BLAKE3, com os 32 bytes habituais.
+pub fn blake3(data: &[u8]) -> [u8; 32] {
+    blake3::hash(data).into()
 }
 
 /// HMAC-SHA256 (RFC 2104): autenticação de mensagens com chave (cookies assinados,
@@ -150,6 +166,29 @@ mod xxh64_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// NIST ACVP (SHA-3) e os vectores do BLAKE3. O ficheiro sai de `tests/vectors/digests.py`.
+    #[test]
+    fn vectores_do_sha3_e_do_blake3() {
+        let bytes = |s: &str| crate::encoding::hex_decode(s).unwrap();
+        let mut seen = [0; 3];
+        for (n, line) in include_str!("../tests/vectors/digests.txt").lines().enumerate() {
+            let f: Vec<&str> = line.split(' ').collect();
+            let [alg, msg, want] = f.as_slice() else { panic!("linha {n}: {} campos", f.len()) };
+            let (at, got) = match *alg {
+                "sha3-256" => (0, sha3_256(&bytes(msg)).to_vec()),
+                "sha3-512" => (1, sha3_512(&bytes(msg)).to_vec()),
+                "blake3" => {
+                    let len = msg.parse().unwrap();
+                    (2, blake3(&(0..=250u8).cycle().take(len).collect::<Vec<u8>>()).to_vec())
+                }
+                _ => panic!("linha {n}: {alg}"),
+            };
+            assert_eq!(got, bytes(want), "linha {n}");
+            seen[at] += 1;
+        }
+        assert_eq!(seen, [151, 86, 35]);
+    }
 
     #[test]
     fn vector_string_vazia() {
