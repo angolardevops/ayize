@@ -455,6 +455,9 @@ Todas as opções: [CLI.md](CLI.md#bench).
 
 ## Correr em CI
 
+[`ayize ci`](CLI.md#ci) corre os testes, o `fmt --check` e o `lint` num só passo, e chega para a maior parte dos
+projectos. Para escolher as opções dos testes, chama o `ayize test`.
+
 Como `ayize test` devolve **exit ≠ 0** quando algum teste falha, integra-se
 diretamente num pipeline. Exemplo (passo de CI):
 
