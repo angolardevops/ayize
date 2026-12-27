@@ -92,7 +92,7 @@ referência, não um alvo.
 | Cranelift | Rápida (projectada para JIT) | Inferior ao LLVM `-O2` (o rustc_codegen_cranelift posiciona-se para debug) | Boa: Rust puro, sem dependência C++ | x86_64, aarch64, s390x, riscv64 | **DEFER**: candidato a tier dev/JIT se o JIT LLVM (≈ 18–25 ms de arranque medido e 78 MiB de RSS) se tornar o gargalo da iteração |
 | GCC (libgccjit) | Lenta | Alta | Fraca (bindings, licença GPL a ponderar) | Muitos alvos | **REJECT** |
 | Backend próprio | — | Baixa por muito tempo | Muito alta | — | **REJECT** |
-| WebAssembly (emitido) | — | — | — | — | **DEFER**: compilar o interpretador para `wasm32-wasip1` dá WASM sem um backend novo (ver [LE-014](adr/LE-014-portabilidade.md)) |
+| WebAssembly (emitido) | — | — | — | — | **DEFER**: o `build --target wasm` leva o interpretador em `wasm32-wasip1`, sem um backend novo (AEP-0034, [LE-014](adr/LE-014-portabilidade.md)) |
 
 ### 4.3 Perfis de compilação
 

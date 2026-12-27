@@ -26,7 +26,7 @@
 //! [tool.x]                     # livre, para ferramentas externas: o ayize não a lê
 //!
 //! [workspace]
-//! members = ["pkgA", "pkgB"]   # ainda NÃO implementado: emite W0023 (LE-011)
+//! members = ["core", "app"]     # um workspace (ver `workspace.rs`)
 //! ```
 
 use super::semver::Version;
@@ -80,25 +80,11 @@ pub struct Manifest {
     /// `lib = "..."` (biblioteca) — `None` num binário.
     pub lib: Option<String>,
     pub dependencies: Vec<Dependency>,
-    /// `[workspace] members` (vazio se não houver workspace).
-    #[allow(dead_code)]
-    pub workspace_members: Vec<String>,
-    /// `true` se o manifesto tem uma secção `[workspace]`. Os workspaces ainda NÃO estão
-    /// implementados: a secção é lida e não faz nada, por isso emite-se W0023 (LE-011).
-    pub has_workspace: bool,
     /// `[ffi] allow`: só vale no manifesto do projecto que se corre. Numa dependência é ignorado.
     pub ffi_allow: Vec<String>,
     /// `[ffi] needs`: o que o pacote pede. Nunca autoriza.
     pub ffi_needs: Vec<String>,
 }
-
-/// W0023 (LE-011, ponto 4): `[workspace]` é lido e ignorado. Era uma promessa silenciosa;
-/// pela política do LE-015 passa a aviso nesta release e a erro na seguinte, até os
-/// workspaces existirem.
-pub const W0023_WORKSPACE: &str = "[W0023] warning: `[workspace]` in Ayize.toml is ignored: \
-workspaces are not implemented yet (members are not built, resolved or locked together)\n  \
-hint: remove the `[workspace]` section and build each member from its own directory; \
-this warning becomes an error in the next release";
 
 impl Manifest {
     /// Parseia o conteúdo de um `Ayize.toml`. Erro legível (inglês) se mal-formado.
@@ -108,7 +94,11 @@ impl Manifest {
 
         let pkg = root
             .get("package")
-            .ok_or_else(|| "invalid Ayize.toml: missing [package] section".to_string())?;
+            .ok_or_else(|| match root.get("workspace") {
+                None => "invalid Ayize.toml: missing [package] section".to_string(),
+                Some(_) => "this Ayize.toml is the root of a workspace, and has no [package]\n  hint: run it in the \
+                            folder of a member; most commands also take `-p <member>`".to_string(),
+            })?;
 
         let name = str_field(pkg, "name")
             .ok_or_else(|| "invalid Ayize.toml: [package] is missing `name`".to_string())?;
@@ -151,18 +141,6 @@ impl Manifest {
             _ => Vec::new(),
         };
 
-        let has_workspace = root.get("workspace").is_some();
-        let workspace_members = match root.get("workspace").and_then(|w| w.get("members")) {
-            Some(Json::Array(items)) => items
-                .iter()
-                .filter_map(|j| match j {
-                    Json::Str(s) => Some(s.clone()),
-                    _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
-
         let (ffi_allow, ffi_needs) = parse_ffi(root.get("ffi"))?;
 
         Ok(Manifest {
@@ -176,32 +154,16 @@ impl Manifest {
             entry,
             lib,
             dependencies,
-            workspace_members,
-            has_workspace,
             ffi_allow,
             ffi_needs,
         })
-    }
-
-    /// Avisos do manifesto, já formatados como os diagnósticos da CLI.
-    pub fn warnings(&self) -> Vec<&'static str> {
-        let mut w = Vec::new();
-        if self.has_workspace {
-            w.push(W0023_WORKSPACE);
-        }
-        w
     }
 
     /// O manifesto do PROJECTO onde se trabalha: além do [`parse`](Self::parse), recusa o que numa
     /// dependência se ignora (chaves desconhecidas, nomes que não se podem usar) e uma toolchain mais
     /// antiga do que a pedida (AEP-0068 §1).
     pub fn parse_project(content: &str) -> Result<Manifest, String> {
-        // a versão primeiro: um manifesto mais novo pode ter chaves que este ayize não conhece.
-        let root = ayize_stdlib::toml::parse(content).map_err(|e| format!("invalid Ayize.toml: {e}"))?;
-        if let Some(v) = root.get("package").and_then(|p| str_field(p, "ayize")).and_then(|v| Version::parse(&v)) {
-            check_toolchain("this project", &v, "update ayize")?;
-        }
-        check_keys(&root)?;
+        check_project(&ayize_stdlib::toml::parse(content).map_err(|e| format!("invalid Ayize.toml: {e}"))?)?;
         let m = Manifest::parse(content)?;
         check_name(&m.name, m.is_lib()).map_err(|e| format!("invalid Ayize.toml: {e}"))?;
         Ok(m)
@@ -209,33 +171,12 @@ impl Manifest {
 
     /// [`parse_project`](Self::parse_project) de um ficheiro no disco.
     pub fn load_project(path: &std::path::Path) -> Result<Manifest, String> {
-        let content = std::fs::read_to_string(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
-        Manifest::parse_project(&content)?;
-        Manifest::load(path)
+        Manifest::parse_project(&read(path)?)
     }
 
     /// Lê o manifesto de um ficheiro no disco.
     pub fn load(path: &std::path::Path) -> Result<Manifest, String> {
-        let content = std::fs::read_to_string(path)
-            .map_err(|e| format!("could not read {}: {e}", path.display()))?;
-        let m = Manifest::parse(&content)?;
-        // O mesmo manifesto é lido várias vezes por comando (resolução, build, run): avisa
-        // uma só vez por ficheiro e por processo.
-        static WARNED: std::sync::Mutex<Vec<std::path::PathBuf>> =
-            std::sync::Mutex::new(Vec::new());
-        let ws = m.warnings();
-        if !ws.is_empty() {
-            let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-            if let Ok(mut seen) = WARNED.lock() {
-                if !seen.contains(&key) {
-                    seen.push(key);
-                    for w in ws {
-                        eprintln!("{}: {w}", path.display());
-                    }
-                }
-            }
-        }
-        Ok(m)
+        Manifest::parse(&read(path)?)
     }
 
     /// O ficheiro de entrada do pacote (entry para binário, lib para biblioteca).
@@ -251,9 +192,38 @@ impl Manifest {
     }
 
     /// `true` se é uma biblioteca (tem `lib`, não `entry`).
-    #[allow(dead_code)] // usado em testes; útil para futuros comandos.
     pub fn is_lib(&self) -> bool {
         self.lib.is_some() && self.entry.is_none()
+    }
+}
+
+pub fn read(path: &std::path::Path) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| format!("could not read {}: {e}", path.display()))
+}
+
+/// Os `[workspace] members` de um `Ayize.toml`, como foram escritos. `None` se não for a raiz de um workspace.
+pub fn workspace_members(content: &str) -> Result<Option<Vec<String>>, String> {
+    let root = ayize_stdlib::toml::parse(content).map_err(|e| format!("invalid Ayize.toml: {e}"))?;
+    let Some(ws) = root.get("workspace") else { return Ok(None) };
+    let bad = || "invalid Ayize.toml: [workspace] needs a list of folders: `members = [\"core\", \"app\"]`".to_string();
+    check_project(&root)?;
+    let Some(Json::Array(items)) = ws.get("members") else { return Err(bad()) };
+    let members: Option<Vec<String>> = items.iter().map(|j| match j { Json::Str(s) => Some(s.clone()), _ => None }).collect();
+    members.filter(|m| !m.is_empty()).map(Some).ok_or_else(bad)
+}
+
+/// `true` se a raiz de um workspace também é um pacote. Sem `[package]`, o que só faz sentido num pacote é erro.
+pub fn check_workspace_root(content: &str) -> Result<bool, String> {
+    let root = ayize_stdlib::toml::parse(content).map_err(|e| format!("invalid Ayize.toml: {e}"))?;
+    if root.get("package").is_some() {
+        return Ok(true);
+    }
+    match ["dependencies", "ffi"].into_iter().find(|k| root.get(k).is_some()) {
+        Some(k) => Err(format!(
+            "invalid Ayize.toml: [{k}] belongs to a package, and this workspace root has no [package]\n  \
+             hint: write it in the Ayize.toml of the member that needs it"
+        )),
+        None => Ok(false),
     }
 }
 
@@ -264,6 +234,15 @@ pub fn check_toolchain(who: &str, min: &Version, hint: &str) -> Result<(), Strin
         Some(v) if v < *min => Err(format!("{who} requires ayize {min} or newer (this is {this})\n  hint: {hint}")),
         _ => Ok(()),
     }
+}
+
+/// O que se exige do projecto onde se trabalha, e não de uma dependência. A versão primeiro: um manifesto mais
+/// novo pode ter chaves que este ayize não conhece.
+fn check_project(root: &Json) -> Result<(), String> {
+    if let Some(v) = root.get("package").and_then(|p| str_field(p, "ayize")).and_then(|v| Version::parse(&v)) {
+        check_toolchain("this project", &v, "update ayize")?;
+    }
+    check_keys(root)
 }
 
 /// As chaves de cada secção. `[tool]` é livre; `[ffi]` e os valores têm a sua própria validação.
@@ -524,30 +503,14 @@ mod tests {
     }
 
     #[test]
-    fn workspace_members() {
-        let m = Manifest::parse(
-            "[package]\nname = \"root\"\nversion = \"0.1.0\"\nentry = \"src/main.az\"\n\
-             [workspace]\nmembers = [\"a\", \"b\"]\n",
-        )
-        .unwrap();
-        assert_eq!(m.workspace_members, vec!["a", "b"]);
-        // LE-011: a secção é lida mas não implementada — tem de avisar, nunca calar.
-        assert!(m.has_workspace);
-        assert_eq!(m.warnings(), vec![W0023_WORKSPACE]);
-        assert!(W0023_WORKSPACE.starts_with("[W0023] warning:"));
-    }
-
-    #[test]
-    fn sem_workspace_sem_aviso() {
-        let m = Manifest::parse("[package]\nname = \"x\"\nentry = \"m.az\"\n").unwrap();
-        assert!(!m.has_workspace);
-        assert!(m.warnings().is_empty());
-    }
-
-    #[test]
-    fn workspace_vazio_tambem_avisa() {
-        let m = Manifest::parse("[package]\nname = \"x\"\nentry = \"m.az\"\n\n[workspace]\n").unwrap();
-        assert!(m.has_workspace);
-        assert_eq!(m.warnings().len(), 1);
+    fn membros_de_um_workspace() {
+        let ws = |rest: &str| workspace_members(&format!("[workspace]\n{rest}"));
+        assert_eq!(ws("members = [\"a\", \"b/c\"]\n").unwrap().unwrap(), ["a", "b/c"]);
+        assert_eq!(workspace_members("[package]\nname = \"x\"\n").unwrap(), None);
+        for bad in ["", "members = []\n", "members = \"a\"\n", "members = [\"a\", 1]\n"] {
+            assert!(ws(bad).unwrap_err().contains("needs a list of folders"), "{bad}");
+        }
+        assert!(ws("membres = [\"a\"]\n").unwrap_err().contains("did you mean `members`?"));
+        assert!(check_workspace_root("[workspace]\nmembers = [\"a\"]\n[dependencies]\n").is_err());
     }
 }

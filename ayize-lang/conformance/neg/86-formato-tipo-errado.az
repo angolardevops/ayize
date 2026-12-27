@@ -1,0 +1,5 @@
+// Um formato que não serve para um tipo conhecido é erro do `check`, antes de correr.
+fn main() {
+    let nome = "Ana"
+    print("${nome:.2f}")
+}

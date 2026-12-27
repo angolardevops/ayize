@@ -18,6 +18,7 @@ pub mod context;
 pub mod signal;
 pub mod crypto;
 pub mod csv;
+pub mod cursor;
 pub mod deque;
 pub mod datetime;
 pub mod encoding;
@@ -43,6 +44,7 @@ pub mod io;
 pub mod json;
 pub mod kvcache;
 pub mod linalg;
+pub mod loader;
 pub mod log;
 pub mod model;
 #[cfg(feature = "sql")]

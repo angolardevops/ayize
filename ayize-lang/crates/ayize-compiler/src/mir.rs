@@ -466,7 +466,7 @@ pub enum Inst {
     /// (`ayize_rt_tuple_get`), devolvendo o `AyValue` RETIDO (`Ty::Dynamic`, temporário-dono —
     /// libertado no fim do bloco). Não-tuplo / índice fora de alcance (aridade errada) → E0510 (o
     /// flag de erro) → o native cai no interpretador (JIT) / aborta limpo (AOT) — nunca resultado
-    /// errado. Espelha o `Stmt::LetTuple` do interpretador quando o tipo estático não é um tuplo
+    /// errado. Espelha o `Stmt::LetPat` do interpretador quando o tipo estático não é um tuplo
     /// conhecido (o caminho rápido tipado `TupleExtract` trata os tuplos escalares conhecidos).
     DynTupleGet { base: ValueId, index: usize },
     // ── Closures (funções anónimas com captura) + chamadas de ordem superior (AEP-0019 Fase 4) ──
@@ -538,6 +538,14 @@ pub enum Terminator {
     },
     /// Retorno da função, com valor opcional.
     Ret(Option<ValueId>),
+    /// A função chama-se a si própria em posição de cauda (AEP-0059): larga as variáveis locais, fica com
+    /// `args` como parâmetros e volta ao início.
+    Again { args: Vec<ValueId> },
+    /// Chama outra função em posição de cauda, que toma o lugar desta. `owes`: o retorno anotado do lambda
+    /// que sai, que fica por conferir a quem devolver.
+    TailCall { func: u32, args: Vec<ValueId>, owes: Option<Ty> },
+    /// O mesmo com uma closure.
+    TailClosure { callee: ValueId, args: Vec<ValueId>, owes: Option<Ty> },
     /// Bloco sem terminador definido ainda (estado intermédio do *lowering*); um
     /// `verify` rejeita-o se sobreviver.
     Unset,
@@ -587,6 +595,13 @@ pub struct MirFunction {
     /// `params` (todos `Dynamic`), e o prólogo inicializa os locais das capturas via `Inst::Capture`.
     /// `None` para funções de topo/métodos normais. Não chamável por `Inst::Call` (só `ClosureCall`).
     pub lifted_captures: Option<u32>,
+    /// Numa `fn` local, o local que guarda a própria.
+    pub me: Option<LocalId>,
+    /// Onde está no texto (bytes) a instrução de cada chamada.
+    pub call_at: Vec<(ValueId, usize)>,
+    /// Se faz ou recebe chamadas em cauda de outra função: tem a convenção de chamada `tailcc`. Uma lambda
+    /// nestas condições é também dona do env, porque quem a chamou pode já não existir.
+    pub tail: bool,
     /// Onde esta função saiu do subset compilável, se saiu: o span (bytes) do statement mais
     /// interior que a envenenou, ou `(0, 0)` se foi a assinatura. Só serve o diagnóstico do
     /// `build --native` (AEP-0044, B5): dizer QUAL linha impede a compilação.
@@ -594,6 +609,11 @@ pub struct MirFunction {
 }
 
 impl MirFunction {
+    /// Se recebe, num argumento a mais, os retornos por conferir das que lhe deram o lugar.
+    pub fn takes_owed(&self) -> bool {
+        self.tail && self.ret.is_dynamic()
+    }
+
     /// `true` se a função contém algum nó `Unsupported` (ou tipo `Unsupported`) → fallback.
     /// É a decisão de fallback **única e localizada** que o `llvm.rs` vai consultar. Nós
     /// `Dynamic` (AyValue) NÃO contam — são suportados nativamente desde esta fatia.
@@ -623,6 +643,8 @@ impl MirFunction {
 pub struct MirStruct {
     pub name: String,
     pub fields: Vec<(String, Ty)>,
+    /// Tem de ir para o heap mesmo só com campos escalares: passa por uma chamada em cauda (ver `tail`).
+    pub boxed: bool,
 }
 
 impl MirStruct {
@@ -632,7 +654,7 @@ impl MirStruct {
     /// — esse continua a envenenar (não há representação para ele em nenhum caminho). Espelha a
     /// decisão do codegen (`StructMake`/`StructGet`/`StructSet`).
     pub fn is_heap(&self) -> bool {
-        self.fields.iter().any(|(_, t)| !t.is_scalar() && !t.is_unsupported())
+        self.boxed || self.fields.iter().any(|(_, t)| !t.is_scalar() && !t.is_unsupported())
     }
 }
 
@@ -660,6 +682,20 @@ pub struct MirProgram {
     /// Os `let` em que o tipo do lowering contradiz a side-table do typeck (AEP-0039 F4).
     /// Cada um envenena a sua função (fallback); os testes exigem a lista vazia.
     pub type_divergences: Vec<String>,
+    /// Se há closures em ciclos de chamadas em cauda: todas passam a ter a convenção `tailcc`.
+    pub tail_closures: bool,
+    /// A primeira chamada em cauda que o nativo não consegue garantir.
+    pub tail_refused: Option<TailRefused>,
+}
+
+/// Uma chamada em posição de cauda que gastaria pilha no nativo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TailRefused {
+    /// A função que a faz.
+    pub func: String,
+    /// Onde está no texto, em bytes.
+    pub at: usize,
+    pub why: &'static str,
 }
 
 impl MirProgram {
@@ -685,6 +721,10 @@ pub struct FnBuilder {
     pub current: BlockId,
     /// `Some(n)` se esta função é uma lambda içada com `n` capturas (ver `MirFunction`).
     pub lifted_captures: Option<u32>,
+    /// Ver `MirFunction`.
+    pub me: Option<LocalId>,
+    /// Ver `MirFunction`.
+    pub call_at: Vec<(ValueId, usize)>,
 }
 
 impl FnBuilder {
@@ -698,6 +738,8 @@ impl FnBuilder {
             value_types: Vec::new(),
             current: BlockId(0),
             lifted_captures: None,
+            me: None,
+            call_at: Vec::new(),
         };
         let entry = b.new_block();
         b.current = entry;
@@ -816,6 +858,9 @@ impl FnBuilder {
             value_types: self.value_types,
             entry: BlockId(0),
             lifted_captures: self.lifted_captures,
+            me: self.me,
+            call_at: self.call_at,
+            tail: false,
             unsupported_at: None,
         }
     }
@@ -1502,12 +1547,37 @@ fn verify_fn(program: &MirProgram, f: &MirFunction) -> Result<(), String> {
                     return Err(format!("Ret without value but function returns {}", f.ret));
                 }
             }
+            Terminator::Again { args } => tail_args(&ty_of, args, &f.params)?,
+            Terminator::TailCall { func, args, .. } => {
+                let g = program.functions.get(*func as usize).ok_or_else(|| format!("TailCall to undefined function index {func}"))?;
+                if !f.tail || !g.tail {
+                    return Err(format!("TailCall to `{}`: both functions must be marked `tail`", g.name));
+                }
+                req(&g.ret, &f.ret, "TailCall return")?;
+                tail_args(&ty_of, args, &g.params)?;
+            }
+            Terminator::TailClosure { callee, args, .. } => {
+                if !f.tail || !program.tail_closures {
+                    return Err("TailClosure in a program without `tail_closures`".into());
+                }
+                req(&f.ret, &Ty::Dynamic, "TailClosure return")?;
+                req(ty_of(*callee), &Ty::Dynamic, "TailClosure callee")?;
+                args.iter().try_for_each(|a| req(ty_of(*a), &Ty::Dynamic, "TailClosure argument"))?;
+            }
             Terminator::Unset => {
                 return Err(format!("block #{bi} has no terminator"));
             }
         }
     }
     Ok(())
+}
+
+/// Os argumentos de uma chamada em cauda têm os tipos dos parâmetros.
+fn tail_args<'t>(ty_of: &impl Fn(ValueId) -> &'t Ty, args: &[ValueId], params: &[Ty]) -> Result<(), String> {
+    if args.len() != params.len() {
+        return Err(format!("tail call: expected {} args, got {}", params.len(), args.len()));
+    }
+    args.iter().zip(params).try_for_each(|(a, p)| req(ty_of(*a), p, "tail call argument"))
 }
 
 /// Helper do verificador: exige que `got == want`.

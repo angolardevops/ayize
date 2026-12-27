@@ -45,7 +45,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [31](AEP-0031.md) | Paralelismo de `spawn` (P > 1), condicionado a protótipo | Standards Track | Draft |
 | [32](AEP-0032.md) | Memória previsível: colector de ciclos, fecho de handles, `AYIZE_MEMLIMIT` | Standards Track | Draft |
 | [33](AEP-0033.md) | Observabilidade: `--profile`, `--trace`, `trace.span`, `runtime.stats()` | Standards Track | Draft |
-| [34](AEP-0034.md) | Toolchain distribuível e multiplataforma: `build --target`, `toolchain`, `build --native` numa máquina limpa, `doctor` | Standards Track | Accepted (F1, F2, Fase 0) |
+| [34](AEP-0034.md) | Toolchain distribuível e multiplataforma: `build --target`, `toolchain`, `build --native` numa máquina limpa, `doctor` | Standards Track | Accepted (F1, F2, Fases 0 a 3) |
 | [35](AEP-0035.md) | I/O de dados em escala: `data.scan_*` em lotes, `data.sink_*`, `s3://` | Standards Track | Draft |
 | [36](AEP-0036.md) | Shuffle do Frame distribuído: `shuffle`, `group_by`/`join` distribuídos, `gather` | Standards Track | Draft |
 | [37](AEP-0037.md) | FFI para C com capacidade explícita | Standards Track | Accepted (F1 a F4: escalares, `str`, `bytes` e ponteiros, no interpretador, JIT e AOT) |
@@ -72,8 +72,14 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [58](AEP-0058.md) | Pureza verificada: `@pure` por função e `@file:pure` por ficheiro | Standards Track | Accepted |
 | [59](AEP-0059.md) | Chamadas em cauda garantidas, directas e mútuas | Standards Track | Accepted |
 | [60](AEP-0060.md) | Combinadores: `Result`, opcionais, listas e iteradores com os mesmos nomes | Standards Track | Accepted |
+| [61](AEP-0061.md) | Rede e criptografia, fase 0: `spawn` importado, fatias, ordem de strings e fecho do LE-010 | Standards Track | Accepted |
+| [62](AEP-0062.md) | Rede e criptografia, fase 1: inteiros em bytes e aritmética modular | Standards Track | Accepted |
+| [63](AEP-0063.md) | Rede e criptografia, fase 2: API de criptografia por tarefas, com pós-quântica | Standards Track | Accepted |
+| [64](AEP-0064.md) | Rede e criptografia, fase 3: TLS pós-quântico no `net`, opções de socket e codificações | Standards Track | Accepted |
+| [65](AEP-0065.md) | Rede e criptografia, fase 4: módulo `packet`, sockets raw e TUN/TAP | Standards Track | Accepted |
 | [68](AEP-0068.md) | Gerir um projecto: `remove`, `clean`, `--offline`, `--locked`, workspaces, `ayize ci`, JSON | Standards Track | Accepted |
 | [67](AEP-0067.md) | Correcções da toolchain: versões mínimas (MVS), `ayize test` sem `main()`, fim dos descritores `deploy`/`serve` | Standards Track | Accepted |
+| [69](AEP-0069.md) | Contrato de modelo: `Trainable`, `Predictor`, `Generator`, `Embedder`, `Persistent`, `ayize test --model` | Standards Track | Accepted |
 | [72](AEP-0072.md) | Operadores entre colunas, `df["coluna"]` e `Lazy` com o mesmo código | Standards Track | Accepted |
 | [73](AEP-0073.md) | Testes: anotações com argumentos (`@cases`, `@fails`, `@timeout`…), asserções que mostram os valores, snapshots | Standards Track | Accepted |
 

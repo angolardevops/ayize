@@ -187,6 +187,7 @@ pub fn is_blocked_host(host: &str) -> bool {
 /// omissão. Resolve o nome e recusa se o destino for interno (`E: blocked host`), salvo
 /// se o host (o do URL, não o IP resolvido) estiver em `limits.allow_hosts`.
 pub fn dial_guarded(addr: &str, limits: &Limits) -> std::io::Result<TcpStream> {
+    ayize_target::need(ayize_target::Feature::Network)?;
     let allowed = match addr.rsplit_once(':') {
         Some((h, p)) => p.parse::<u16>().is_ok_and(|p| limits.allows(h, p)),
         None => false,

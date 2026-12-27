@@ -1,0 +1,49 @@
+3 4 2
+40 80
+faz 7
+3 2.5
+3
+[Ok(1), Ok(2)] [3.0]
+Verde
+[E0554] `<lambda>`: parameter `x` expects int, got string
+  traceback (most recent call last):
+    main (line 43)
+    falha (line 17)
+    <lambda> (line 43)
+[E0554] `<lambda>`: parameter `p` expects Ponto, got integer
+  traceback (most recent call last):
+    main (line 45)
+    falha (line 17)
+    <lambda> (line 45)
+[E0554] `<lambda>`: parameter `c` expects Cor, got string
+  traceback (most recent call last):
+    main (line 46)
+    falha (line 17)
+    <lambda> (line 46)
+[E0555] `<lambda>` is declared to return string, but returned integer
+  traceback (most recent call last):
+    main (line 48)
+    falha (line 17)
+    … 1 tail call not shown
+    <lambda> (line 47)
+[E0566] `let p` is annotated as Ponto, but the value is integer
+  traceback (most recent call last):
+    main (line 53)
+    falha (line 17)
+    … 1 tail call not shown
+    <lambda> (line 50)
+[E0554] `aplica`: parameter `f` expects function of 1 parameter(s), got a function of 2 parameter(s)
+  traceback (most recent call last):
+    main (line 55)
+    falha (line 17)
+    <lambda> (line 55)
+[E0554] `<lambda>`: parameter `x` expects int, got string
+  traceback (most recent call last):
+    main (line 57)
+    falha (line 17)
+    <lambda> (line 57)
+[E0554] `<lambda>`: parameter `x` expects string, got integer
+  traceback (most recent call last):
+    main (line 58)
+    falha (line 17)
+    <lambda> (line 58)

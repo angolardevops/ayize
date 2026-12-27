@@ -1,0 +1,11 @@
+0HTTP/1.1 200 OK
+Content-Type: text/event-stream
+
+event: m
+data: one
+data: two
+
+data: three
+
+data: [DONE]
+

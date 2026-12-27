@@ -250,7 +250,7 @@ Implementado e testado é o **algoritmo**; o *runtime* de produção é integra�
 - **Sem pânico em input não-confiável**: `gguf`/`toml`/`yaml`/`json`/`onnx` têm *fuzz* +
   limites de profundidade (`MAX_DEPTH`) e de alocação (caps; aritmética `checked_*`).
 - **Inteiros lossless**: JSON/TOML/YAML preservam `i64` (variante `Json::Int`); floats
-  redondos mantêm o ponto; NaN/Inf → sentinela válida do formato.
+  redondos mantêm o ponto; NaN/Inf → sentinela válida do formato (em JSON, que não a tem, é `E0535`).
 - **Reprodutibilidade**: *seeds* explícitos; o treino é determinístico.
 - **Correção numérica**: cada op do autograd (incl. `dpo_loss`, broadcasting e as ops de
   view `reshape`/`permute`/`transpose`) é *gradient-checked* contra diferenças finitas.

@@ -1,0 +1,16 @@
+main: Ok(so_tipos.User { name: ana })
+ola ana
+Ok([so_tipos.User { name: ana }])
+Ok(so_tipos.Par { a: 1, dono: so_tipos.User { name: rui } })
+Ok(De(so_tipos.User { name: eva }))
+Ok(Vazio)
+Err($.name: expected string, got int 1)
+TypeInfo { fields: [name], methods: [ola], name: so_tipos.User, properties: [] }
+tarefa: Ok(so_tipos.User { name: ana })
+ola ana
+Ok([so_tipos.User { name: ana }])
+Ok(so_tipos.Par { a: 1, dono: so_tipos.User { name: rui } })
+Ok(De(so_tipos.User { name: eva }))
+Ok(Vazio)
+Err($.name: expected string, got int 1)
+TypeInfo { fields: [name], methods: [ola], name: so_tipos.User, properties: [] }

@@ -944,6 +944,22 @@ pub extern "C" fn ayize_rt_unbox_str(v: AyValue) -> *mut AyStr {
         unsafe { ayize_rt_str_from(b"".as_ptr(), 0) }
     }
 }
+/// Confere `v` com os retornos que ficaram por conferir numa cadeia de chamadas em cauda (AEP-0059): um bit
+/// por tipo, `int` 1, `float` 2 (aceita `int`), `bool` 4, `string` 8. Se algum não servir → E0510, como os
+/// `ayize_rt_unbox_*`.
+#[no_mangle]
+pub extern "C" fn ayize_rt_check_owed(v: AyValue, owed: i64) {
+    let ok = match v.tag {
+        TAG_INT => 1 | 2,
+        TAG_FLOAT => 2,
+        TAG_BOOL => 4,
+        TAG_STR => 8,
+        _ => 0,
+    };
+    if owed & !ok != 0 {
+        set_dyn_error(ERR_TYPE);
+    }
+}
 /// Desembrulha uma `List` → ponteiro `AyList` (*borrow*). Tag errado → E0510 + uma lista VAZIA
 /// (sentinela seguro, NÃO null): o modelo do backend é "acende o flag, devolve sentinela seguro,
 /// aborta no fim do programa" — um null faria os acessores (`dyn_list_len`/`get`) derefenciar null e
@@ -1220,6 +1236,17 @@ unsafe fn dyn_arith(op: i64, a: AyValue, b: AyValue) -> AyValue {
             let v = ayize_rt_box_str(s);
             ayize_rt_release(s as *mut u8);
             v
+        }
+        // `xs + ys`: uma lista nova, que partilha os elementos.
+        (TAG_LIST, TAG_LIST) if op == 0 => {
+            let out = ayize_rt_dyn_list_new(0);
+            for l in [a, b] {
+                let l = l.as_ptr() as *const AyList;
+                for i in 0..ayize_rt_dyn_list_len(l) {
+                    ayize_rt_dyn_list_push(out, ayize_rt_dyn_list_get(l, i));
+                }
+            }
+            AyValue { tag: TAG_LIST, payload: out as usize as i64 }
         }
         (TAG_OBJECT, _) | (_, TAG_OBJECT) => object_binop(op, a, b),
         _ => {
@@ -1501,15 +1528,17 @@ pub unsafe extern "C" fn ayize_rt_dyn_ne(a: AyValue, b: AyValue) -> i8 {
     i8::from(ayize_rt_dyn_eq(a, b) == 0)
 }
 
-/// Ordenação dinâmica (`< <= > >=`): só entre numéricos (com coerção) ou strings
-/// (lexicográfica) — espelha o interpretador, que só define `<`/`>`… para int/float (e o
-/// `str_binop` NÃO define ordem → tipos não-ordenáveis dão E0510). `which`: 0=Lt,1=Le,2=Gt,3=Ge.
+/// Ordenação dinâmica (`< <= > >=`): entre numéricos (com coerção) ou entre strings (por
+/// ponto de código, a ordem dos bytes UTF-8), como o interpretador. O resto dá E0510. `which`: 0=Lt,1=Le,2=Gt,3=Ge.
 unsafe fn dyn_order(which: i64, a: AyValue, b: AyValue) -> i8 {
     let ord: Option<std::cmp::Ordering> = match (a.tag, b.tag) {
         (TAG_INT, TAG_INT) => Some(a.as_int().cmp(&b.as_int())),
         (TAG_FLOAT, TAG_FLOAT) => a.as_float().partial_cmp(&b.as_float()),
         (TAG_INT, TAG_FLOAT) => (a.as_int() as f64).partial_cmp(&b.as_float()),
         (TAG_FLOAT, TAG_INT) => a.as_float().partial_cmp(&(b.as_int() as f64)),
+        (TAG_STR, TAG_STR) => {
+            Some(ay_str_as_str(a.as_ptr() as *const AyStr).cmp(ay_str_as_str(b.as_ptr() as *const AyStr)))
+        }
         (TAG_OBJECT, _) | (_, TAG_OBJECT) => {
             return only_bool(object_binop(OBJ_ORDER + which, a, b));
         }
@@ -2607,6 +2636,9 @@ pub struct AyClosure {
     /// `-1` = desconhecida (célula construída sem a fixar, ex.: testes do runtime). A ponte usa-a para
     /// rejeitar uma chamada com nº de argumentos errado (E0581) em vez de chamar a ABI errada (UB).
     arity: i64,
+    /// O corpo com a convenção das chamadas em cauda (AEP-0059), ou NULL se o programa não a usa. Só o
+    /// código gerado o chama; o runtime chama sempre `fn_ptr`.
+    body: *const (),
 }
 
 /// Cria uma célula de closure com `fn_ptr` e capacidade para `n_captures` capturas (por preencher).
@@ -2626,6 +2658,7 @@ pub unsafe extern "C" fn ayize_rt_closure_new(fn_ptr: *const (), n_captures: i64
     (*p).fn_ptr = fn_ptr;
     let cap = if n_captures < 0 { 0 } else { n_captures as usize };
     (*p).captures = Box::into_raw(Box::new(Vec::with_capacity(cap)));
+    (*p).body = std::ptr::null();
     (*p).arity = -1; // desconhecida até o codegen a fixar (ver `ayize_rt_closure_set_arity`)
     LIVE.fetch_add(1, Ordering::Relaxed);
     AyValue { tag: TAG_CLOSURE, payload: p as usize as i64 }
@@ -2753,6 +2786,31 @@ pub unsafe extern "C" fn ayize_rt_closure_target(v: AyValue, nargs: i64) -> *con
         return std::ptr::null();
     }
     (*c).fn_ptr
+}
+
+/// Guarda o corpo que as chamadas em cauda usam (ver `AyClosure::body`).
+///
+/// # Safety
+/// `v` tem de ser um `AyValue` `TAG_CLOSURE` válido, e `body` o corpo da função içada dela.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_closure_set_body(v: AyValue, body: *const ()) {
+    if v.tag != TAG_CLOSURE {
+        set_dyn_error(ERR_TYPE);
+        return;
+    }
+    (*(v.as_ptr() as *mut AyClosure)).body = body;
+}
+
+/// Como [`ayize_rt_closure_target`], mas dá o corpo com a convenção das chamadas em cauda.
+///
+/// # Safety
+/// `v` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_closure_body(v: AyValue, nargs: i64) -> *const () {
+    if ayize_rt_closure_target(v, nargs).is_null() {
+        return std::ptr::null();
+    }
+    (*(v.as_ptr() as *const AyClosure)).body
 }
 
 /// A chamada que [`ayize_rt_closure_target`] recusou: chama a função estrangeira, ou acende o erro do

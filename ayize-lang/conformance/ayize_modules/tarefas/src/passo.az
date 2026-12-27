@@ -1,0 +1,4 @@
+// Importado por `tarefas`.
+fn anda(c, n: int) {
+    c <- n + 1
+}

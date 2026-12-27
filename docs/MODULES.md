@@ -2,8 +2,9 @@
 
 Referência completa de **todos os módulos da biblioteca padrão** e de **todas as
 suas funções e métodos**. Tudo o que está aqui é importado com `import <módulo>` e
-está implementado de raiz, sem dependências externas, em `crates/ayize-stdlib/` e
-ligado ao interpretador em `crates/ayize-interp/src/modules.rs`.
+está em `crates/ayize-stdlib/`, sem nada a instalar, e quase tudo é escrito de raiz. A criptografia não: o
+TLS é do `rustls`, os resumos são do RustCrypto e a aleatoriedade segura vem do sistema. A ligação ao
+interpretador está em `crates/ayize-interp/src/modules.rs`.
 
 ## Convenções
 
@@ -167,6 +168,7 @@ Ler e construir valores do tipo `bytes` (imutável, um byte por byte, fatias sem
 | `bytes.read(path: string) -> Result<bytes>` | um ficheiro inteiro |
 | `bytes.from(x: string \| list[int] \| bytes) -> bytes` | conversão (`E0534` se um inteiro não couber em 0–255) |
 | `bytes.builder() -> BytesBuilder` | `push(int)`, `extend(bytes \| string \| list)`, `len()`, `build() -> bytes` (esvazia-o) |
+| `bytes.reader(b) -> BytesReader` | `u8()`, `u16_be()`/`u16_le()` até `u64`, `take(n)`, `skip(n)` e `end()` devolvem `Result`; `left()`, `pos()` |
 
 As funções que recebem bytes aceitam `bytes` ou `list[int]`. As que já devolviam `list[int]` não
 mudaram; devolvem `bytes`: `s.to_bytes()`, `bytes.read`, `recv_bytes`, `opts.raw` no `http` e
@@ -191,19 +193,20 @@ Estruturas de dados mutáveis (partilhadas por referência, como as listas; não
 Prioridades: `int`/`float`/`str` ou tuplos destes (lexicográfico), todas do mesmo tipo numa heap
 (`E0546` se misturadas); `NaN` → `E0534`.
 
-### `iter` / `func`
+### `iter` / `func` / `opt`
 Iteradores **preguiçosos** de passagem única (os métodos de lista continuam eager) e
-combinadores de funções. `iter.from` faz snapshot da fonte; `collect`/`reduce`/`count` num
+combinadores de funções. `iter.from` faz snapshot da fonte; `collect`/`reduce`/`count`/`try_map` num
 iterador que se sabe infinito dão `E0546`; uma função que puxa do próprio iterador dá `E0546`.
 
 | Função / método | Descrição |
 |---|---|
 | `iter.from(xs)` | lista, tuplo, set, mapa (chaves), str (caracteres), deque ou `Iter` |
-| `iter.count(start = 0, step = 1)` · `iter.repeat(x, n?)` · `iter.range(end)` · `iter.range(start, end, step = 1)` | fontes; `count`/`repeat` sem `n` não acabam |
-| `it.map(f)` · `filter(p)` · `take(n)` · `skip(n)` · `take_while(p)` · `enumerate()` · `zip(o)` · `chain(o)` | adaptadores (devolvem `Iter`) |
-| `it.collect()` · `count()` · `reduce(f, init?)` · `next()` · `first()` · `find(p)` · `any(p)` · `all(p)` · `for x in it` | terminais |
+| `iter.count(start = 0, step = 1)` · `iter.repeat(x, n?)` · `iter.range(end)` · `iter.range(start, end, step = 1)` · `iter.iterate(f, x)` | fontes; `count`, `iterate` e `repeat` sem `n` não acabam |
+| `it.map(f)` · `filter(p)` · `take(n)` · `skip(n)` · `take_while(p)` · `flat_map(f)` · `scan(f, init)` · `enumerate()` · `zip(o)` · `chain(o)` | adaptadores (devolvem `Iter`) |
+| `it.collect()` · `try_map(f) -> Result` · `count()` · `reduce(f, init?)` · `next()` · `first()` · `find(p)` · `any(p)` · `all(p)` · `for x in it` | terminais |
 | `func.compose(f, g, …)` | `f(g(x))`: a última aplica-se primeiro |
 | `func.partial(f, args…, nome: v…)` | fixa argumentos; os nomeados da chamada final substituem os fixados |
+| `opt.map(o, f)` · `opt.unwrap_or(o, d)` · `opt.ok_or(o, e) -> Result` | sobre um `?T`: aplica `f`, dá um valor por omissão, ou passa a `Result`; `nil` conta como ausente |
 
 ### `sql`
 Bases de dados **sem driver externo** (tudo de raiz): **leitura e escrita de SQLite**,
@@ -662,8 +665,8 @@ Faz *parse* do `argv` (`--chave=valor`, `--flag`) num objecto `Args`.
 | `json.parse(text) -> Result<any>` | JSON → nil/bool/int/float/string/list/map |
 | `json.parse(text, T, strict?: bool = false) -> Result<T>` | lê um `struct`/`enum` declarado campo a campo: `int` só aceita inteiros, `float` qualquer número, nada se converte; um campo obrigatório em falta é `Err`, um desconhecido é ignorado (com `strict: true`, `Err`); o `Err` diz o caminho (`$.items[2].preco: expected float, got string "12"`) |
 | `json.parse_list(text, T, strict?: bool = false) -> Result<list[T]>` | um array JSON de `T` |
-| `json.to_string(v) -> Result<string>` | serializa compacto; um `struct` sai com os campos pela ordem da declaração, uma variante de `enum` como `"Nome"`, `{"Nome": v}` ou `{"Nome": [a, b]}` |
-| `json.jq(v, indent?: int = 2) -> Result<string>` | *pretty-print* com indentação |
+| `json.to_string(v) -> string` | serializa compacto; um `struct` sai com os campos pela ordem da declaração, uma variante de `enum` como `"Nome"`, `{"Nome": v}` ou `{"Nome": [a, b]}`; um valor não serializável (uma função, um infinito ou `NaN`) é `E0535` |
+| `json.jq(v, indent?: int = 2) -> string` | *pretty-print* com indentação |
 | `json.repair(s: string) -> Result<string>` | repara JSON quase-válido de um LLM (*code fences*, prosa, vírgulas finais) → JSON canónico |
 
 ### `toml`
@@ -672,16 +675,16 @@ Config TOML (sobre a mesma árvore do JSON).
 | Função | Descrição |
 |---|---|
 | `toml.parse(text) -> Result<map>` | *parse* de uma string TOML |
-| `toml.to_string(table: map) -> Result<string>` | serializa para TOML |
-| `toml.read(path) -> Result<map>` · `toml.write(path, table) -> Result<nil>` | lê / escreve um ficheiro |
+| `toml.to_string(table: map) -> string` | serializa para TOML; `nil`, que o TOML não tem, ou uma raiz que não é um mapa é `E0563` |
+| `toml.read(path) -> Result<map>` · `toml.write(path, table) -> nil` | lê / escreve um ficheiro; se o ficheiro não se pode ler ou escrever, é `E0536` |
 
 ### `yaml`
 Config YAML (sobre a mesma árvore do JSON).
 
 | Função | Descrição |
 |---|---|
-| `yaml.parse(text) -> Result<any>` · `yaml.to_string(v) -> Result<string>` | *parse* / serializa |
-| `yaml.read(path) -> Result<any>` · `yaml.write(path, v) -> Result<nil>` | lê / escreve um ficheiro |
+| `yaml.parse(text) -> Result<any>` · `yaml.to_string(v) -> string` | *parse* / serializa |
+| `yaml.read(path) -> Result<any>` · `yaml.write(path, v) -> nil` | lê / escreve um ficheiro; se o ficheiro não se pode ler ou escrever, é `E0536` |
 
 ### `log`
 *Logging* estruturado (info/warn/error) para `stderr`, com campos opcionais.

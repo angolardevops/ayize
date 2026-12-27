@@ -1,0 +1,81 @@
+// Um relatório a partir de um CSV. Ler e escrever ficheiros fica no `main`; a leitura das linhas, as contas
+// e o texto do relatório são funções puras, que se testam com uma string.
+//
+// CORRE: ayize run vendas.az
+import csv
+import io
+
+struct Sale {
+    region: string
+    product: string
+    units: int
+    price: float
+}
+
+impl Sale {
+    @pure
+    fn total(self) -> float => float(self.units) * self.price
+}
+
+struct Region {
+    name: string
+    total: float
+    best: string
+}
+
+@pure
+fn field(row: map<string, string>, name: string) -> Result<string, string> => match row.get(name) {
+    nil => Err("missing column `${name}`"),
+    text => Ok(text.trim()),
+}
+
+// Um erro em qualquer campo interrompe a linha, e a primeira linha errada interrompe o ficheiro.
+@pure
+fn to_sale(row: map<string, string>) -> Result<Sale, string> => Ok(Sale {
+    region: field(row, "region")?,
+    product: field(row, "product")?,
+    units: field(row, "units")?.to_int()?,
+    price: field(row, "price")?.to_float()?,
+})
+
+@pure
+fn parse_sales(text: string) -> Result<[Sale], string> {
+    let rows = csv.parse_with_header(text)?
+    rows.try_map(to_sale)
+}
+
+@pure
+fn total(sales: [Sale]) -> float => sales.map(fn(s) => s.total()).sum()
+
+@pure
+fn best_product(sales: [Sale]) -> string {
+    let totals = sales.group_by(fn(s) => s.product).map(fn((name, group)) => (name, total(group)))
+    totals.sort_by(fn((_, t)) => -t).map(fn((name, _)) => name).join(" > ")
+}
+
+@pure
+fn by_region(sales: [Sale]) -> [Region] =>
+    sales
+        .group_by(fn(s) => s.region)
+        .map(fn((name, group)) => Region { name: name, total: total(group), best: best_product(group) })
+        .sort_by(fn(r) => -r.total)
+
+@pure
+fn line(r: Region) -> string => "${r.name.pad_end(6)} ${str(r.total).pad_start(7)}  ${r.best}"
+
+@pure
+fn report(text: string) -> Result<string, string> {
+    let sales = parse_sales(text)?
+    Ok((by_region(sales).map(line) + ["total  ${str(total(sales)).pad_start(7)}"]).join("\n"))
+}
+
+fn main() {
+    let sample = "region,product,units,price\nnorth,tea,10,2.5\nsouth,coffee,4,8.0\nnorth,coffee,5,8.0\nsouth,tea,2,2.5\n"
+    io.write("sales.csv", sample)?
+    match report(io.read_to_string("sales.csv")?) {
+        Ok(text) => print(text),
+        Err(why) => print("error: ${why}"),
+    }
+    // O mesmo cálculo com um ficheiro estragado: o erro é um valor.
+    print(report(sample.replace("10", "ten")))
+}

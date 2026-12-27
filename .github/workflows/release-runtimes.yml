@@ -38,6 +38,7 @@ jobs:
           - { triple: aarch64-apple-darwin, runner: macos-15 }
           - { triple: x86_64-apple-darwin, runner: macos-15-intel }
           - { triple: x86_64-pc-windows-msvc, runner: windows-2022 }
+          - { triple: wasm32-wasip1, runner: ubuntu-24.04 }
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,6 +47,9 @@ jobs:
       - name: Install musl-gcc (ring compiles C)
         if: endsWith(matrix.triple, '-musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Install clang (ring compiles C)
+        if: startsWith(matrix.triple, 'wasm')
+        run: sudo apt-get update && sudo apt-get install -y clang-18 llvm-18
       - run: rustup target add ${{ matrix.triple }}
       # Sem cache: o que se publica compila-se do zero.
       - run: tools/release/build-runtime.sh ${{ matrix.triple }} dist/${{ matrix.triple }}
@@ -54,11 +58,11 @@ jobs:
           name: runtime-${{ matrix.triple }}
           path: ayize-lang/dist/${{ matrix.triple }}
           retention-days: 3
-      # As bibliotecas do `build --native --target`: o AOT ainda não gera código para Windows.
-      - if: ${{ !contains(matrix.triple, 'windows') }}
+      # As bibliotecas do `build --native --target`: o AOT não gera código para Windows nem WebAssembly.
+      - if: ${{ !contains(matrix.triple, 'windows') && !contains(matrix.triple, 'wasm') }}
         run: tools/release/build-native-libs.sh ${{ matrix.triple }} dist/native/${{ matrix.triple }}
       - uses: actions/upload-artifact@v4
-        if: ${{ !contains(matrix.triple, 'windows') }}
+        if: ${{ !contains(matrix.triple, 'windows') && !contains(matrix.triple, 'wasm') }}
         with:
           name: native-${{ matrix.triple }}
           path: ayize-lang/dist/native

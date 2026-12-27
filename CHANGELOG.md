@@ -5,6 +5,107 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Tooling — `ayize ci` e extensões (AEP-0068)
+
+- `ayize ci` corre `fmt --check`, `lint` e `test` com `--locked`, sempre os três, e mostra o detalhe do que falhou.
+- `ayize foo` corre o `ayize-foo` do `PATH`, se `foo` não for um comando do `ayize`.
+
+### Language — funções puras (AEP-0058)
+
+- `@pure` antes de um `fn` promete que a função só calcula, e o `check` e o `run` confirmam-no antes de correr:
+  `E0623` diz a operação impura e o caminho de chamadas até ela. `@file:pure` marca um ficheiro inteiro.
+- Num `contract`, `@pure` exige um método puro a quem o cumpre.
+- `ayize doc` e o editor mostram as funções da biblioteca que uma função pura pode usar.
+- `examples/funcional/`: três programas com toda a lógica em funções puras.
+
+### Language — chamadas em cauda (AEP-0059)
+
+- Uma chamada em posição de cauda não gasta pilha nem conta para o limite de recursão: à própria função, a
+  outra, a um método ou a uma closure, no interpretador, no JIT e no AOT.
+- `ayize build --native` recusa, com a linha, um ciclo de chamadas em cauda que passe pelo `main`.
+- **Muda:** uma recursão em cauda sem caso base corre sem parar, em vez de dar `E0522`. Os tracebacks dizem
+  quantas funções saíram da pilha (`… 41736 tail calls not shown`).
+- O `E0522` de uma função que se chama a si própria diz porque é que a chamada não está em posição de cauda.
+
+### Language — dados sem mutação (AEP-0057)
+
+- `P { ..p, x: 1 }`, `xs + ys` em listas, `with`/`without` em listas, mapas e conjuntos, `with_all` em
+  mapas, e `{k: v for … in …}`.
+- Estas operações só copiam se alguém mais vir o valor: `acc = acc + [x]` e percorrer uma lista com
+  `[x, ..r]` são lineares. Uma lista (ou mapa, conjunto, struct, tuplo) larga-se na última leitura da
+  variável, que pode vir antes do fim do bloco. `AYIZE_REUSE=0` desliga a reutilização.
+- `ayize run --profile` mostra as linhas que mais bytes copiaram.
+
+### Language — fatias (AEP-0048, F3)
+
+- `xs[a..b]`, `xs[a..=b]`, `xs[a..]`, `xs[..b]` e `xs[..]` em listas, strings e `bytes`. Um limite fora do
+  comprimento é `E0502`: não se corta em silêncio.
+
+### Language — funções (AEP-0056)
+
+- **Quebra:** um lambda com chavetas, e uma função com `->`, devolvem a sua última expressão. Um lambda (ou
+  uma função com `-> ?T` ou `-> dyn`) que acabasse numa chamada devolvia `nil`. `ayize fix --return-nil`
+  acrescenta `return nil` onde isso muda. Sem `->`, uma função continua a não devolver nada.
+- `fn` dentro de outra função. Vê-se a si própria, sem ciclos de referências.
+- `fn f(x: int) -> int => x + 1`, também em métodos.
+- `p.metodo` e `Tipo.metodo` são valores: `ps.map(Ponto.norma)`. Ainda não no nativo.
+- `E0317` aplica-se também a lambdas com `->`.
+
+### Language — padrões (AEP-0055)
+
+- `match` aceita padrões de tuplo, struct, lista com resto (`[x, ..r]`), alternativa (`1 | 2`), `nil` e
+  guardas (`n if n > 3`).
+- Os padrões que casam sempre servem em `let`, parâmetros, `for` e compreensões: `fn((k, v)) => …`.
+- `W0025` cobre todos os tipos conhecidos, com exemplos do que falta. Novos erros: `E0624` e `E0625`.
+- Uma função cujo `match` devolve em todos os braços já não é `E0317`.
+- `ayize fmt` já não tira os parênteses de `(fn(x) => x)(1)`, que mudavam o programa.
+
+### Language — inteiros em bytes (AEP-0062)
+
+- **`x.to_be()`** e **`x.to_le()`** dão os `bytes` de um inteiro, e **`u16.from_be(b, at: 0)`** e **`from_le`**
+  lêem-no de volta. Existem em todos os tipos inteiros. Fora dos limites é `E0502`.
+- **`bytes.reader(b)`** lê os campos de dados que vêm de fora, um a um, e devolve um `Result`: um pacote cortado é
+  um `Err` com a posição, e não termina a tarefa.
+- **Aritmética modular e bits nos inteiros:** `add_mod`, `sub_mod`, `mul_mod` e `pow_mod` contam em 128 bits e
+  devolvem sempre um valor entre `0` e `m - 1`; `rotate_left`, `rotate_right`, `count_ones`, `leading_zeros` e
+  `trailing_zeros` seguem a largura do tipo. Não são de tempo constante: não servem para escrever criptografia.
+
+### Toolchain — `ayize bench` mede com rigor
+
+- Mede em 10 processos e mostra mediana, intervalo de 95 %, dispersão e alocações por iteração. Antes eram
+  1000 iterações fixas num processo, e só a média.
+- **`fn bench_x(n)`** corre com vários tamanhos (`--sizes`) e estima o crescimento; `setup_x` prepara os
+  dados fora do tempo medido.
+- **`--save-baseline`** e **`--baseline`**: exit 1 se piorar acima de `--threshold`, fora do ruído.
+- **`--filter`**, **`--rounds`**, **`--target-ms`** e **`--out`**.
+- O formato do texto mudou: quem o lia deve passar a usar o JSON do `--out`.
+- `ayize bench compare --against` recusa uma linguagem que não conhece, em vez de a ignorar.
+
+### Toolchain — `ayize bench compare` contra Python
+
+- **`--against python`** (também por omissão) e **`--against numpy`**; `--python` escolhe o interpretador.
+- O relatório separa o arranque da execução e só dá veredicto entre pares do mesmo tipo: interpretador com
+  Python, nativo com Rust e Go, biblioteca com biblioteca. A nota de um par assimétrico sai junto dele.
+- **`ayize bench init`** cria uma suite no projecto, com um exemplo que corre logo.
+- **Quebra:** o JSON passa ao schema 2: `comparisons` deixa de ter o interpretador contra Rust e Go. Uma chave
+  desconhecida na `suite.toml` é um erro.
+
+### Toolchain — `ayize run --time` e `ayize bench cmd`
+
+- **`ayize run --time`** diz, no fim, o tempo de arranque e de execução, o CPU, o pico de memória e o tempo do
+  colector de ciclos.
+- **`ayize bench cmd "a" "b"`** compara comandos quaisquer em tempo, CPU e memória, com as regras do
+  `bench compare`.
+
+### Toolchain — relatórios do `ayize bench`
+
+- **`ayize bench report r.json`** mostra um resultado em texto, Markdown ou HTML (`--format`), com barras; com
+  dois ficheiros, compara-os. Resultados de máquinas diferentes são recusados.
+- **`--base-ayize`** alterna as rondas entre dois binários `ayize`. A CI usa-o para comparar cada PR com a base, sem
+  reprovar.
+- O JSON regista também o comando, o sistema, os núcleos, a alimentação e a frequência do CPU; há um aviso a
+  bateria ou com frequência variável.
+
 ### Toolchain — o executor do `ayize test`
 
 - **Quebra:** os ficheiros de testes correm em paralelo, tantos quantos os núcleos (`--jobs N`). O de um teste
@@ -16,6 +117,31 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - `--timeout` reprova um teste preso (`E0622`), `--fail-fast` pára no primeiro que falhe, `--retries N` repete os
   que falham e marca como instáveis os que passam, e `--watch` volta a correr tudo quando um ficheiro muda.
 - O tempo do sumário passa a ser o que o comando demorou, e não a soma dos testes.
+
+### Toolchain — WebAssembly (AEP-0034, Fase 3)
+
+- `ayize build --target wasm` gera um módulo que corre num runtime WASI, como o `wasmtime`. Sem rede, processos,
+  sinais nem tarefas: usá-los dá um erro que diz o que falta. O `parallel.map` corre em sequência.
+- Um pânico interno do módulo escreve um erro `E0500` e sai com 1.
+
+### Language — ordem entre strings (AEP-0061)
+
+- **`<`, `<=`, `>` e `>=`** comparam duas strings por ponto de código, a mesma ordem do `sort()`. Antes davam
+  `E0510`, e o `ayize check` não avisava.
+
+### Stdlib — JSON sem perdas em silêncio (AEP-0061)
+
+- **Quebra:** `json.to_string`, `json.jq` e o `body` de uma resposta HTTP recusam um infinito ou `NaN` com
+  `E0535`. Antes escreviam `null`. Quem quer `null` põe `nil` no valor.
+
+### Diagnósticos — módulos importados (AEP-0061)
+
+- Um erro de sintaxe num módulo importado mostra o ficheiro e a linha do módulo e o `import` que o pediu, em
+  vez de `[E0500] … <source>`.
+- **`ayize check`** e `ayize lint` analisam os módulos importados. Antes diziam «no problems».
+- Os dois dão `E0427` num `import` circular, que antes só falhava a correr. A mensagem mostra o caminho
+  (`a.az -> b.az -> a.az`) e, num ficheiro que se importa a si próprio, sugere mudar-lhe o nome.
+- Um módulo inexistente é `[E0426]` e um ciclo é `[E0427]`, em vez de `[E0500] E0426: …`.
 
 ### Toolchain — código nativo para outras plataformas (AEP-0034, Fase 2)
 
@@ -46,6 +172,29 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
   2 000 tarefas paradas, em `green`: 374 → 50 ms de CPU. Com poucas tarefas, cada troca custa 5 a 8 % mais.
 - Em `green`, cada troca entre tarefas gasta menos 27 % de CPU, e menos 30 % com `AYIZE_PROCS=4`.
 - Um programa corrido dentro de outro (só pela API em Rust) já não tira a corrotina ao de fora.
+
+### Language — `spawn` de uma função importada (AEP-0061)
+
+- **`spawn m.f(args)`** e **`s.spawn(m.f, args)`** correm uma função de topo de um módulo `.az` importado.
+  Antes davam `E0575`.
+- Dentro de um módulo, `spawn f(args)` corre a função desse módulo. Antes procurava-a no programa principal: dava
+  `E0575`, ou corria outra com o mesmo nome.
+
+### Rede — HTTP com fuzzing (AEP-0061)
+
+- **`http.stream`**: um evento de várias linhas `data:` já não se parte, nem perde o resto, quando a leitura
+  acaba entre elas.
+- **Cliente HTTP**: um servidor hostil já não o põe em ciclo infinito com um tamanho de chunk enorme. As respostas
+  `100` e `103` são saltadas; antes eram tomadas pela resposta. Cabeçalhos cortados a meio e um chunk sem CRLF no
+  fim são um erro.
+- **`http.serve`** recusa com `400` um cabeçalho com CR, LF ou NUL solto no valor.
+- Os pedidos e as respostas HTTP passam a ter alvos de fuzzing, todas as noites na CI.
+
+### Stdlib — criptografia por crates mantidos (LE-010)
+
+- **`hash`** usa os crates RustCrypto em vez de código escrito à mão. A API e os resultados são os mesmos, e o
+  SHA-256 fica cerca de 9 vezes mais rápido em Apple Silicon.
+- **`crypto`** pede os bytes aleatórios ao sistema pelo `getrandom`, em vez de abrir `/dev/urandom`.
 
 ### Runtime — `green` por omissão (AEP-0029, F3)
 

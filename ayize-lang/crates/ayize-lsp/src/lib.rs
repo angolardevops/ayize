@@ -86,7 +86,29 @@ pub fn diagnostics(src: &str) -> Vec<LspDiag> {
         let severity = if d.is_error() { "error" } else { "warning" };
         out.push(LspDiag { line, col, severity, code: d.code.to_string(), message: d.msg });
     }
+    if !out.iter().any(|d| d.severity == "error") {
+        out.extend(purity(prog, src));
+    }
     out
+}
+
+/// O que não cumpre `@pure` (AEP-0058). PORQUÊ não aparece num documento com erros de tipos, ou que importa
+/// módulos do utilizador: aqui só há o texto dele, sem o caminho, e os valores que viessem desses módulos
+/// tinham todos tipo desconhecido, que é outro erro. O `ayize check` verifica esses.
+fn purity(prog: ayize_parser::ast::Program, src: &str) -> Vec<LspDiag> {
+    let known = |m: &str| ayize_parser::stdlib::stdlib().modules.contains_key(m);
+    if !prog.imports.iter().all(|i| known(&i.module)) || ayize_typeck::check_program(&prog).iter().any(|d| !d.is_warning()) {
+        return Vec::new();
+    }
+    let source = ayize_typeck::Source { file: String::new(), src: src.to_string(), prog, imports: Vec::new() };
+    ayize_typeck::check_purity(&[source])
+        .into_iter()
+        .map(|d| {
+            let (line, col) = ayize_lexer::line_col(src, d.span.start);
+            let message = format!("{}\nhint: {}", d.msg, d.hint);
+            LspDiag { line, col, severity: "error", code: "E0623".into(), message }
+        })
+        .collect()
 }
 
 // ─────────────────────── code actions (organize imports / unused var) ───────────────────────
@@ -213,6 +235,12 @@ fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::Ha
                 collect_uses_expr(e, out);
             }
         }
+        Expr::MultiIndex { base, items } => {
+            collect_uses_expr(base, out);
+            for e in items.iter().flat_map(|s| s.exprs()) {
+                collect_uses_expr(e, out);
+            }
+        }
         Expr::List(items) | Expr::Tuple(items) | Expr::SetLit(items) => {
             for it in items {
                 collect_uses_expr(it, out);
@@ -233,7 +261,7 @@ fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::Ha
         }
         Expr::Interp(parts) => {
             for p in parts {
-                if let ayize_parser::ast::InterpPart::Expr(e) = p {
+                if let ayize_parser::ast::InterpPart::Expr(e, _) = p {
                     collect_uses_expr(e, out);
                 }
             }
@@ -258,12 +286,14 @@ fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::Ha
         Expr::Match { scrutinee, arms } => {
             collect_uses_expr(scrutinee, out);
             for arm in arms {
+                arm.guard.iter().for_each(|g| collect_uses_expr(g, out));
                 for s in &arm.body {
                     collect_uses_stmt(&s.node, out);
                 }
             }
         }
-        Expr::StructLit { fields, .. } => {
+        Expr::StructLit { base, fields, .. } => {
+            base.iter().for_each(|b| collect_uses_expr(b, out));
             for (_, v) in fields {
                 collect_uses_expr(v, out);
             }
@@ -276,7 +306,7 @@ fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::Ha
 fn collect_uses_stmt(s: &ayize_parser::ast::Stmt, out: &mut std::collections::HashSet<String>) {
     use ayize_parser::ast::{SelectOp, Stmt};
     match s {
-        Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => collect_uses_expr(value, out),
+        Stmt::Let { value, .. } | Stmt::LetPat { value, .. } => collect_uses_expr(value, out),
         Stmt::Assign { name, value } => {
             out.insert(name.to_string());
             collect_uses_expr(value, out);
@@ -329,6 +359,7 @@ fn collect_uses_stmt(s: &ayize_parser::ast::Stmt, out: &mut std::collections::Ha
         Stmt::Match { scrutinee, arms } => {
             collect_uses_expr(scrutinee, out);
             for arm in arms {
+                arm.guard.iter().for_each(|g| collect_uses_expr(g, out));
                 for s in &arm.body {
                     collect_uses_stmt(&s.node, out);
                 }
@@ -662,7 +693,7 @@ fn json_quote(s: &str) -> String {
 /// Sugestões de autocomplete: palavras-chave + nomes de funções do documento.
 pub fn completions(src: &str) -> Vec<String> {
     let mut items: Vec<String> = [
-        "fn", "let", "mut", "if", "else", "for", "in", "while", "loop", "break",
+        "fn", "let", "mut", "const", "if", "else", "for", "in", "while", "loop", "break",
         "continue", "return", "match", "defer", "spawn", "select", "contract",
         "type", "import", "with", "true", "false", "tensor", "chan", "dyn",
         "list", "set",
@@ -766,6 +797,15 @@ pub fn train_key_completions(src: &str, pos: LspPos) -> Option<Vec<&'static str>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pureza_aparece_no_editor() {
+        let d = diagnostics("@pure\nfn f(x: int) -> int {\n    print(x)\n    x\n}\nfn main() { print(f(1)) }\n");
+        assert_eq!(d.iter().map(|d| (d.line, d.col, d.code.as_str())).collect::<Vec<_>>(), [(3, 5, "E0623")], "{d:?}");
+        // Sem o módulo não se sabe o que é `lib.g`: quem o verifica é o `ayize check`.
+        let d = diagnostics("import lib\n@pure\nfn f(x: int) -> int => lib.g(x)\nfn main() { print(f(1)) }\n");
+        assert!(d.iter().all(|d| d.code != "E0623"), "{d:?}");
+    }
 
     #[test]
     fn completa_as_chaves_do_train_so_no_sitio_de_uma_chave() {

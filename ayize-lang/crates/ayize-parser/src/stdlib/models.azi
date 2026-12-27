@@ -3,59 +3,59 @@
 // Um `seed?: float` é mesmo assim: a semente opcional dos modelos aceita um número qualquer e é truncada.
 
 module sample
-fn argmax(logits: list<float>) -> int
-fn softmax(logits: list<float>, temperature?: float) -> list<float>
-fn top_k(logits: list<float>, k: int, temperature: float, seed: int) -> int
-fn top_p(logits: list<float>, p: float, temperature: float, seed: int) -> int
-fn multinomial(probs: list<float>, seed: int) -> int
-fn repetition_penalty(logits: list<float>, prev: list<int>, penalty: float) -> list<float>
+@pure fn argmax(logits: list<float>) -> int
+@pure fn softmax(logits: list<float>, temperature?: float) -> list<float>
+@pure fn top_k(logits: list<float>, k: int, temperature: float, seed: int) -> int
+@pure fn top_p(logits: list<float>, p: float, temperature: float, seed: int) -> int
+@pure fn multinomial(probs: list<float>, seed: int) -> int
+@pure fn repetition_penalty(logits: list<float>, prev: list<int>, penalty: float) -> list<float>
 
-module gguf
+@impure module gguf
 fn info(path: string) -> Result<map<string, dyn>, string>
 fn load(path: string, name: string) -> Result<Tensor, string>
 
 module vllm
-fn simulate(num_blocks: int, block_size: int, requests: list<list<int>> | list<(int, int)>) -> map<string, int>
+@pure fn simulate(num_blocks: int, block_size: int, requests: list<list<int>> | list<(int, int)>) -> map<string, int>
 
 module tokenizer
-fn char(text: string) -> CharTokenizer
-fn bpe(text: string, vocab_size: int) -> Bpe
+@pure fn char(text: string) -> CharTokenizer
+@pure fn bpe(text: string, vocab_size: int) -> Bpe
 
 type CharTokenizer
-fn vocab_size() -> int
-fn encode(text: string) -> list<int>
-fn decode(ids: list<int>) -> string
+@pure fn vocab_size() -> int
+@pure fn encode(text: string) -> list<int>
+@pure fn decode(ids: list<int>) -> string
 
 type Bpe
-fn vocab_size() -> int
-fn encode(text: string) -> list<int>
-fn decode(ids: list<int>) -> string
+@pure fn vocab_size() -> int
+@pure fn encode(text: string) -> list<int>
+@pure fn decode(ids: list<int>) -> string
 
-module bpe
+@impure module bpe
 fn from_file(path: string) -> Result<HfBpe, string>
 
 type HfBpe
-fn vocab_size() -> int
-fn encode(text: string) -> list<int>
-fn encode_ordinary(text: string) -> list<int>
-fn decode(ids: list<int>) -> string
+@pure fn vocab_size() -> int
+@pure fn encode(text: string) -> list<int>
+@pure fn encode_ordinary(text: string) -> list<int>
+@pure fn decode(ids: list<int>) -> string
 
-module spm
+@impure module spm
 fn from_file(path: string) -> Result<Spm, string>
 
 type Spm
-fn vocab_size() -> int
-fn encode(text: string) -> list<int>
-fn decode(ids: list<int>) -> string
+@pure fn vocab_size() -> int
+@pure fn encode(text: string) -> list<int>
+@pure fn decode(ids: list<int>) -> string
 
 module chat
 // Cada mensagem tem `role` e `content`; as outras chaves são ignoradas.
-fn render(messages: list<map<string, dyn>>, format: string, add_generation_prompt?: bool) -> string
+@pure fn render(messages: list<map<string, dyn>>, format: string, add_generation_prompt?: bool) -> string
 
-module llama
+@impure module llama
 fn new(vocab: int, d: int, block_size: int, hidden: int, n_heads: int, n_kv_heads: int, n_layers: int, seed: int) -> Llama
 
-type Llama
+@impure type Llama
 // O treino é o mesmo nos três modelos: ou `steps` ou `epochs`, e `data` são ids ou pares. Só por posição, com
 // os três argumentos, devolve o mapa `{first, last}`.
 named fn train(ids: list<int>, steps: int, rate: float) -> map<string, float>
@@ -69,16 +69,16 @@ fn block_size() -> int
 fn vocab() -> int
 
 module gpt
-fn new(vocab: int, d: int, block_size: int, hidden: int, heads: int, seed: int) -> Gpt
-fn new(vocab: int, d: int, block_size: int, hidden: int, heads: int, n_layers: int, seed: int) -> Gpt
-named fn model(vocab_size: int, seq_len: int, embedding_dim: int, hidden_dim: int, heads: int, layers: int, seed?: float) -> Gpt
-fn classifier(vocab: int, d: int, block_size: int, hidden: int, heads: int, num_classes: int, seed: int) -> Classifier
-named fn load(path: string, vocab_size: int, seq_len: int, embedding_dim: int, hidden_dim: int, heads: int, layers: int) -> Result<Gpt, string>
-named fn lora(rank: int, alpha?: float, dropout?: float, seed?: int) -> LoRAConfig
-fn full() -> FullConfig
-fn prompt(template: string) -> Prompt
+@impure fn new(vocab: int, d: int, block_size: int, hidden: int, heads: int, seed: int) -> Gpt
+@impure fn new(vocab: int, d: int, block_size: int, hidden: int, heads: int, n_layers: int, seed: int) -> Gpt
+@impure named fn model(vocab_size: int, seq_len: int, embedding_dim: int, hidden_dim: int, heads: int, layers: int, seed?: float) -> Gpt
+@impure fn classifier(vocab: int, d: int, block_size: int, hidden: int, heads: int, num_classes: int, seed: int) -> Classifier
+@impure named fn load(path: string, vocab_size: int, seq_len: int, embedding_dim: int, hidden_dim: int, heads: int, layers: int) -> Result<Gpt, string>
+@pure named fn lora(rank: int, alpha?: float, dropout?: float, seed?: int) -> LoRAConfig
+@pure fn full() -> FullConfig
+@pure fn prompt(template: string) -> Prompt
 
-type Gpt
+@impure type Gpt
 named fn lora(rank: int, alpha?: float, seed?: int) -> bool
 named fn train(ids: list<int>, steps: int, rate: float) -> map<string, float>
 named fn train(data: Dataset | list<dyn>, steps?: int, lr?: float, *, epochs?: int, from?: Gpt, method?: LoRAConfig | FullConfig, seed?: int, val?: Dataset | list<dyn>) -> TrainResult
@@ -111,7 +111,7 @@ fn seq_len() -> int
 fn n_layers() -> int
 fn layers() -> int
 
-type Classifier
+@impure type Classifier
 named fn finetune(examples: list<(list<int>, int)>, steps: int, rate: float) -> map<string, float>
 named fn finetune(data: Dataset | list<dyn>, steps?: int, lr?: float, *, epochs?: int, from?: Classifier, method?: LoRAConfig | FullConfig, seed?: int, val?: Dataset | list<dyn>) -> TrainResult
 // Cada exemplo é um `(ids, label)`, ou um struct ou mapa com `input` e `label`.
@@ -143,14 +143,14 @@ let dropout: float
 
 type Prompt
 // Recebe as variáveis do template por nome, quaisquer que sejam: `p.fill(nome: "Ana")`.
-named fn fill(*vars: dyn) -> string
-fn template() -> string
+@pure named fn fill(*vars: dyn) -> string
+@pure fn template() -> string
 
-type ChatSession
+@impure type ChatSession
 fn ask(text: string) -> string
 fn system() -> string
 
-module checkpoint
+@impure module checkpoint
 fn save(model: Gpt, path: string) -> Result<(), string>
 fn load(model: Gpt, path: string) -> Result<(), string>
 fn info(path: string) -> Result<CheckpointInfo, string>
@@ -161,28 +161,28 @@ let bytes: int
 let path: string
 
 module rag
-fn index(docs: list<string>) -> KnowledgeBase
-fn search(kb: KnowledgeBase, query: string, k?: int) -> list<string>
-named fn chat(kb: KnowledgeBase, system?: string) -> RagChat
+@pure fn index(docs: list<string>) -> KnowledgeBase
+@pure fn search(kb: KnowledgeBase, query: string, k?: int) -> list<string>
+@impure named fn chat(kb: KnowledgeBase, system?: string) -> RagChat
 
 type KnowledgeBase
-fn search(query: string, k?: int) -> list<string>
-fn len() -> int
+@pure fn search(query: string, k?: int) -> list<string>
+@pure fn len() -> int
 
-type RagChat
+@impure type RagChat
 fn ask(query: string) -> string
 
-module agent
+@impure module agent
 named fn tool(name: string, description?: string, func?: fn(string) -> dyn) -> AgentTool
 named fn create(system?: string, tools?: list<AgentTool>) -> Agent
 
-type Agent
+@impure type Agent
 // O que a ferramenta escolhida devolver; sem nenhuma, uma string.
 fn run(input: string) -> dyn
 fn tools() -> list<AgentTool>
 fn system() -> string
 
-type AgentTool
+@impure type AgentTool
 fn name() -> string
 fn description() -> string
 fn func() -> ?fn(string) -> dyn

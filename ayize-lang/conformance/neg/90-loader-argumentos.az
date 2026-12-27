@@ -1,0 +1,8 @@
+// data.loader: um parâmetro que não existe, ou uma fonte que não é de ids, recusa-se no `check`.
+import data
+fn main() {
+    let ids = [1, 2, 3, 4, 5]
+    print(data.loader(ids, seq_len: 2, bacth_size: 2))
+    print(data.loader("abc", 2))
+    print(data.loader(ids, 2, shuffle: 1))
+}

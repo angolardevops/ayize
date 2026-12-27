@@ -104,19 +104,19 @@ fn erro_de_runtime_aponta_ao_statement_com_caret_e_funcao() {
 
 #[test]
 fn e0433_caret_na_expressao_descartada_e_dica() {
-    // `fn(x) { x * 2 }` devolvia `nil` em silêncio; agora o `run` recusa-o e aponta à
-    // expressão cujo valor se perde, com a dica das duas formas correctas.
-    let src = "fn main() {\n    let f = fn(x) { x * 2 }\n    print(f(3))\n}\n";
+    // Uma função sem `->` não devolve a última expressão (um lambda sim: AEP-0056). O `run` recusa-a e
+    // aponta à expressão cujo valor se perde, com a dica.
+    let src = "fn main() {\n    fn f(x) { x * 2 }\n    print(f(3))\n}\n";
     let p = scratch("e0433.az", src);
     let err = run_stderr(&p);
     assert!(err.contains(", line 2\n"), "sem 'line 2' no stderr:\n{err}");
-    let block = caret_block("    let f = fn(x) { x * 2 }", "x * 2");
+    let block = caret_block("    fn f(x) { x * 2 }", "x * 2");
     assert!(err.contains(&block), "caret errado.\nesperava:\n{block}\nstderr:\n{err}");
     assert!(
         err.contains("[E0433] error: expression value is computed but never used"),
         "sem a mensagem E0433:\n{err}"
     );
-    assert!(err.contains("`return <expr>`") && err.contains("`fn(x) => <expr>`"), "sem a dica:\n{err}");
+    assert!(err.contains("`return <expr>`") && err.contains("a function with `-> int`"), "sem a dica:\n{err}");
 }
 
 #[test]

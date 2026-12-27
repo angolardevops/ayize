@@ -1,0 +1,4 @@
+[E0510] error: argument 1 of `bytes.reader` expects bytes, found string
+[E0510] error: argument 1 of `BytesReader.take` expects int or i8 or i16 or i32 or u8 or u16 or u32 or u64, found string
+[E0581] error: `BytesReader.u16_be` takes no arguments, got 1
+[E0510] error: type mismatch: expected u8, found u16
