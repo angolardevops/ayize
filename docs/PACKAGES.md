@@ -428,7 +428,7 @@ Para `import foo`, o interpretador procura, por ordem:
 4. **pacote instalado**: sobe a árvore e, em cada nível, procura
    `ayize_modules/foo/src/foo.az` (ou `.../src/lib.az`, ou `ayize_modules/foo.az`).
 
-Imports circulares são detectados (erro `E0427`); o mesmo módulo importado por
+Imports circulares são detectados (erro `E0427`), a correr e no `ayize check`; o mesmo módulo importado por
 dois caminhos (diamante) é permitido.
 
 ## 8. Resumo dos comandos

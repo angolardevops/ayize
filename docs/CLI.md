@@ -307,7 +307,8 @@ $ echo $?
 ```
 
 - Cada `import` é procurado pelas regras do `run`: a stdlib, a pasta do ficheiro, `src/` (para os de `tests/`)
-  e as dependências. Um módulo que não existe é `E0426`. Um nome que o módulo não tem só dá erro a correr.
+  e as dependências. Um módulo que não existe é `E0426`, e um
+  `import` circular é `E0427`. Um nome que o módulo não tem só dá erro a correr.
 - As dependências do projecto onde se está são resolvidas primeiro, como no `run`: pode escrever o `Ayize.lock` e
   usar a rede. O [`--offline` e o `--locked`](#--offline-e---locked) impedem-no.
 - Ficam de fora `vendor/`, `ayize_modules/`, `build/`, as pastas escondidas e as ligações simbólicas.

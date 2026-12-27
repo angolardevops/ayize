@@ -61,22 +61,58 @@ fn erro_num_modulo_importado_por_outro() {
     }
 }
 
-/// O `check` percorre os imports sem ficar preso num ciclo; o ciclo é E0427 ao correr.
+/// O `check`, o `lint` e o `run` dão o mesmo código, também a quem só importa um módulo do ciclo.
 #[test]
-fn ciclo_de_imports_termina_e_mantem_o_codigo() {
+fn ciclo_de_imports_e_e0427_no_check_no_lint_e_no_run() {
     let dir = project(
         "ciclo",
         &[
             ("a.az", "import b\nfn f() { return b.g() }\n"),
             ("b.az", "import a\nfn g() { return a.f() }\n"),
-            ("main.az", "import a\nfn main() { print(a.f()) }\n"),
+            ("main.az", "import a\nimport b\nfn main() { print(a.f(), b.g()) }\n"),
+        ],
+    );
+    let main = "[E0427] error: circular import of module `a`: a.az -> b.az -> a.az";
+    for (file, want) in [
+        ("main.az", main),
+        ("a.az", main),
+        ("b.az", "[E0427] error: circular import of module `b`: b.az -> a.az -> b.az"),
+    ] {
+        let (text, out) = ayize(&dir, &["check", file]);
+        assert_eq!(out.status.code(), Some(1), "{file}: {text}");
+        assert!(text.contains(&format!("File \"{file}\", line 1")) && text.contains(want), "{file}: {text}");
+        // Um ciclo é um erro, mesmo que dois `import` lá cheguem.
+        assert_eq!(text.matches("E0427").count(), 1, "{file}: {text}");
+        let (text, out) = ayize(&dir, &["lint", file]);
+        assert_eq!(out.status.code(), Some(1), "{file}: {text}");
+        assert!(text.contains(&format!("{file}:1: {want}")), "{file}: {text}");
+    }
+    let (text, out) = ayize(&dir, &["run", "main.az"]);
+    assert!(!out.status.success());
+    assert!(text.contains("[E0427] circular import of module `a`: a.az -> b.az -> a.az"), "{text}");
+    assert!(!text.contains("E0500"), "{text}");
+}
+
+/// Dois ciclos são dois erros, cada um no seu `import`; o mesmo módulo por dois caminhos não é nenhum.
+#[test]
+fn cada_ciclo_aponta_o_seu_import_e_um_diamante_passa() {
+    let dir = project(
+        "varios",
+        &[
+            ("main.az", "import a\nimport b\nfn main() { print(a.f(), b.f()) }\n"),
+            ("a.az", "import fim\nfn f() { return fim.f() }\n"),
+            ("b.az", "import fim\nfn f() { return fim.f() }\n"),
+            ("fim.az", "fn f() { return 1 }\n"),
         ],
     );
     let (text, out) = ayize(&dir, &["check", "main.az"]);
     assert!(out.status.success(), "{text}");
-    let (text, out) = ayize(&dir, &["run", "main.az"]);
-    assert!(!out.status.success());
-    assert!(text.contains("[E0427] circular import") && !text.contains("E0500"), "{text}");
+
+    std::fs::write(dir.join("a.az"), "import main\nfn f() { return main.main() }\n").unwrap();
+    std::fs::write(dir.join("b.az"), "import main\nfn f() { return main.main() }\n").unwrap();
+    let (text, _) = ayize(&dir, &["lint", "main.az"]);
+    assert!(text.contains("main.az:1: [E0427] error: circular import of module `main`: main.az -> a.az -> main.az"), "{text}");
+    assert!(text.contains("main.az:2: [E0427] error: circular import of module `main`: main.az -> b.az -> main.az"), "{text}");
 }
 
 #[test]
