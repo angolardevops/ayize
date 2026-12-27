@@ -55,6 +55,16 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - Uma função cujo `match` devolve em todos os braços já não é `E0317`.
 - `ayize fmt` já não tira os parênteses de `(fn(x) => x)(1)`, que mudavam o programa.
 
+### Language — inteiros em bytes (AEP-0062)
+
+- **`x.to_be()`** e **`x.to_le()`** dão os `bytes` de um inteiro, e **`u16.from_be(b, at: 0)`** e **`from_le`**
+  lêem-no de volta. Existem em todos os tipos inteiros. Fora dos limites é `E0502`.
+- **`bytes.reader(b)`** lê os campos de dados que vêm de fora, um a um, e devolve um `Result`: um pacote cortado é
+  um `Err` com a posição, e não termina a tarefa.
+- **Aritmética modular e bits nos inteiros:** `add_mod`, `sub_mod`, `mul_mod` e `pow_mod` contam em 128 bits e
+  devolvem sempre um valor entre `0` e `m - 1`; `rotate_left`, `rotate_right`, `count_ones`, `leading_zeros` e
+  `trailing_zeros` seguem a largura do tipo. Não são de tempo constante: não servem para escrever criptografia.
+
 ### Toolchain — código nativo para outras plataformas (AEP-0034, Fase 2)
 
 - `ayize build --native --target <alvo>` e `--all-targets`. Os alvos de Linux geram-se em macOS e em Linux, sem

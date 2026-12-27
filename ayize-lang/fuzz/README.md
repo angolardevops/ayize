@@ -19,6 +19,7 @@ Este crate é só de dev/CI: não é membro do workspace e o binário `ayize` n�
 | `spm` | SentencePiece `tokenizer.model` + encode/decode |
 | `bpe` | HuggingFace `tokenizer.json` (BPE byte-level) + encode/decode |
 | `sqlite` | leitor SQLite: `open`, `tables`, `columns`, `rows` |
+| `bytes_reader` | a posição e os limites do `bytes.reader`, com tamanhos hostis |
 
 ## Correr
 

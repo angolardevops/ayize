@@ -88,6 +88,10 @@ print(int(a) + 1000)        // 1200
 print(u8.try_from(300))     // Err(...): não cabe
 print(u8.wrapping(300))     // 44: fica com os 8 bits de baixo
 print(a.wrapping_add(100))  // 44
+print(u16(443).to_be())     // b"\x01\xbb": os bytes, com o de maior peso primeiro (`to_le` inverte)
+print(u16.from_be(b"\x01\xbb", at: 0))  // 443
+print(a.mul_mod(a, 251))    // 91: módulo 251, sem passar do limite (`add_mod`, `sub_mod`, `pow_mod`)
+print(a.rotate_left(1), a.count_ones(), a.leading_zeros(), a.trailing_zeros())  // 145 3 0 3
 ```
 
 `u8(300)` e `a + 100` são o erro `E0521`. Aliases: `i64`/`isize` = `int`, `f64` = `float`,

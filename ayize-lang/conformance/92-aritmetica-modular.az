@@ -1,0 +1,38 @@
+// Aritmética modular e contagem de bits nos inteiros (AEP-0062, §3).
+import bytes
+
+// O checksum da internet (RFC 1071): soma de 16 bits em que o transporte volta a entrar.
+fn checksum(b: bytes) -> u16 {
+    let r = bytes.reader(b)
+    let mut sum: u32 = 0
+    while r.left() > 1 { sum += u32(r.u16_be().unwrap_or(0)) }
+    while sum >> 16 > 0 { sum = (sum & 0xFFFF) + (sum >> 16) }
+    return u16(~sum & 0xFFFF)
+}
+
+fn main() {
+    // O resultado fica sempre em 0..m, mesmo com operandos negativos.
+    print(7.add_mod(8, 10), 3.sub_mod(8, 10), 7.mul_mod(8, 10), 3.pow_mod(4, 10))
+    print((-7).add_mod(0, 10), (-7).mul_mod(3, 10), (-2).pow_mod(3, 5), 5.pow_mod(0, 1))
+
+    // Um produto que não cabe em 64 bits conta-se certo, e os literais tomam o tipo do número.
+    let big: u64 = 18446744073709551615
+    print(big.mul_mod(big, 18446744073709551557), big.add_mod(big, 18446744073709551557))
+    print(big.pow_mod(65537, 18446744073709551557), 2.pow_mod(9223372036854775807, 9223372036854775783))
+    let small: u8 = 200
+    print(small.add_mod(100, 251), small.mul_mod(200, 251), small.pow_mod(1000, 251))
+
+    // Rodar bits: a contagem dá a volta, e uma negativa roda para o outro lado.
+    let x: u32 = 0x12345678
+    print(x.rotate_left(8) == 0x34567812, x.rotate_right(8) == 0x78123456, x.rotate_left(32) == x)
+    print(x.rotate_left(-8) == x.rotate_right(8), (-1).rotate_left(5), 1.rotate_right(1))
+    let s: i8 = -128
+    print(s.rotate_left(1), s.count_ones(), s.leading_zeros(), s.trailing_zeros())
+
+    // Contar bits, na largura do tipo.
+    let zero: u16 = 0
+    print(zero.count_ones(), zero.leading_zeros(), zero.trailing_zeros(), 0.leading_zeros(), (-1).count_ones())
+    print(small.count_ones(), small.leading_zeros(), small.trailing_zeros(), 40.trailing_zeros())
+
+    print(checksum(b"\x45\x00\x00\x73\x00\x00\x40\x00\x40\x11\x00\x00\xc0\xa8\x00\x01\xc0\xa8\x00\xc7"))
+}

@@ -137,8 +137,8 @@ malicioso → pânico/leitura fora-de-limites/DoS).
 - **Fuzzing com cobertura guiada — o que cobre e o que não cobre:** há alvos cargo-fuzz
   (libFuzzer + AddressSanitizer, em `ayize-lang/fuzz/`) para JSON (incl. `repair`), TOML,
   YAML, CSV, GGUF, ONNX (`parse` + `run`), safetensors, checkpoints (`load_state` e os
-  conversores HF Llama/GPT-2), o lexer+parser de `.az`, SentencePiece, BPE (`tokenizer.json`)
-  e o leitor SQLite. O workflow `fuzz.yml` corre cada alvo **15 min por noite** (e 60 s num
+  conversores HF Llama/GPT-2), o lexer+parser de `.az`, SentencePiece, BPE (`tokenizer.json`),
+  o leitor SQLite e o `bytes.reader`. O workflow `fuzz.yml` corre cada alvo **15 min por noite** (e 60 s num
   PR que mexa nos parsers), com o corpus guardado entre noites. Isto é fuzzing **periódico e
   com tempo limitado**, não uma campanha contínua (sem OSS-Fuzz/ClusterFuzz, sem
   máquinas dedicadas): erros raros que precisam de muitas horas de CPU podem ainda não ter

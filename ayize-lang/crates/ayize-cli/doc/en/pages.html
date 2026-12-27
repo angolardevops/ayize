@@ -1052,7 +1052,7 @@ optional (<code>const RATE: float = 1</code> stores <code>1.0</code>).</p>
 </ul>
 </section>
 
-<section class="page" id="types" data-src="3210dfbdbcaf38d1">
+<section class="page" id="types" data-src="">
 <p class="eyebrow">Language</p>
 <h1>Types</h1>
 <p class="lead">Ayize has a small set of types; everything else is built from these.</p>
@@ -1119,6 +1119,20 @@ are instructions of their own and those of strings and lists go through the libr
 <pre data-n="9"></pre>
 <pre data-n="10"></pre>
 <p>The names from Rust and Go work too: <code>i64</code> and <code>isize</code> are <code>int</code>, <code>f64</code> is <code>float</code>, <code>byte</code> is <code>u8</code>, <code>uint</code> and <code>usize</code> are <code>u64</code>.</p>
+<p>To write an integer to <code>bytes</code>, or read it from there, see <a href="#bytes-inteiros">integers in bytes</a>.</p>
+<h2 id="types-modular">Modular arithmetic and bits</h2>
+<p>A checksum, a hash table or a sequence number calculate modulo <code>m</code>. With <code>(x * y) % m</code>, the product can go past the limit of the type before it reaches the remainder. These methods do the whole calculation in 128 bits, and exist on every integer type:</p>
+<table>
+  <tr><th>Method</th><th>Result</th></tr>
+  <tr><td><code>x.add_mod(y, m)</code> · <code>x.sub_mod(y, m)</code> · <code>x.mul_mod(y, m)</code></td><td>the calculation modulo <code>m</code>, always between <code>0</code> and <code>m - 1</code></td></tr>
+  <tr><td><code>x.pow_mod(e, m)</code></td><td><code>x</code> to the power of <code>e</code>, modulo <code>m</code></td></tr>
+  <tr><td><code>x.rotate_left(n)</code> · <code>x.rotate_right(n)</code></td><td>the bits that leave on one side enter on the other</td></tr>
+  <tr><td><code>x.count_ones()</code></td><td>how many bits are 1, as an <code>int</code></td></tr>
+  <tr><td><code>x.leading_zeros()</code> · <code>x.trailing_zeros()</code></td><td>how many zeros there are at the start and at the end, in the width of the type</td></tr>
+</table>
+<pre data-n="11"></pre>
+<p><code>y</code> and <code>m</code> have the type of <code>x</code>; the exponent and the count can be of any integer type. An <code>m</code> equal to zero is the error <code>E0501</code>, and a negative <code>m</code> or exponent is <code>E0534</code>.</p>
+<p class="note"><strong>Do not write cryptography with this.</strong> The time these calculations take depends on the values, and someone who measures it can discover a key. To encrypt and sign, use the <a href="#crypto">crypto</a> module.</p>
 <div class="note"><p><strong>Limits today.</strong> An index can be of any integer type, but the ends of a range (<code>0..n</code>) and almost all the functions of the library ask for <code>int</code> or <code>float</code>: pass them <code>int(n)</code> or <code>float(x)</code>. A program with these types does not compile with <code>build --native</code> yet, and <code>--jit</code> runs it in the interpreter.</p></div>
 </section>
 
@@ -3240,10 +3254,10 @@ corpus and not only its end.</p>
 </table>
 <p><strong>Join and grouping keys:</strong> <code>join</code>, <code>group_by</code> and <code>pivot</code> unify numeric keys. <code>1</code> (int) and <code>1.0</code> (integral float) are the SAME key, so two CSVs that infer different types match again. <code>null</code> keys <em>never</em> match in a <code>join</code> (SQL semantics): in <code>inner</code> those rows are left out; in <code>left/right/outer</code> they are kept with <code>null</code> on the opposite side.</p>
 <p><strong><code>to_tensor()</code> is schema-first:</strong> without arguments it selects the columns by their <em>PERSISTED dtype</em> (int/float). The width of the tensor follows the <em>schema</em> fixed at construction and <strong>carried by the operations</strong> (<code>filter</code>/<code>head</code>/<code>shard</code>/<code>select</code>/<code>sort</code>/<code>join</code>/…), never the content. A filter that empties a <code>float</code> column, or a column that is all <code>null</code> but <code>float</code>, is still selected: the tensor is <code>[0, ncols]</code>, never <code>[0, 0]</code>, and a <code>null</code> that is present gives the actionable error <code>E0546</code> (do <code>drop_null()</code>/ <code>fill_null(v)</code> first, or leave the column out) instead of the column disappearing and silently narrowing the tensor.</p>
-<pre data-n="5"></pre>
-<h3 id="data-explorar">Getting to know the data</h3>
-<pre data-n="6"></pre>
 <pre data-n="7"></pre>
+<h3 id="data-explorar">Getting to know the data</h3>
+<pre data-n="8"></pre>
+<pre data-n="9"></pre>
 <ul>
   <li><code>describe()</code> has one row per column. Text and bool columns only have the count and the nulls; <code>std</code> is the sample one, and <code>q25</code> and <code>q75</code> are the quartiles.</li>
   <li><code>corr()</code> gives the Pearson correlation between the numeric columns, using the rows where both have a value. A constant column has no correlation, and is left null.</li>
@@ -3252,8 +3266,8 @@ corpus and not only its end.</p>
 </ul>
 <h3 id="data-operadores">Arithmetic, comparisons and masks</h3>
 <p><code>df["qty"]</code> is a <code>Column</code>. Operators apply row by row, between two columns or with a value, on either side.</p>
-<pre data-n="8"></pre>
-<pre data-n="9"></pre>
+<pre data-n="10"></pre>
+<pre data-n="11"></pre>
 <table>
   <tr><th>Operator</th><th>Gives</th></tr>
   <tr><td><code>+ - *</code> and <code>-c</code></td><td><code>int</code> between two <code>int</code> (with <code>E0521</code> on overflow), otherwise <code>float</code>; text or bool is <code>E0531</code></td></tr>
@@ -3262,11 +3276,11 @@ corpus and not only its end.</p>
   <tr><td><code>&amp; | !</code></td><td>combine bool columns. Null is "unknown": <code>null &amp; false</code> is <code>false</code>, <code>null | true</code> is <code>true</code>, and the rest stays null</td></tr>
 </table>
 <p>Each comparison goes in parentheses, because <code>&amp;</code> and <code>|</code> bind tighter than <code>&gt;</code>. <code>&amp;&amp;</code> and <code>||</code> are only for a <code>bool</code>, and the error suggests the right operator:</p>
-<pre data-n="10"></pre>
-<pre data-n="11"></pre>
-<h3 id="data-forma">Changing the shape of the table</h3>
 <pre data-n="12"></pre>
 <pre data-n="13"></pre>
+<h3 id="data-forma">Changing the shape of the table</h3>
+<pre data-n="14"></pre>
+<pre data-n="15"></pre>
 <ul>
   <li><code>data.concat([a, b])</code> puts the rows one after the other. Columns match by name and keep the order of the first table. Different columns are <code>E0562</code>, and a column with two types that have nothing in common is <code>E0531</code>; only <code>int</code> and <code>float</code> combine, into <code>float</code>.</li>
   <li><code>melt(keep, names:, values:)</code> is the inverse of <code>pivot</code>: it repeats the columns in <code>keep</code>, and each value of the others becomes a row, nulls included.</li>
@@ -3274,8 +3288,8 @@ corpus and not only its end.</p>
   <li><code>drop_duplicates([…])</code> keeps the first row of each combination of values in these columns. Without arguments it compares the whole row. Two nulls are equal, as in <code>group_by</code>.</li>
 </ul>
 <h3 id="data-datas">Dates</h3>
-<pre data-n="14"></pre>
-<pre data-n="15"></pre>
+<pre data-n="16"></pre>
+<pre data-n="17"></pre>
 <ul>
   <li><strong>Reading.</strong> <code>dtype: {"day": "datetime"}</code> reads <code>2026-01-05</code>, <code>2026-01-05 10:30</code> and RFC 3339. For any other notation, read the column as text and use <code>cast("datetime", format: "%d/%m/%Y")</code>; <code>format: "%s"</code> is seconds since 1970. Text never becomes a date unless you ask, and a date that does not exist (30 February) is <code>E0563</code>, or null with <code>strict: false</code>.</li>
   <li><strong>Always UTC.</strong> Text without a zone is UTC, and text with one is converted. The range is 1677 to 2262, to the nanosecond; anything outside is an error.</li>
@@ -3286,8 +3300,8 @@ corpus and not only its end.</p>
 </ul>
 <h3 id="data-lazy"><code>Lazy</code>: the same code, deferred</h3>
 <p><code>df.lazy()</code> stores the steps and only runs them at <code>collect()</code>. <code>lz["qty"]</code> is a <code>LazyColumn</code>: it has the same operators and cleaning methods as <code>Column</code>, and reads the table as it is at that step. Aggregations and <code>to_list()</code> need data, so they come after <code>collect()</code>.</p>
-<pre data-n="16"></pre>
-<pre data-n="17"></pre>
+<pre data-n="18"></pre>
+<pre data-n="19"></pre>
 <h3 id="data-metodos-de-column">Methods of <code>Column</code></h3>
 <table>
   <tr><th>Method</th><th>Description</th></tr>
@@ -3309,11 +3323,11 @@ corpus and not only its end.</p>
   <li><strong>Aggregations skip nulls.</strong> <code>count</code> says how many values went in.</li>
   <li><strong>In <code>group_by</code> null is a group; in <code>join</code> it never matches.</strong></li>
 </ul>
-<pre data-n="18"></pre>
-<p>A wrong column name is <code>E0553</code>, with the closest one. <code>==</code> between two <code>Frame</code>s is <code>E0510</code>: compare the rows, with <code>a.to_rows() == b.to_rows()</code>.</p>
-<pre data-n="19"></pre>
 <pre data-n="20"></pre>
+<p>A wrong column name is <code>E0553</code>, with the closest one. <code>==</code> between two <code>Frame</code>s is <code>E0510</code>: compare the rows, with <code>a.to_rows() == b.to_rows()</code>.</p>
 <pre data-n="21"></pre>
+<pre data-n="22"></pre>
+<pre data-n="23"></pre>
 <p><code>strict:</code> and <code>sample:</code> have to be booleans: any other type is an error, never ignored.</p>
 </section>
 
@@ -3421,7 +3435,7 @@ corpus and not only its end.</p>
 <p>In PostgreSQL, a single <code>query</code> or <code>rows</code> without parameters accepts several statements, but only one may return a result. <code>SELECT …; SELECT …</code> is <code>Err</code> (<code>E0534</code>), and the server has already run them: make one call for each, or use <code>pipeline</code>. A <code>float4</code> is read with the same digits with and without parameters.</p>
 </section>
 
-<section class="page" id="bytes" data-src="a157f87dd81f2cbb">
+<section class="page" id="bytes" data-src="d604883420d6f4ad">
 <p class="eyebrow">Library · data</p>
 <h1>bytes</h1>
 <p class="lead"><code>bytes</code> is a type of the language: an <strong>immutable</strong>, compact sequence (one byte takes one byte; in a list of integers it takes ≈ 54). The literal is <code>b"..."</code>, with only ASCII and the escapes <code>\n \t \r \0 \\ \" \' \xNN</code>, and without interpolation. It needs no <code>import</code>; the <code>bytes</code> module is for reading and building.</p>
@@ -3443,6 +3457,28 @@ corpus and not only its end.</p>
 </table>
 <p>The standard library functions that receive bytes (<code>hash</code>, <code>encoding</code>, <code>io.write_bytes</code>, <code>net</code>, <code>http</code>, SQL parameters) accept <code>bytes</code> or a list of integers. <strong>Those that already returned a list still return it</strong>, and where the data can be large there is a form that returns <code>bytes</code>: <code>s.to_bytes()</code> (instead of <code>s.bytes()</code>), <code>bytes.read</code> (<code>io.read_bytes</code>), <code>recv_bytes</code> (<code>recv</code>), <code>opts.raw</code> in <a href="#http">http</a> (<code>r["bytes"]</code>) and <code>objstore.get</code>. For the rest (<code>hash.sha256</code>, <code>base64_decode</code>, SQL blobs…) use <code>bytes.from(list)</code>. <code>s.bytes()</code>, <code>bytes(s)</code> and <code>io.read_bytes</code> give the warning <a href="#W0028"><code>W0028</code></a>, and will be an error in a future edition. <code>ayize fix</code> rewrites the first two without changing the result: <code>s.to_bytes()</code> where the receiver accepts <code>bytes</code>, <code>s.to_bytes().to_list()</code> elsewhere. <code>ayize run --jit</code> and <code>ayize build --native</code> compile <code>bytes</code>: the literal, the operations of the table, parameters, returns and fields annotated with <code>bytes</code>, and <code>bytes.from</code>, <code>read</code> and <code>builder</code>. With <code>import bytes</code>, the name becomes the module and the function <code>bytes(s)</code> is no longer reachable in that file. <code>bytes</code> crosses channels and workers without copying the buffer, and is not serialized to JSON (<code>E0535</code>: choose <code>hex</code>, <code>base64</code> or <code>to_str</code>).</p>
 <pre data-n="1"></pre>
+<h2 id="bytes-inteiros">Integers in bytes</h2>
+<p>Protocols and binary formats store a number in several bytes, and there are two orders. <code>be</code> (<em>big-endian</em>) puts the most significant byte first, as almost every network protocol does. <code>le</code> (<em>little-endian</em>) puts it last. The order is always in the name of the function.</p>
+<table>
+  <tr><th>Operation</th><th>Result</th></tr>
+  <tr><td><code>x.to_be()</code> · <code>x.to_le()</code></td><td>the <code>bytes</code> of <code>x</code>, as many as the type takes: 2 for a <code>u16</code>, 8 for an <code>int</code></td></tr>
+  <tr><td><code>u16.from_be(b, at: 0)</code> · <code>u16.from_le(b, at: 0)</code></td><td>the <code>u16</code> that starts at byte <code>at</code>; if it does not fit, it is <code>E0502</code></td></tr>
+</table>
+<pre data-n="2"></pre>
+<p>They exist on every <a href="#types">integer type</a>, <code>int</code> included. They run in the interpreter: <code>build --native</code> does not compile them yet.</p>
+<h2 id="bytes-reader">Reading data that comes from outside</h2>
+<p>A truncated packet is the fault of whoever sent it, and it must not end the task that received it. <code>bytes.reader(b)</code> moves along the bytes, and each read returns a <code>Result</code>. One that fails says where and what was missing, and does not move.</p>
+<table>
+  <tr><th>Method</th><th>Result</th></tr>
+  <tr><td><code>r.u8()</code> · <code>r.u16_be()</code> · <code>r.u16_le()</code> · <code>r.u32_be()</code> · <code>r.u32_le()</code> · <code>r.u64_be()</code> · <code>r.u64_le()</code></td><td><code>Result</code> with the integer</td></tr>
+  <tr><td><code>r.take(n)</code></td><td><code>Result&lt;bytes&gt;</code> with the next <code>n</code> bytes, without a copy</td></tr>
+  <tr><td><code>r.skip(n)</code></td><td><code>Result</code>; skips <code>n</code> bytes</td></tr>
+  <tr><td><code>r.end()</code></td><td><code>Err</code> if there are bytes left</td></tr>
+  <tr><td><code>r.left()</code> · <code>r.pos()</code></td><td>how many bytes are left, and which byte it is at</td></tr>
+</table>
+<p>An example with the start of a DNS message:</p>
+<pre data-n="3"></pre>
+<p>For a signed integer, read the bytes and convert them: <code>i16.from_be(r.take(2)?)</code>. A negative size in <code>take</code> or <code>skip</code> is also an <code>Err</code>, because it usually comes from a calculation with a number in the packet. The reader does not cross a channel: send the <code>bytes</code>. It runs only in the interpreter.</p>
 </section>
 
 <section class="page" id="objstore" data-src="de2c15cc72437fdd">
@@ -4718,33 +4754,33 @@ corpus and not only its end.</p>
 <h3 id="comb-ciclo">Filtering while repeating</h3>
 <p><a href="#kw-for"><code>for</code></a> <a href="#kw-in"><code>in</code></a> <a href="#kw-if"><code>if</code></a> <a href="#kw-continue"><code>continue</code></a> <a href="#kw-break"><code>break</code></a></p>
 <p>Adds up the valid sales and stops when the till is full.</p>
-<pre data-n="97"></pre>
-<pre data-n="98"></pre>
+<pre data-n="99"></pre>
+<pre data-n="100"></pre>
 <h3 id="comb-enum">Handling each case</h3>
 <p><a href="#kw-enum"><code>enum</code></a> <a href="#kw-struct"><code>struct</code></a> <a href="#kw-fn"><code>fn</code></a> <a href="#kw-match"><code>match</code></a> <a href="#kw-return"><code>return</code></a></p>
 <p>The <code>enum</code> says which cases exist and the <code>match</code> makes you think about all of them.</p>
-<pre data-n="99"></pre>
-<pre data-n="100"></pre>
+<pre data-n="101"></pre>
+<pre data-n="102"></pre>
 <h3 id="comb-contrato">Handling different types in the same way</h3>
 <p><a href="#kw-contract"><code>contract</code></a> <a href="#kw-struct"><code>struct</code></a> <a href="#kw-impl"><code>impl</code></a> <a href="#kw-for"><code>for</code></a> <a href="#kw-self"><code>self</code></a></p>
 <p>The loop does not know which vehicle it gets. It is enough that it fulfils the contract.</p>
-<pre data-n="101"></pre>
-<pre data-n="102"></pre>
+<pre data-n="103"></pre>
+<pre data-n="104"></pre>
 <h3 id="comb-nil">Dealing with what may be missing</h3>
 <p><a href="#kw-let"><code>let</code></a> <a href="#kw-if"><code>if</code></a> <a href="#kw-else"><code>else</code></a> <a href="#kw-nil"><code>nil</code></a> <a href="#kw-return"><code>return</code></a></p>
 <p><code>if let</code> joins the question "does it exist?" and the name for using the value.</p>
-<pre data-n="103"></pre>
-<pre data-n="104"></pre>
+<pre data-n="105"></pre>
+<pre data-n="106"></pre>
 <h3 id="comb-tarefas">Producing and consuming in tasks</h3>
 <p><a href="#kw-spawn"><code>spawn</code></a> <a href="#kw-chan"><code>chan</code></a> <a href="#kw-loop"><code>loop</code></a> <a href="#kw-select"><code>select</code></a> <a href="#kw-defer"><code>defer</code></a> <a href="#kw-case"><code>case</code></a> <a href="#kw-return"><code>return</code></a></p>
 <p>One task sends orders. The program receives them until it hears the end signal. The <code>defer</code> guarantees that the signal is sent.</p>
-<pre data-n="105"></pre>
-<pre data-n="106"></pre>
+<pre data-n="107"></pre>
+<pre data-n="108"></pre>
 <h3 id="comb-ia">Training and asking</h3>
 <p><a href="#kw-import"><code>import</code></a> <a href="#kw-let"><code>let</code></a> <a href="#kw-train"><code class="t-ai">train</code></a> <a href="#kw-infer"><code class="t-ai">infer</code></a> <a href="#kw-on"><code class="t-ai">on</code></a> <a href="#kw-for"><code>for</code></a> <a href="#kw-in"><code>in</code></a></p>
 <p><code>train</code> adjusts the model and <code>infer … on …</code> uses it afterwards.</p>
-<pre data-n="107"></pre>
-<pre data-n="108"></pre>
+<pre data-n="109"></pre>
+<pre data-n="110"></pre>
 <p>For the exact rule of each construct, see the <a href="#gramatica-completa">full grammar</a>.</p>
 </section>
 

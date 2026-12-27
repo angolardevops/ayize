@@ -6,7 +6,7 @@ use crate::infer::{LambdaBody, LambdaRet};
 use ayize_parser::ast::{BinOp, Block, CallArg, Expr, InterpPart, LambdaTypes, LocalFn, Pattern, Spanned, Stmt, Type, UnOp};
 use ayize_parser::builtin_types::{STDLIB_OBJECTS, STDLIB_STRUCTS};
 use ayize_parser::name::Name;
-use ayize_parser::num;
+use ayize_parser::num::{self, IntArg};
 use ayize_parser::stdlib::{stdlib, Sig};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -1054,8 +1054,40 @@ impl Infer {
         Ok(Some(if order { Ty::Bool } else { t.clone() }))
     }
 
+    /// `u16.from_be(b, at: 2)` e `u16.from_le(b, at)`.
+    fn int_from_bytes(&mut self, to: &Ty, how: &str, args: &[CallArg], env: &TypeEnv) -> Result<Ty, TypeError> {
+        let name = format!("{}.{how}", display_ty(to));
+        let (b, at) = match args {
+            [CallArg::Positional(b)] => (b, None),
+            [CallArg::Positional(b), CallArg::Positional(at)] => (b, Some(at)),
+            [CallArg::Positional(b), CallArg::Named(n, at)] if n == "at" => (b, Some(at)),
+            [CallArg::Positional(_), CallArg::Named(n, _)] => {
+                return Err(TypeError::Coded { code: "E0581", msg: format!("`{name}` has no parameter `{n}` (parameters: b, at)") })
+            }
+            _ => {
+                return Err(TypeError::Coded { code: "E0581", msg: format!("`{name}` expects 1 to 2 argument(s), got {}", args.len()) })
+            }
+        };
+        let found = self.check_expr(b, env)?;
+        let found = self.zonk(&found);
+        if solid(&found, env) && !matches!(&found, Ty::Named(n) if n == "bytes") {
+            return Err(TypeError::Annotated { msg: format!("`{name}` expects bytes, found {}", display_ty(&found)) });
+        }
+        if let Some(at) = at {
+            let found = self.check_expr(at, env)?;
+            let found = self.zonk(&found);
+            if solid(&found, env) && !is_integer(&found) {
+                return Err(TypeError::Annotated { msg: format!("`{name}`: `at` expects int, found {}", display_ty(&found)) });
+            }
+        }
+        Ok(to.clone())
+    }
+
     /// `u8(x)`, `u8.try_from(x)` e `u8.wrapping(x)`.
     fn convert(&mut self, to: &Ty, how: &str, args: &[CallArg], env: &TypeEnv) -> Result<Ty, TypeError> {
+        if matches!(how, "from_be" | "from_le") && is_integer(to) {
+            return self.int_from_bytes(to, how, args, env);
+        }
         let name = if how.is_empty() { display_ty(to) } else { format!("{}.{how}", display_ty(to)) };
         if !matches!(how, "" | "try_from" | "wrapping") || how == "wrapping" && !is_integer(to) {
             return Err(TypeError::Coded { code: "E0541", msg: format!("the type `{}` has no function `{how}`", display_ty(to)) });
@@ -1398,10 +1430,10 @@ impl Infer {
         }
         self.check_args(args, env)?;
         match (&b, name, args) {
-            (t, "wrapping_add" | "wrapping_sub" | "wrapping_mul", [CallArg::Positional(v)]) if is_integer(t) => {
-                self.fits(t, v, env)?;
-                Ok(b)
-            }
+            (t, name, args) if is_integer(t) => match num::int_method(name) {
+                Some(params) => self.int_method(t, name, params, args, env),
+                None => Ok(Ty::Dyn),
+            },
             _ => Ok(Ty::Dyn),
         }
     }
@@ -1437,6 +1469,35 @@ impl Infer {
             _ => return Ok(None),
         };
         Ok(Some(t))
+    }
+
+    /// `x.wrapping_add(y)`, `x.pow_mod(e, m)`, `x.to_be()`…, com `x` de um tipo inteiro `t`.
+    fn int_method(&mut self, t: &Ty, name: &str, params: &[IntArg], args: &[CallArg], env: &TypeEnv) -> Result<Ty, TypeError> {
+        if args.len() != params.len() {
+            return Err(TypeError::Coded {
+                code: "E0581",
+                msg: format!("`{name}` expects {} argument(s), got {}", params.len(), args.len()),
+            });
+        }
+        for (p, a) in params.iter().zip(args) {
+            let CallArg::Positional(v) = a else {
+                return Err(TypeError::Coded { code: "E0581", msg: format!("`{name}` takes its arguments by position") });
+            };
+            if *p == IntArg::T {
+                self.fits(t, v, env)?;
+                continue;
+            }
+            let found = self.check_expr(v, env)?;
+            let found = self.zonk(&found);
+            if solid(&found, env) && !is_integer(&found) {
+                return Err(TypeError::Annotated { msg: format!("`{name}` expects an integer, found {}", display_ty(&found)) });
+            }
+        }
+        Ok(match name {
+            "to_be" | "to_le" => Ty::Named("bytes".into()),
+            "count_ones" | "leading_zeros" | "trailing_zeros" => Ty::Int,
+            _ => t.clone(),
+        })
     }
 
     /// Guardar `value` num contentor `base` de elementos `elem`. Se o tipo do contentor foi
