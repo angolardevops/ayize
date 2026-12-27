@@ -918,7 +918,7 @@ impl Gen {
             }
             Expr::If { cond, then_block, else_block } => return self.if_value(cond, then_block, else_block.as_ref(), d, want.as_ref()),
             Expr::Match { scrutinee, arms } => return self.matches(scrutinee, arms, Some(d), want.as_ref()),
-            Expr::Lambda { params, body } => I::Lambda { d, k: self.site("<lambda>", params.clone(), body.clone())? },
+            Expr::Lambda { params, body, .. } => I::Lambda { d, k: self.site("<lambda>", params.clone(), body.clone())? },
             Expr::ListComp { expr, var, iter, cond } => return self.comprehension((expr, elem), *var, iter, cond.as_deref(), d),
             Expr::Go(e) => {
                 let k = self.site(eval::GO_NAME, Vec::new().into(), eval::go_body(e))?;

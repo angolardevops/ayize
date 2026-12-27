@@ -179,6 +179,10 @@ pub enum Expr {
     Lambda {
         params: Arc<[Name]>,
         body: Arc<Block>,
+        /// As anotações que a fonte escreveu: uma por parâmetro e a do retorno. A Ayize é gradual e
+        /// ainda não as verifica numa closure; guardam-se para o `ayize fmt` as reescrever, em vez de
+        /// as apagar do ficheiro.
+        annots: Arc<LambdaAnnots>,
     },
     Index {
         base: Box<Expr>,
@@ -540,6 +544,14 @@ pub struct TypeParam {
     pub bounds: Vec<String>,
     /// Span (bytes) do nome na fonte.
     pub span: Span,
+}
+
+/// As anotações de uma closure (`fn(x: int) -> int => …`), ver [`Expr::Lambda`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct LambdaAnnots {
+    /// Uma por parâmetro, pela ordem de `params`; `None` onde não há anotação.
+    pub params: Vec<Option<Type>>,
+    pub ret: Option<Type>,
 }
 
 /// Um parâmetro de função (nome + tipo opcional).

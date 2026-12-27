@@ -903,7 +903,7 @@ fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
                 walk_expr(a.expr(), bound, fa);
             }
         }
-        Expr::Lambda { params, body } => {
+        Expr::Lambda { params, body, .. } => {
             fa.absorb(free_analysis(body, params), bound);
         }
         Expr::Index { base, index } => {

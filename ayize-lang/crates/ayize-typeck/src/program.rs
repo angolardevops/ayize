@@ -666,7 +666,7 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
                 collect_names_expr(a.expr(), names);
             }
         }
-        Expr::Lambda { params, body } => {
+        Expr::Lambda { params, body, .. } => {
             for p in params.iter() {
                 names.insert(p.to_string());
             }

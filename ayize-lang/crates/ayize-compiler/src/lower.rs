@@ -275,7 +275,7 @@ fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
                 free_in_expr(a.expr(), bound, out);
             }
         }
-        Expr::Lambda { params, body } => {
+        Expr::Lambda { params, body, .. } => {
             // Lambda aninhada: os seus params são locais ao seu corpo; as suas variáveis livres
             // que não sejam locais a ESTA lambda também são livres aqui (capturas transitivas).
             let mark = bound.len();
@@ -2997,7 +2997,7 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
         // interpolação de string (`"...${x}..."`) → fold de `StrConcat` (AEP-0019 Fase 4).
         Expr::Interp(parts) => lower_interp(ctx, parts),
         // closure `fn(x) => ...` → lambda içada + `ClosureNew` (AEP-0019 Fase 4).
-        Expr::Lambda { params, body } => lower_lambda(ctx, &texts(params), body),
+        Expr::Lambda { params, body, .. } => lower_lambda(ctx, &texts(params), body),
         // listas, sets, maps, ranges soltos, if-expr, ?, etc. → fora desta fatia
         // (fallback ao interpretador).
         _ => ctx.poison(),

@@ -561,7 +561,7 @@ mod tests {
     fn lambda_parse() {
         // `fn(x) => x + 1` — corpo conciso vira `{ return x + 1 }`.
         match pe("fn(x) => x + 1") {
-            Expr::Lambda { params, body } => {
+            Expr::Lambda { params, body, .. } => {
                 assert_eq!(&params[..], ["x"]);
                 assert_eq!(body.len(), 1);
                 assert!(matches!(body[0].node, Stmt::Return(Some(_))));
