@@ -287,7 +287,7 @@ Conjunto fechado, com a causa única de cada código. Núcleo da execução:
 | *(sem código)* | erro de sintaxe num módulo importado: `SyntaxError: …` com o ficheiro do módulo, e `imported from` com a linha do `import` | corrige o módulo; o `ayize check` do programa também o apanha |
 | `E0526` | o programa não tem `fn main` | acrescenta `fn main() { … }`, ou escreve o ficheiro em modo script (instruções no topo) |
 | `E0426` | módulo desconhecido, ou atribuição a nome não declarado | usa `let`; confirma o nome do módulo |
-| `E0427` | import circular de um módulo | quebra o ciclo de imports |
+| `E0427` | import circular de um módulo: a mensagem mostra o caminho (`a.az -> b.az -> a.az`). O `check` e o `lint` também o dão, no `import` que leva ao ciclo | passa o que os dois módulos partilham para um terceiro; se o ficheiro se importa a si próprio (`tests/calc.az` com `import calc`), muda-lhe o nome |
 | `E0500` | erro interno do interpretador (ou do runtime de um binário `build --native`) | é um **bug** — reporta com o exemplo |
 | `E0501` | divisão ou resto por zero | valida o divisor |
 | `E0502` | índice ou fatia fora do alcance (lista/tuplo/string/bytes) | testa o índice / usa `.get(i)` |

@@ -2576,7 +2576,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="cli" data-src="0f081073326bc5c3">
+<section class="page" id="cli" data-src="0e3591e3d248b684">
 <p class="eyebrow">Tools</p>
 <h1>The ayize command</h1>
 <p class="lead">The whole toolchain is the <code>ayize</code> command.</p>
@@ -2589,6 +2589,7 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>ayize repl</code></td><td>interactive REPL (read-eval-print)</td></tr>
 <tr><td><code>ayize new &lt;folder&gt;</code></td><td>creates a new project; <code>ayize new .</code> uses the current folder</td></tr>
 <tr><td><code>ayize clean</code></td><td>deletes <code>build/</code> and <code>ayize_modules/</code>, which <code>ayize</code> creates again</td></tr>
+<tr><td><code>ayize ci</code></td><td>runs <code>fmt --check</code>, <code>lint</code> and <code>test</code>, with the lock fixed, and shows what failed (<a href="#cli-ci">checking everything</a>)</td></tr>
 <tr><td><code>ayize check</code></td><td>analyses without executing (errors, types, <code>import</code>) <a href="#cli-project">the whole project</a>, a folder or a file</td></tr>
 <tr><td><code>ayize fmt [--check]</code></td><td>formats, without loss (keeps comments, order and <code>+=</code>/<code>in</code>), <a href="#cli-project">the whole project</a>, a folder or a file; <code>--check</code> does not write</td></tr>
 <tr><td><code>ayize test</code></td><td>runs the tests of <code>src/</code> and <code>tests/</code>, or of the files and folders you ask for; <a href="#test-escolher"><code>--filter</code>, <code>--tag</code> and <code>--shard</code></a> choose the tests; <a href="#test-paralelo"><code>--jobs</code></a> says how many files run at the same time; <a href="#test-limites"><code>--timeout</code>, <code>--fail-fast</code>, <code>--retries</code> and <code>--watch</code></a>; <code>--leaks</code> fails the ones that leave cycles (E0584); <code>--procs N</code> runs the tasks on <a href="#procs">several cores</a>; <code>--allow-empty</code> accepts having no tests</td></tr>
@@ -2610,7 +2611,7 @@ task B:             reads 10                writes 11</code></pre>
 <h2 id="cli-project">The whole project</h2>
 <p>Without arguments, <code>ayize check</code>, <code>ayize lint</code> and <code>ayize fmt</code> look at every <code>.az</code> file in <code>src/</code> and <code>tests/</code>, including the ones no program imports. You can call them from any folder of the project. At the root of a <a href="#pkgs-workspaces">workspace</a>, they look at those of all the members. A file with errors does not stop the others, and the exit code is 1 if any has errors; warnings do not count.</p>
 <pre data-n="1"></pre>
-<p>Each <code>import</code> is looked up as in <code>run</code>: a module that does not exist is <a href="#E0426"><code>E0426</code></a>. For this, <code>check</code> and <code>lint</code> first resolve the <a href="#pkgs">dependencies</a> of the project. A name that the module does not have (<code>math.nothing()</code>) is only an error at run time.</p>
+<p>Each <code>import</code> is looked up as in <code>run</code>: a module that does not exist is <a href="#E0426"><code>E0426</code></a>, and one that ends up importing itself is <a href="#E0427"><code>E0427</code></a>. For this, <code>check</code> and <code>lint</code> first resolve the <a href="#pkgs">dependencies</a> of the project. A name that the module does not have (<code>math.nothing()</code>) is only an error at run time.</p>
 <p><strong><code>ayize fmt</code> rewrites the files.</strong> One with syntax errors stays as it was. <code>ayize fmt --check</code> does not write: it says which ones are not formatted and exits with 1.</p>
 <h3 id="cli-json">Output for tools</h3>
 <p>With <code>--format json</code>, <code>check</code> and <code>lint</code> write one object per line to stdout, and nothing else. The exit code is the same.</p>
@@ -2621,9 +2622,26 @@ task B:             reads 10                writes 11</code></pre>
 <li>The summary is always the last line. If it is missing, the command did not reach the end: the cause is on stderr.</li>
 <li><code>schema</code> only goes up when a field changes its meaning or disappears. New fields may appear.</li>
 </ul>
+<h2 id="cli-ci">Checking everything: ayize ci</h2>
+<p><code>ayize ci</code> runs <code>ayize fmt --check</code>, <code>ayize lint</code> and <code>ayize test</code>. It is the only command that a CI needs, and it is also useful before a commit:</p>
+<pre data-n="3"></pre>
+<ul>
+<li>The three steps always run, even if one fails. Only the detail of the ones that failed is shown, and the exit code is 1.</li>
+<li>The warnings of <code>lint</code> do not make it fail, and are not shown: to see them, call <code>ayize lint</code>.</li>
+<li>A project without tests fails, as in <code>ayize test</code>.</li>
+<li>It always uses <code>--locked</code>: it fails if <code>Ayize.lock</code> does not match <code>Ayize.toml</code>. It accepts <code>--offline</code> and, in a <a href="#pkgs-workspaces">workspace</a>, <code>-p</code>.</li>
+</ul>
+<h2 id="cli-extensions">Commands of your own</h2>
+<p>If <code>foo</code> is not a command of <code>ayize</code>, <code>ayize foo a b</code> runs the executable <code>ayize-foo</code> from the <code>PATH</code> with the arguments <code>a b</code>. It can be written in any language:</p>
+<pre data-n="4"></pre>
+<ul>
+<li>The output and the exit code are those of the extension. The <code>AYIZE</code> variable holds the path of the <code>ayize</code> that called it.</li>
+<li>The commands of <code>ayize</code> always win.</li>
+<li>Only the folders of the <code>PATH</code> with an absolute path count. Downloading a project or a dependency does not add commands.</li>
+</ul>
 <h2 id="build-target">Building for another platform</h2>
 <p><code>ayize build</code> joins the program to a <em>runtime</em>: <code>ayize</code> itself. With the runtime of another target, the executable runs there, with nothing else to install:</p>
-<pre data-n="3"></pre>
+<pre data-n="5"></pre>
 <p><strong>No packages have been published yet:</strong> until the first release that brings them, <code>toolchain add</code> gives an error.</p>
 <p>The targets are <code>linux-x64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x64</code>, <code>windows-x64</code> and <code>wasm</code>. The README shows which ones the CI builds and runs successfully.</p>
 <ul>
@@ -2635,13 +2653,13 @@ task B:             reads 10                writes 11</code></pre>
 </ul>
 <h2 id="build-native">Native binary</h2>
 <p><code>ayize build --native</code> needs an <code>ayize</code> with the LLVM backend and the runtime static libraries, which the native installation (<code>tools/release/install-native.sh</code>) puts in <code>~/.ayize/lib/&lt;triple&gt;/</code>. LLVM is inside the binary, so the machine that compiles only needs a C linker (<code>cc</code>), and the one that runs the resulting binary needs nothing. If a piece is missing, <code>ayize doctor</code> says which one and how to fix it:</p>
-<pre data-n="4"></pre>
-<p>By default, the binary runs on any machine with the same architecture. With <code>--cpu=native</code> it uses the instructions of the CPU where it is compiled: numeric code may get faster, but the binary may not start on an older CPU.</p>
-<pre data-n="5"></pre>
-<p>It also builds for another platform, with that platform's libraries. For Linux no linker is needed: <code>ayize</code> brings its own. For macOS you need a Mac, because of Apple's SDK. For Windows it does not generate native code yet: use <a href="#build-target"><code>build --target</code></a> without <code>--native</code>, as for <code>wasm</code>.</p>
 <pre data-n="6"></pre>
-<p>The native build is <strong>reproducible</strong>: with the same <code>ayize</code>, the same linker and (on macOS) the same SDK, the same code gives the same file, byte for byte, whatever the folder and the name in <code>-o</code>. So whoever receives a binary can compile it again and compare the hash:</p>
+<p>By default, the binary runs on any machine with the same architecture. With <code>--cpu=native</code> it uses the instructions of the CPU where it is compiled: numeric code may get faster, but the binary may not start on an older CPU.</p>
 <pre data-n="7"></pre>
+<p>It also builds for another platform, with that platform's libraries. For Linux no linker is needed: <code>ayize</code> brings its own. For macOS you need a Mac, because of Apple's SDK. For Windows it does not generate native code yet: use <a href="#build-target"><code>build --target</code></a> without <code>--native</code>, as for <code>wasm</code>.</p>
+<pre data-n="8"></pre>
+<p>The native build is <strong>reproducible</strong>: with the same <code>ayize</code>, the same linker and (on macOS) the same SDK, the same code gives the same file, byte for byte, whatever the folder and the name in <code>-o</code>. So whoever receives a binary can compile it again and compare the hash:</p>
+<pre data-n="9"></pre>
 </section>
 
 <section class="page" id="testing" data-src="5e9d9d29068cd8ff">
@@ -2784,7 +2802,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>The instants <code>task.spawn</code> and <code>task.end</code> mark the start and the end of tasks, with the error of the ones that failed. To mark parts of your own program, use <a href="#trace-mod"><code>trace.span</code></a>. The trace keeps the first 524,288 events and says how many were left out. It cannot be combined with <code>--jit</code>. A <code>task.guard</code> marks an error that it contained.</p>
 </section>
 
-<section class="page" id="pkgs" data-src="5bbfbf13a14d308d">
+<section class="page" id="pkgs" data-src="2f663a08319770f5">
 <p class="eyebrow">Tools</p>
 <h1>Packages</h1>
 <p class="lead">A dependency is a git repository, pinned by the commit and by the hash of its content.</p>
@@ -2793,7 +2811,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>The <code>tag</code> is a <strong>minimum</strong> version. If several packages ask for the same one, the highest of the versions asked for is used, never one that nobody asked for. Different majors are incompatible and give an error, with the path to each request; in <code>0.x</code>, so does a different minor. <code>ayize update</code> raises the minimums in <code>Ayize.toml</code>:</p>
 <pre data-n="2"></pre>
 <p>On every resolution the checksum is computed again; if the cache or a copy in <code>vendor/</code> changed after the lock, <code>run</code> refuses with <code>checksum mismatch for dependency …</code>. After <code>ayize vendor</code>, with the lock present, dependencies are resolved from the copies without calling <code>git</code>.</p>
-<p>Two flags turn this into a requirement, in <code>run</code>, <code>test</code>, <code>check</code>, <code>lint</code>, <code>build</code>, <code>install</code>, <code>vendor</code>, <code>tree</code> and <code>bench</code>. With <code>--offline</code>, ayize does not use the network for dependencies, and fails if a commit is missing from both <code>vendor/</code> and the cache. With <code>--locked</code>, it fails if <code>Ayize.lock</code> does not exist or does not match <code>Ayize.toml</code>, instead of updating it. In CI, use <code>--locked</code>:</p>
+<p>Two flags turn this into a requirement, in <code>run</code>, <code>test</code>, <code>check</code>, <code>lint</code>, <code>build</code>, <code>install</code>, <code>vendor</code>, <code>tree</code> and <code>bench</code>. With <code>--offline</code>, ayize does not use the network for dependencies, and fails if a commit is missing from both <code>vendor/</code> and the cache. With <code>--locked</code>, it fails if <code>Ayize.lock</code> does not exist or does not match <code>Ayize.toml</code>, instead of updating it. In CI, use <code>--locked</code>, or <a href="#cli-ci"><code>ayize ci</code></a>, which already does it:</p>
 <pre data-n="3"></pre>
 <p>Neither of them stops your program from using the network.</p>
 <h2 id="pkgs-workspaces">Workspaces</h2>
@@ -2804,7 +2822,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>There is a single <code>Ayize.lock</code> and a single <code>vendor/</code>, at the root, and each dependency has the same version in all the members. If two of them ask for incompatible versions, it is an error, with the name of who asks for each one.</p>
 <pre data-n="6"></pre>
 <ul>
-<li>At the root, <code>check</code>, <code>lint</code>, <code>fmt</code>, <code>test</code> and <code>update</code> work on all the members, and <code>run</code> and <code>build</code> on the only one that is a program. With several programs, choose one with <code>-p</code>.</li>
+<li>At the root, <code>check</code>, <code>lint</code>, <code>fmt</code>, <code>test</code>, <code>ci</code> and <code>update</code> work on all the members, and <code>run</code> and <code>build</code> on the only one that is a program. With several programs, choose one with <code>-p</code>.</li>
 <li>In the <code>test</code> of the root, <code>--filter</code> and <code>--tag</code> only fail if they choose no test in any member, <code>--fail-fast</code> stops at the first member that fails, and <code>--watch</code> watches all of them.</li>
 <li>In the folder of a member, each command works on that member. <code>add</code> and <code>remove</code> change its <code>Ayize.toml</code>, or that of the <code>-p</code> one.</li>
 <li>A member only imports the dependencies that it declares, and the <code>[ffi] allow</code> of one does not authorise the others.</li>
@@ -4531,7 +4549,7 @@ corpus and not only its end.</p>
 <p class="note">Note: <code>model</code> is <strong>not</strong> deprecated. It stays as a configuration struct that you reach by name (the way to give it real AI semantics is left for later).</p>
 </section>
 
-<section class="page" id="error-codes" data-src="7eb9837b30511e6d">
+<section class="page" id="error-codes" data-src="a1f37d9d44bffd22">
 <p class="eyebrow">Reference</p>
 <h1>Error codes</h1>
 <p class="lead">Each error has a code, and the message points at the cause. This is a selection of the most common ones.</p>
@@ -4544,6 +4562,7 @@ corpus and not only its end.</p>
   <tr id="E0317"><td><code>E0317</code></td><td>not every path returns (a function with a declared return type)</td></tr>
   <tr id="E0425"><td><code>E0425</code></td><td>a name is used that does not exist in the scope (with a suggestion, if there is a similar one)</td></tr>
   <tr id="E0426"><td><code>E0426</code></td><td>reassigning/using an undeclared name (or an unavailable module)</td></tr>
+  <tr id="E0427"><td><code>E0427</code></td><td>circular <code>import</code>: the message shows the path (<code>a.az -&gt; b.az -&gt; a.az</code>). A file with the name of the module it wants to import imports itself, because the one next to it is found first: rename it</td></tr>
   <tr id="E0431"><td><code>E0431</code></td><td>local variable never used (use the <code>_</code> prefix)</td></tr>
   <tr id="E0432"><td><code>E0432</code></td><td><code>import</code> never used</td></tr>
   <tr id="E0433"><td><code>E0433</code></td><td>the value of an expression is computed and never used (for example, <code>fn f(x) { x * 2 }</code>, without <code>return</code> or <code>-&gt; int</code>)</td></tr>

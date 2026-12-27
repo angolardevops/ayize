@@ -33,6 +33,7 @@ Commands:
   install      Constrói e instala o executável em `~/.ayize/bin/<name>` (estilo `go install`)
   update       Sobe a versão mínima de cada dependência, no `Ayize.toml`, para a compatível mais alta; mostra o que mudou e actualiza o `Ayize.lock`
   clean        Apaga `build/` e `ayize_modules/` do projecto. Não toca na cache nem em `vendor/`
+  ci           Corre `fmt --check`, `lint` e `test`, sempre com `--locked`, e mostra o detalhe do que falhou
   vendor       Copia as dependências git (pelo `Ayize.lock`) para `vendor/` e verifica o hash do conteúdo de cada cópia: a partir daí, `run`/`build` resolvem-nas sem `git` nem rede
   tree         Imprime o grafo de dependências resolvidas (indentado), estilo `cargo tree`
   toolchain    Instala, lista e remove o que o `ayize build --target` usa: runtimes e bibliotecas nativas
@@ -70,9 +71,9 @@ projecto, e aceitam também um ficheiro ou uma pasta. Os
 comandos de pacote (`add`, `update`, `tree`, `build`, `install`, `publish`,
 `run` sem ficheiro) sobem a árvore à procura do `Ayize.toml`.
 
-**Workspaces.** Na raiz de um workspace, `check`, `lint`, `fmt`, `test`, `update`, `tree` e `clean` são de todos
-os membros, e `run` e `build` do único que é um programa. Com `-p <membro>`, os comandos `run`, `build`, `check`,
-`lint`, `fmt`, `test`, `add`, `remove` e `update` trabalham nesse membro, a partir de qualquer pasta do workspace;
+**Workspaces.** Na raiz de um workspace, `check`, `lint`, `fmt`, `test`, `ci`, `update`, `tree` e `clean` são de
+todos os membros, e `run` e `build` do único que é um programa. Com `-p <membro>`, os comandos `run`, `build`, `check`,
+`lint`, `fmt`, `test`, `ci`, `add`, `remove` e `update` trabalham nesse membro, a partir de qualquer pasta do workspace;
 o `-p` e um ficheiro ou pasta não se juntam. As regras estão no [`PACKAGES.md` §6](PACKAGES.md#6-workspaces).
 
 ```console
@@ -90,10 +91,11 @@ $ ayize run -p app
 Índice:
 
 - **Projecto:** [`new`](#new) · [`clean`](#clean)
-- **Desenvolver:** [`run`](#run) · [`check`](#check) · [`fmt`](#fmt) · [`lint`](#lint) · [`test`](#test) · [`bench`](#bench) · [`repl`](#repl) · [`debug`](#debug)
+- **Desenvolver:** [`run`](#run) · [`check`](#check) · [`fmt`](#fmt) · [`lint`](#lint) · [`test`](#test) · [`ci`](#ci) · [`bench`](#bench) · [`repl`](#repl) · [`debug`](#debug)
 - **Dependências:** [`add`](#add) · [`remove`](#remove) · [`update`](#update) · [`tree`](#tree)
 - **Distribuir:** [`build`](#build) · [`install`](#install) · [`publish`](#publish) · [`toolchain`](#toolchain) · [`doctor`](#doctor)
 - **Documentação & shell:** [`doc`](#doc) · [`serve`](#serve) · [`completions`](#completions)
+- **Comandos teus:** [extensões](#extensões)
 
 ---
 
@@ -305,7 +307,8 @@ $ echo $?
 ```
 
 - Cada `import` é procurado pelas regras do `run`: a stdlib, a pasta do ficheiro, `src/` (para os de `tests/`)
-  e as dependências. Um módulo que não existe é `E0426`. Um nome que o módulo não tem só dá erro a correr.
+  e as dependências. Um módulo que não existe é `E0426`, e um
+  `import` circular é `E0427`. Um nome que o módulo não tem só dá erro a correr.
 - As dependências do projecto onde se está são resolvidas primeiro, como no `run`: pode escrever o `Ayize.lock` e
   usar a rede. O [`--offline` e o `--locked`](#--offline-e---locked) impedem-no.
 - Ficam de fora `vendor/`, `ayize_modules/`, `build/`, as pastas escondidas e as ligações simbólicas.
@@ -468,6 +471,45 @@ Na raiz de um workspace:
 - `--fail-fast` pára no primeiro membro que falhe, e diz quais ficaram por correr.
 - `--watch` vigia todos os membros, e volta a correr todos quando um ficheiro muda.
 - `--jobs` é por membro: os membros correm um de cada vez.
+
+### `ci`
+
+Corre `ayize fmt --check`, `ayize lint --locked` e `ayize test --locked`, por esta ordem. Os três correm sempre,
+mesmo que um falhe. Só se mostra o detalhe dos que falharam, e a saída é `1` se algum falhar.
+
+```
+Usage: ayize ci [OPTIONS]
+
+Options:
+      --offline            Não usa a rede para as dependências
+  -p, --package <MEMBRO>   O membro do workspace a verificar
+```
+
+```console
+$ ayize ci
+fmt    ok
+lint   ok
+test   FAILED
+
+── test ──
+tests/dobro.az
+✗      test_dobro
+
+── Failures ──────────────────────────────────────────
+
+  FAIL test_dobro
+    [E0550] assertion failed: dobro(3)
+      traceback (most recent call last):
+        test_dobro (line 4)
+
+1 test(s) in 10 ms: 0 passed, 1 failed
+
+ayize ci: 1 of 3 steps failed
+```
+
+- Um aviso do `lint` não faz falhar, e não aparece: `ayize lint` mostra-o.
+- Um projecto sem testes falha, como no `ayize test`.
+- Não há ficheiro de configuração. Quem precisar de outros passos, ou de outras opções, chama os comandos.
 
 ### `bench`
 
@@ -1283,6 +1325,26 @@ source <(ayize completions bash)
 # fish:
 ayize completions fish > ~/.config/fish/completions/ayize.fish
 ```
+
+---
+
+## Extensões
+
+Se `foo` não é um comando do `ayize`, `ayize foo a b` corre o executável `ayize-foo` do `PATH` com os argumentos
+`a b`. A saída e o código de saída são os dele, e a variável `AYIZE` traz o caminho do `ayize` que o chamou.
+
+```console
+$ cat ~/bin/ayize-ola
+#!/bin/sh
+echo "olá, $1"
+$ ayize ola Ana
+olá, Ana
+```
+
+- Os comandos do `ayize` ganham sempre a uma extensão com o mesmo nome.
+- As entradas relativas ou vazias do `PATH` não contam: nem o projecto nem as dependências acrescentam comandos.
+- O nome só tem letras e algarismos ASCII, `-` e `_`. No Windows, o ficheiro acaba em `.exe`, `.cmd` ou `.bat`.
+- As flags vêm depois do nome. `ayize --edition 2026 foo` é erro, porque a extensão não a receberia.
 
 ---
 
