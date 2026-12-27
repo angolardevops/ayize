@@ -5467,6 +5467,9 @@ $ ayize test -p core   # one member, from any folder of the workspace</code></pr
   <li>Na raiz, <code>check</code>, <code>lint</code>, <code>fmt</code>, <code>test</code> e <code>update</code> são de
   todos os membros, e <code>run</code> e <code>build</code> do único que é um programa. Com vários programas, escolhe
   um com <code>-p</code>.</li>
+  <li>No <code>test</code> da raiz, o <code>--filter</code> e o <code>--tag</code> só falham se não escolherem nenhum
+  teste em nenhum membro, o <code>--fail-fast</code> pára no primeiro membro que falhe, e o <code>--watch</code> vigia
+  todos.</li>
   <li>Na pasta de um membro, cada comando é desse membro. O <code>add</code> e o <code>remove</code> alteram o
   <code>Ayize.toml</code> dele, ou o do <code>-p</code>.</li>
   <li>Um membro só importa as dependências que declara, e o <code>[ffi] allow</code> de um não autoriza os outros.</li>

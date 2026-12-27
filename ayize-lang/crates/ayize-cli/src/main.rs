@@ -227,8 +227,8 @@ enum Cmd {
         /// Não encontrar nenhum teste deixa de ser um erro.
         #[arg(long)]
         allow_empty: bool,
-        /// Quem chama é o `ayize test` da raiz do workspace.
-        #[arg(long = "workspace-member", hide = true)]
+        /// Quem chama é o `ayize test` da raiz do workspace (ver `NO_MATCH`).
+        #[arg(long, hide = true, requires = "package")]
         member: bool,
         #[command(flatten)]
         deps: DepFlags,
@@ -634,10 +634,7 @@ fn main() -> ExitCode {
         Cmd::Test { alvos, filter, tag, shard, jobs, timeout, fail_fast, retries, watch, leaks, procs, allow_ffi, allow_empty, member, deps, .. } => {
             if alvos.is_empty() {
                 match workspace_here() {
-                    Ok(Some(_)) if watch => {
-                        return report("test", Err("`--watch` follows a single package: choose one with `-p`".to_string()));
-                    }
-                    Ok(Some(ws)) => return report("test", test_members(&ws, allow_empty)),
+                    Ok(Some(ws)) => return cmd_test_members(ws, allow_empty, fail_fast, watch),
                     Ok(None) => {}
                     Err(e) => return report("test", Err(e)),
                 }
@@ -1272,19 +1269,42 @@ struct TestOptions {
     run: testproc::RunOptions,
     /// Não encontrar testes é sucesso.
     allow_empty: bool,
-    /// Corre por ordem de [`test_members`], que decide o que fazer se nada for escolhido.
+    /// Um membro, a pedido da raiz do workspace.
     member: bool,
 }
 
-/// Código de saída de um membro em que o `--filter` e o `--tag` não escolheram nenhum teste.
-const NONE_SELECTED: i32 = 4;
+/// O código com que o `ayize test` de um membro diz à raiz do workspace que o `--filter` e o `--tag` não
+/// escolheram nenhum teste dele: só é um erro se não escolherem nenhum em todo o workspace.
+const NO_MATCH: u8 = 3;
 
 /// `ayize test` na raiz de um workspace: um `ayize test -p` por membro, com as mesmas opções. Num processo só
 /// dele, cada um tem a sua pasta, as suas dependências e o seu `[ffi] allow`, como se se lá estivesse.
-fn test_members(ws: &Project, allow_empty: bool) -> Result<(), String> {
+fn cmd_test_members(ws: Project, allow_empty: bool, fail_fast: bool, watch: bool) -> ExitCode {
+    let root = ws.root.clone();
+    // A lista de membros pode mudar entre duas voltas; se a nova não se ler, vigia-se a que havia.
+    let ws = std::cell::RefCell::new(ws);
+    repeat(
+        watch,
+        || {
+            let mut files = vec![root.join("Ayize.toml")];
+            ws.borrow().members.iter().for_each(|m| package_files(&m.dir, &mut files));
+            stamps(files)
+        },
+        || {
+            let result = Project::open(&root).and_then(|now| {
+                *ws.borrow_mut() = now;
+                test_members(&ws.borrow(), allow_empty, fail_fast)
+            });
+            report("test", result)
+        },
+    )
+}
+
+fn test_members(ws: &Project, allow_empty: bool, fail_fast: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("could not find the ayize executable: {e}"))?;
-    let (mut ran, mut failed) = (0, Vec::new());
-    for m in &ws.members {
+    let (mut ran, mut unmatched, mut failed) = (0, 0, None::<Vec<&str>>);
+    let mut members = ws.members.iter();
+    for m in members.by_ref() {
         let name = m.manifest.name.as_str();
         // Um ficheiro que não se lê conta: é o processo do membro que diz porquê.
         let has_tests = project_sources(&m.dir)?
@@ -1296,23 +1316,36 @@ fn test_members(ws: &Project, allow_empty: bool) -> Result<(), String> {
         }
         eprintln!("{name}:");
         let status = std::process::Command::new(&exe)
-            .args(std::env::args_os().skip(1))
-            .args(["-p", name, "--workspace-member"])
+            // É a raiz que vigia: um membro à espera de mudanças não deixava correr os outros.
+            .args(std::env::args_os().skip(1).filter(|a| a != "--watch"))
+            .args(["--member", "-p", name])
             .status()
             .map_err(|e| format!("could not start `{}`: {e}", exe.display()))?;
-        // O `--filter` e o `--tag` podem não escolher nada num membro: só é um erro se for em todos.
-        if status.code() == Some(NONE_SELECTED) {
+        if status.code() == Some(i32::from(NO_MATCH)) {
+            unmatched += 1;
             continue;
         }
         ran += 1;
         if !status.success() {
-            failed.push(name);
+            failed.get_or_insert_with(Vec::new).push(name);
+            if fail_fast {
+                break;
+            }
         }
     }
-    if ran == 0 && !allow_empty {
-        return Err("no tests found in this workspace, or none selected\n  hint: write `fn test_*()`; `--allow-empty` accepts a run without tests".to_string());
+    if let Some(failed) = failed {
+        let left: Vec<&str> = members.map(|m| m.manifest.name.as_str()).collect();
+        let left = if left.is_empty() { String::new() } else { format!("\n  hint: `--fail-fast` left out: {}", left.join(", ")) };
+        return Err(format!("failed in: {}{left}", failed.join(", ")));
     }
-    if failed.is_empty() { Ok(()) } else { Err(format!("failed in: {}", failed.join(", "))) }
+    if ran > 0 || allow_empty {
+        return Ok(());
+    }
+    Err(if unmatched > 0 {
+        "no test in this workspace matches the `--filter` and `--tag` given".to_string()
+    } else {
+        "no tests found in this workspace\n  hint: write `fn test_*()`; `--allow-empty` accepts a run without tests".to_string()
+    })
 }
 
 /// `I/N`, com `1 <= I <= N`.
@@ -1357,21 +1390,24 @@ fn cmd_test(targets: &[String], opts: &TestOptions, watch: bool) -> ExitCode {
         }
     }
     let what = if targets.is_empty() { "this project".to_string() } else { targets.join(", ") };
+    repeat(watch, || watched(targets), || match test_files(targets) {
+        Ok(files) => run_test_files(&files, &what, opts),
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    })
+}
+
+/// Corre uma vez; com `watch`, volta a correr sempre que `state` muda, até ao Ctrl-C.
+fn repeat(watch: bool, state: impl Fn() -> Stamps, run: impl Fn() -> ExitCode) -> ExitCode {
     loop {
         // Antes de correr: o que mudar durante os testes também conta.
-        let before = watch.then(|| watched(targets));
-        let ok = match test_files(targets) {
-            Ok(files) => run_test_files(&files, &what, opts),
-            Err(e) => {
-                eprintln!("{e}");
-                false
-            }
-        };
-        let Some(before) = before else {
-            return if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE };
-        };
+        let before = watch.then(&state);
+        let code = run();
+        let Some(before) = before else { return code };
         eprintln!("\nwaiting for changes (Ctrl-C to stop)");
-        while watched(targets) == before {
+        while state() == before {
             std::thread::sleep(std::time::Duration::from_millis(300));
         }
         if stderr_is_tty() {
@@ -1380,16 +1416,30 @@ fn cmd_test(targets: &[String], opts: &TestOptions, watch: bool) -> ExitCode {
     }
 }
 
-/// O que o `--watch` vigia: a data e o tamanho dos `.az` pedidos, dos de `src/` e `tests/` do projecto (os
-/// testes importam-nos) e do `Ayize.toml`.
-fn watched(targets: &[String]) -> Vec<(std::path::PathBuf, Option<(std::time::SystemTime, u64)>)> {
+type Stamps = Vec<(std::path::PathBuf, Option<(std::time::SystemTime, u64)>)>;
+
+/// A data e o tamanho de cada ficheiro.
+fn stamps(mut files: Vec<std::path::PathBuf>) -> Stamps {
+    files.sort();
+    files.dedup();
+    let stamp = |f: &std::path::Path| std::fs::metadata(f).and_then(|m| Ok((m.modified()?, m.len()))).ok();
+    files.into_iter().map(|f| { let s = stamp(&f); (f, s) }).collect()
+}
+
+/// O `Ayize.toml` de um pacote e os `.az` de `src/` e `tests/` (os testes importam-nos).
+fn package_files(root: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
+    files.push(root.join("Ayize.toml"));
+    for dir in ["src", "tests"].map(|d| root.join(d)).iter().filter(|d| d.is_dir()) {
+        // Uma pasta que desapareça a meio da leitura vê-se na volta seguinte.
+        let _ = collect_az(dir, files);
+    }
+}
+
+/// O que o `--watch` vigia: os `.az` pedidos e os ficheiros do projecto.
+fn watched(targets: &[String]) -> Stamps {
     let mut files = test_files(targets).unwrap_or_default();
     if let Some(root) = pkg::find_project_root() {
-        files.push(root.join("Ayize.toml"));
-        for dir in ["src", "tests"].map(|d| root.join(d)).iter().filter(|d| d.is_dir()) {
-            // Uma pasta que desapareça a meio da leitura vê-se na volta seguinte.
-            let _ = collect_az(dir, &mut files);
-        }
+        package_files(&root, &mut files);
     }
     // Um ficheiro solto importa os módulos da sua pasta.
     for dir in targets.iter().map(std::path::Path::new).filter(|t| !t.is_dir()).filter_map(|t| t.parent()) {
@@ -1398,15 +1448,12 @@ fn watched(targets: &[String]) -> Vec<(std::path::PathBuf, Option<(std::time::Sy
             files.extend(Some(e.path()).filter(|p| p.extension().is_some_and(|x| x == "az")));
         }
     }
-    files.sort();
-    files.dedup();
-    let stamp = |f: &std::path::Path| std::fs::metadata(f).and_then(|m| Ok((m.modified()?, m.len()))).ok();
-    files.into_iter().map(|f| { let s = stamp(&f); (f, s) }).collect()
+    stamps(files)
 }
 
-/// Corre os testes de cada ficheiro e escreve o relatório; `true` se nada falhou. Um ficheiro que não
+/// Corre os testes de cada ficheiro e escreve o relatório. Um ficheiro que não
 /// carrega é uma falha, e os outros correm na mesma.
-fn run_test_files(files: &[std::path::PathBuf], what: &str, opts: &TestOptions) -> bool {
+fn run_test_files(files: &[std::path::PathBuf], what: &str, opts: &TestOptions) -> ExitCode {
     let start = std::time::Instant::now();
     let mut results: Vec<TestOutcomeV2> = Vec::new();
     // (primeiro resultado do ficheiro, caminho): os cabeçalhos do relatório.
@@ -1452,14 +1499,15 @@ fn run_test_files(files: &[std::path::PathBuf], what: &str, opts: &TestOptions) 
         if let (Some((i, n)), true) = (select.shard, other_shards > 0) {
             // Com mais partes do que testes, há partes vazias: os testes correm nas outras.
             eprintln!("no tests in shard {i}/{n} ({other_shards} in the others)");
-            return true;
+            return ExitCode::SUCCESS;
+        }
+        if filtered > 0 && opts.member {
+            eprintln!("no test matches ({filtered} test(s) left out)");
+            return ExitCode::from(NO_MATCH);
         }
         if filtered > 0 {
             let flag = |name: &str, xs: &[String]| xs.iter().map(|x| format!(" {name} \"{x}\"")).collect::<String>();
             let flags = flag("--filter", &select.filters) + &flag("--tag", &select.tags);
-            if opts.member {
-                std::process::exit(NONE_SELECTED);
-            }
             eprintln!("no test in {what} matches{flags} ({filtered} test(s) left out)");
             if !select.filters.is_empty() {
                 eprintln!("  → `--filter` looks for the text, as written, in the full name of the test (e.g. `suite › test`)");
@@ -1474,10 +1522,10 @@ fn run_test_files(files: &[std::path::PathBuf], what: &str, opts: &TestOptions) 
                 eprintln!("    (`--allow-empty` accepts a run without tests)");
             }
         }
-        return opts.allow_empty;
+        return if opts.allow_empty { ExitCode::SUCCESS } else { ExitCode::FAILURE };
     }
     if results.is_empty() {
-        return false;
+        return ExitCode::FAILURE;
     }
 
     let tty = stderr_is_tty();
@@ -1588,7 +1636,7 @@ fn run_test_files(files: &[std::path::PathBuf], what: &str, opts: &TestOptions) 
     };
     let ok = n_failed == 0 && broken == 0;
     eprintln!("{}", if ok { green(&summary) } else { red(&summary) });
-    ok
+    if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
 /// Resolve o ficheiro-alvo e despacha. Sem `ficheiro` explícito, descobre o
@@ -3256,7 +3304,8 @@ fn check_publishable(root: &std::path::Path, manifest: &pkg::Manifest, tag: &str
     }
     let deps = resolve_deps(DepFlags::default())?;
     set_ffi_policy(Vec::new(), deps.as_ref())?;
-    if !run_test_files(&files, "this package", &TestOptions { run: testproc::RunOptions::default(), allow_empty: true, member: false }) {
+    let opts = TestOptions { run: testproc::RunOptions::default(), allow_empty: true, member: false };
+    if run_test_files(&files, "this package", &opts) != ExitCode::SUCCESS {
         return Err("tests failing; fix them first".to_string());
     }
     // No fim: a resolução pode ter mudado o lock, e os testes podem ter escrito ficheiros.

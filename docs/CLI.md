@@ -423,9 +423,9 @@ Options:
       --procs <N>        Corre até N tarefas `spawn` ao mesmo tempo, dentro de cada ficheiro
       --allow-ffi=…      Autoriza uma biblioteca nativa, além das do `Ayize.toml`
       --allow-empty      Não encontrar nenhum teste deixa de ser um erro
+  -p, --package <MEMBRO> O membro do workspace a testar
       --offline          Não usa a rede para as dependências
       --locked           Falha se o `Ayize.lock` não corresponder ao `Ayize.toml`
-  -p, --package <MEMBRO>  O membro do workspace a testar
 ```
 
 Os ficheiros correm em paralelo; o de um teste marcado com `@serial` corre sozinho. As opções estão explicadas
@@ -448,9 +448,8 @@ $ ayize test calc.az
 Sem testes, ou se o `--filter` e o `--tag` não escolherem nenhum, diz porquê e sai com `1`, para que um caminho errado ou uma pasta apagada não
 passem por sucesso na CI. Com `--allow-empty`, sai com `0`.
 
-Na raiz de um workspace, corre os testes de cada membro na pasta dele, com o nome antes. O `--filter` e o `--tag` só têm de escolher um teste
-num dos membros, e o `--watch` pede um membro com `-p`. Um membro sem testes não
-é erro, desde que outro tenha. Um que falha não pára os outros, e no fim diz-se quais falharam:
+Na raiz de um workspace, corre os testes de cada membro na pasta dele, com o nome antes. Um membro sem testes não é erro, desde que
+outro tenha. Um que falha não pára os outros, e no fim diz-se quais falharam:
 
 ```console
 $ ayize test
@@ -462,6 +461,13 @@ tests/price.az
 app: no tests
 gen: no tests
 ```
+
+Na raiz de um workspace:
+
+- `--filter` e `--tag` só falham se não escolherem nenhum teste em nenhum membro.
+- `--fail-fast` pára no primeiro membro que falhe, e diz quais ficaram por correr.
+- `--watch` vigia todos os membros, e volta a correr todos quando um ficheiro muda.
+- `--jobs` é por membro: os membros correm um de cada vez.
 
 ### `bench`
 
