@@ -1,20 +1,37 @@
-# Suite de `ayize bench compare` (LE-020). Cada workload faz o mesmo trabalho em Rust, Go e
-# Ayize, e tem de imprimir o mesmo stdout em todas as implementações (o runner verifica).
+# Suite de `ayize bench compare` (LE-020). Cada workload faz o mesmo trabalho em cada linguagem, com o
+# mesmo algoritmo, e tem de imprimir o mesmo stdout (o runner verifica).
 #
-#   rust   = fonte `.rs`, compilada com `rustc -C opt-level=3`
-#   go     = directório com `main.go`, compilado com `go build` (GO111MODULE=off)
-#   interp = `.az` corrido com `ayize run`
-#   aot    = `.az` (subset compilável) compilado com `ayize build --native` (só num build com jit)
-#   note   = ressalva que o relatório mostra ao lado do resultado
+#   rust       = fonte `.rs`, compilada com `rustc -C opt-level=3`
+#   go         = directório com `main.go`, compilado com `go build` (GO111MODULE=off)
+#   python     = `.py` corrido com `python3 -I`
+#   numpy      = `.py` que usa numpy, corrido com `python3 -I`
+#   interp     = `.az` corrido com `ayize run`
+#   aot        = `.az` (subset compilável) compilado com `ayize build --native` (só num build com jit)
+#   category   = "library" quando o que se mede é a biblioteca, e não a linguagem
+#   asymmetric = referências que não fazem o mesmo tipo de trabalho; obriga a ter `note`
+#   note       = ressalva que o relatório mostra ao lado de cada veredicto
 #
-# Caminhos relativos a este ficheiro.
+# Só há veredicto entre pares da mesma categoria: interpretador contra Python, nativo contra Rust e Go,
+# biblioteca contra biblioteca. Caminhos relativos a este ficheiro.
+
+# O programa vazio de cada implementação. Mede-se em todas as rondas e desconta-se do total, para separar
+# o arranque da execução.
+[startup]
+rust = "rs/hello.rs"
+go = "go/hello"
+python = "py/hello.py"
+numpy = "py_numpy/hello.py"
+interp = "az/hello.az"
+aot = "az/hello.az"
 
 [[workload]]
 name = "hello"
 suite = "cpu"
 rust = "rs/hello.rs"
 go = "go/hello"
+python = "py/hello.py"
 interp = "az/hello.az"
+aot = "az/hello.az"
 note = "arranque do processo"
 
 [[workload]]
@@ -22,6 +39,7 @@ name = "fib"
 suite = "cpu"
 rust = "rs/fib.rs"
 go = "go/fib"
+python = "py/fib.py"
 interp = "az/fib.az"
 aot = "naz/fib.az"
 
@@ -30,6 +48,7 @@ name = "loop"
 suite = "cpu"
 rust = "rs/loop.rs"
 go = "go/loop"
+python = "py/loop.py"
 interp = "az/loop.az"
 aot = "naz/loop.az"
 
@@ -38,6 +57,7 @@ name = "floats"
 suite = "cpu"
 rust = "rs/floats.rs"
 go = "go/floats"
+python = "py/floats.py"
 interp = "az/floats.az"
 aot = "naz/floats.az"
 
@@ -46,6 +66,7 @@ name = "matmul"
 suite = "cpu"
 rust = "rs/matmul.rs"
 go = "go/matmul"
+python = "py/matmul.py"
 interp = "az/matmul.az"
 note = "laços escalares; não usa o kernel tensorial"
 
@@ -54,14 +75,19 @@ name = "tensor"
 suite = "cpu"
 rust = "rs/tensor.rs"
 go = "go/tensor"
+python = "py/tensor.py"
+numpy = "py_numpy/tensor.py"
 interp = "az/tensor.az"
-note = "ASSIMÉTRICO: a Ayize usa o kernel tensorial nativo, Rust e Go laços ingénuos; não é uma comparação de linguagens"
+category = "library"
+asymmetric = ["rust", "go", "python"]
+note = "a Ayize usa o kernel nativo com vários núcleos; Rust, Go e Python correm laços ingénuos num só. O par justo é o numpy"
 
 [[workload]]
 name = "collections"
 suite = "cpu"
 rust = "rs/collections.rs"
 go = "go/collections"
+python = "py/collections_bench.py"
 interp = "az/collections.az"
 
 [[workload]]
@@ -69,6 +95,7 @@ name = "strings"
 suite = "cpu"
 rust = "rs/strings.rs"
 go = "go/strings"
+python = "py/strings.py"
 interp = "az/strings.az"
 
 [[workload]]
@@ -89,7 +116,7 @@ note = "10k tarefas vivas; Rust usa OS-threads, Go goroutines"
 # ── Rede ──────────────────────────────────────────────────────────────────────
 # Cada servidor arranca numa porta livre, é verificado com um pedido real (o corpo tem de ser
 # `hello`) e recebe carga do mesmo gerador (Go, só stdlib) em cada modo `keepalive:<ligações>`.
-# `{addr}` é substituído pela morada; o servidor `.az` recebe-a em AYIZE_BENCH_ADDR.
+# Rust e Go recebem a morada como argumento; o servidor `.az` recebe-a em AYIZE_BENCH_ADDR.
 #   rust    = servidor só com a std do Rust (uma OS-thread por ligação; NÃO é o tecto: tokio/hyper)
 #   go      = `net/http` da biblioteca padrão
 #   interp  = `http.serve` (uma tarefa por ligação, keep-alive)

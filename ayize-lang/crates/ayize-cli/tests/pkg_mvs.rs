@@ -479,3 +479,42 @@ fn as_flags_nao_se_juntam_aos_benchmarks_do_proprio_ayize() {
     let Some(w) = World::new("bench-flags") else { return };
     w.fails(&w.app("app", ""), &["bench", "claims", "--locked"], &["only apply to the benchmarks of a project"]);
 }
+
+/// AEP-0068 §7: num workspace há uma versão de cada pacote, seja qual for a ordem dos membros.
+#[test]
+fn os_membros_de_um_workspace_partilham_uma_versao_por_qualquer_ordem() {
+    let Some(w) = World::new("workspace") else { return };
+    let mut locks = Vec::new();
+    for (i, members) in ["\"um\", \"dois\"", "\"dois\", \"um\""].iter().enumerate() {
+        let ws = format!("ws{i}");
+        let root = w.base.join(&ws);
+        for (m, tag) in [("um", "v1.0.0"), ("dois", "v1.2.0")] {
+            let dir = w.app(&format!("{ws}/{m}"), &w.dep("c", tag));
+            let toml = read(&dir, "Ayize.toml").replace("name = \"app\"", &format!("name = \"{m}\""));
+            std::fs::write(dir.join("Ayize.toml"), toml).unwrap();
+        }
+        std::fs::write(root.join("Ayize.toml"), format!("[workspace]\nmembers = [{members}]\n")).unwrap();
+        w.runs_with(&root.join("um"), "1.2.0");
+        w.runs_with(&root.join("dois"), "1.2.0");
+        locks.push(read(&root, "Ayize.lock"));
+
+        // `vendor/` na raiz serve todos, sem rede nem cache.
+        let o = w.ayize(&root.join("um"), &["vendor"]);
+        assert!(o.status.success() && root.join("vendor/c").is_dir() && !root.join("um/vendor").exists(), "{}", text(&o));
+        let o = w.ayize_env(&root, &["run", "-p", "dois", "--offline", "--locked"], "", &w.base.join("vazia"));
+        assert!(text(&o).contains("c=1.2.0"), "{}", text(&o));
+
+        // O `update` na raiz sobe todos.
+        let o = w.ayize(&root, &["update"]);
+        let out = text(&o);
+        assert!(o.status.success() && out.contains("um\n  c  v1.0.0 → v1.5.0") && out.contains("dois\n  c  v1.2.0 → v1.5.0"), "{out}");
+
+        // Um conflito entre membros diz quem pede o quê, e não toca no lock.
+        let before = read(&root, "Ayize.lock");
+        let um = root.join("um/Ayize.toml");
+        std::fs::write(&um, std::fs::read_to_string(&um).unwrap().replace("v1.5.0", "v2.0.0")).unwrap();
+        w.fails(&root, &["check"], &["incompatible versions of `c`", "v2.0.0  required by um", "v1.5.0  required by dois", "a workspace uses one version"]);
+        assert_eq!(read(&root, "Ayize.lock"), before);
+    }
+    assert_eq!(locks[0], locks[1]);
+}

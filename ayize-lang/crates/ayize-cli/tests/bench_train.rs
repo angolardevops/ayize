@@ -76,7 +76,7 @@ fn flags_de_treino_fora_de_train_sao_erro() {
         .output()
         .unwrap();
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("only apply to `ayize bench train`"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--steps does not apply here: it can only apply to `ayize bench train`"));
 }
 
 #[test]

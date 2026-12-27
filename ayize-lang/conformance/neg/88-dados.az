@@ -1,0 +1,19 @@
+// AEP-0057: E0556 (base de outro tipo, campo que não existe), E0510, E0503 e E0548 nas cópias alteradas,
+// fatias, soma de listas e compreensão de mapa.
+struct P { x: int, y: int }
+struct Q { x: int, y: int }
+
+fn main() {
+    let p = P { x: 1, y: 2 }
+    let q = Q { x: 1, y: 2 }
+    print(P { ..q, x: 2 })
+    print(P { ..1 })
+    print(P { ..p, z: 2 })
+    print(P { ..p, x: "a" })
+    let xs = [1, 2]
+    print(xs + 1)
+    print(xs["a"..])
+    print(xs[..1.5])
+    print(5[1..])
+    print({k: 1 for k in xs})
+}

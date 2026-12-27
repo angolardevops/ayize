@@ -70,6 +70,19 @@ projecto, e aceitam também um ficheiro ou uma pasta. Os
 comandos de pacote (`add`, `update`, `tree`, `build`, `install`, `publish`,
 `run` sem ficheiro) sobem a árvore à procura do `Ayize.toml`.
 
+**Workspaces.** Na raiz de um workspace, `check`, `lint`, `fmt`, `test`, `update`, `tree` e `clean` são de todos
+os membros, e `run` e `build` do único que é um programa. Com `-p <membro>`, os comandos `run`, `build`, `check`,
+`lint`, `fmt`, `test`, `add`, `remove` e `update` trabalham nesse membro, a partir de qualquer pasta do workspace;
+o `-p` e um ficheiro ou pasta não se juntam. As regras estão no [`PACKAGES.md` §6](PACKAGES.md#6-workspaces).
+
+```console
+$ ayize run
+ayize: this workspace has several programs: app, gen
+  hint: choose one with `-p app`
+$ ayize run -p app
+3.6
+```
+
 > **Convenção:** os exemplos abaixo são transcrições **reais** corridas com a
 > `ayize` 0.1.112. As mensagens da CLI estão em inglês (a prosa do manual está
 > em português, por convenção do projecto).
@@ -118,7 +131,7 @@ lib = "src/greet.az"
 ```
 
 Um binário fica com `entry = "src/main.az"` e corre com `ayize run`. Cada
-projecto leva também um `.gitignore` que ignora `build/` e `ayize_modules/`. Detalhes do
+projecto leva também um `.gitignore` que ignora `build/`, `ayize_modules/` e `.ayize/`. Detalhes do
 manifesto e do modelo de pacotes em [`PACKAGES.md`](PACKAGES.md).
 
 - `ayize new .` cria o projecto na pasta actual, com o nome dela.
@@ -136,7 +149,8 @@ ayize new: `meu-pacote` cannot be imported: a library name is an identifier
 ### `clean`
 
 Apaga `build/` e `ayize_modules/`, que o `ayize` volta a criar. A cache (`~/.ayize/cache`) é comum a todos os
-projectos e o `vendor/` pode ser a única cópia sem rede: nenhum dos dois é tocado.
+projectos e o `vendor/` pode ser a única cópia sem rede: nenhum dos dois é tocado. As baselines do `ayize bench`
+(`.ayize/`) também ficam.
 
 ```console
 $ ayize clean
@@ -168,6 +182,7 @@ Options:
       --profile-hz <HZ>    Amostras por segundo do `--profile` (omissão: 100, de 1 a 1000)
       --trace[=<SAIDA>]    Regista o que cada tarefa fez ao longo do tempo, em JSON para o
                            Perfetto (omissão: traco.json)
+      --time               No fim, escreve o tempo, o CPU, a memória e o tempo do colector
       --allow-ffi=<BIBLIOTECA>  Autoriza uma biblioteca nativa para o `ffi.open`, além das do
                            `[ffi] allow` do Ayize.toml. Várias: `--allow-ffi=z,./libgeo.so`
   -h, --help  Print help
@@ -235,18 +250,37 @@ $ ayize run --trace app.az
 trace: 1204 events → traco.json
 ```
 
+**`--time`** escreve um resumo em `stderr` quando o programa acaba, também depois de um erro ou de `os.exit`:
+
+```console
+$ ayize run --time app.az
+time:      140.2 ms = startup 3.1 ms + run 137.2 ms
+cpu:       31.1 ms (0.22 cores on average)
+memory:    11.8 MiB at the peak
+collector: 14.4 ms in 200 runs
+```
+
+- `startup` é o que vem antes da `main`: dependências, leitura, análise, compilação e imports. O tempo que o
+  sistema demora a carregar o `ayize` não conta, nem no `time` nem no `cpu`; o `bench cmd` mede-o.
+- `memory` é o pico residente do processo inteiro.
+- `collector` é o colector de ciclos, somado em todas as threads.
+- Um programa recusado pela análise estática, morto por um sinal, ou parado a meio de uma alocação pelo
+  `AYIZE_MEMLIMIT` não tem resumo. Não se combina com `--jit`.
+
 ### `check`
 
-Análise estática (nomes, tipos, retornos e `import`) **sem correr**. Sem argumento, vê todos os `.az` de `src/`
-e `tests/` do projecto, pela ordem do caminho, também os que nenhum programa importa. Um ficheiro com erros
-não pára os outros. Sai com 1 se algum tiver erros; os avisos não contam.
+Análise estática (nomes, tipos, retornos, `import`, e a sintaxe dos módulos importados) **sem correr**. Sem
+argumento, vê todos os `.az` de `src/` e `tests/` do projecto, pela ordem do caminho, também os que nenhum
+programa importa. Um ficheiro com erros não pára os outros. Sai com 1 se algum tiver erros; os avisos não contam.
 
 ```
 Usage: ayize check [OPTIONS] [FICHEIRO|PASTA]
 
 Options:
-      --offline  Não usa a rede para as dependências
-      --locked   Falha em vez de alterar o `Ayize.lock`
+      --format <FORMATO>  `text` (omissão) ou `json`: um objecto por linha no stdout, com um resumo no fim
+      --offline           Não usa a rede para as dependências
+      --locked            Falha em vez de alterar o `Ayize.lock`
+  -p, --package <MEMBRO>  O membro do workspace a analisar
 ```
 
 ```console
@@ -277,6 +311,25 @@ $ echo $?
 - Ficam de fora `vendor/`, `ayize_modules/`, `build/`, as pastas escondidas e as ligações simbólicas.
 - Uma pasta sem nenhum `.az` é um erro, e não «sem problemas».
 - `ayize run` e `ayize build` continuam a analisar só o que o programa alcança.
+
+**`--format json`** (também no `lint`) é para editores e CI. O stdout tem um objecto por linha, e mais nada:
+
+```console
+$ ayize check --format json
+{"type":"diagnostic","file":"src/a.az","severity":"error","code":"E0425","message":"name `b` is not in scope","line":2,"column":11,"end_line":2,"end_column":12,"hint":null}
+{"type":"summary","schema":1,"command":"check","ok":false,"files":7,"errors":1,"warnings":0}
+```
+
+- `line` e `column` começam em 1, a coluna conta caracteres, e `end_line`/`end_column` são exclusivos. Os quatro
+  são `null` quando não há posição.
+- `severity` é `error` ou `warning`. `hint` é a sugestão, ou `null`.
+- Decide pelo `code`: o texto de `message` pode mudar. Um erro de sintaxe, ou um ficheiro que não se consegue
+  ler, tem `code` `null`, salvo os poucos erros de sintaxe com código (`E0618`, `E0619`).
+- Saem todos os diagnósticos; o formato de texto mostra no máximo 50 por ficheiro.
+- O resumo é sempre a última linha. Se faltar, o comando não chegou ao fim (por exemplo, as dependências não se
+  resolveram): a causa está no stderr.
+- Os códigos de saída são os do formato de texto.
+- `schema` só sobe quando um campo muda de sentido ou desaparece. Acrescentar um campo não o muda.
 
 ### `fmt`
 
@@ -370,6 +423,7 @@ Options:
       --procs <N>        Corre até N tarefas `spawn` ao mesmo tempo, dentro de cada ficheiro
       --allow-ffi=…      Autoriza uma biblioteca nativa, além das do `Ayize.toml`
       --allow-empty      Não encontrar nenhum teste deixa de ser um erro
+  -p, --package <MEMBRO> O membro do workspace a testar
       --offline          Não usa a rede para as dependências
       --locked           Falha se o `Ayize.lock` não corresponder ao `Ayize.toml`
 ```
@@ -394,19 +448,69 @@ $ ayize test calc.az
 Sem testes, ou se o `--filter` e o `--tag` não escolherem nenhum, diz porquê e sai com `1`, para que um caminho errado ou uma pasta apagada não
 passem por sucesso na CI. Com `--allow-empty`, sai com `0`.
 
-### `bench`
-
-Corre as funções `fn bench_*()`, reportando o tempo **médio** por iteração
-(1000 iterações por benchmark).
-
-```
-Usage: ayize bench [FICHEIRO]
-```
+Na raiz de um workspace, corre os testes de cada membro na pasta dele, com o nome antes. Um membro sem testes não é erro, desde que
+outro tenha. Um que falha não pára os outros, e no fim diz-se quais falharam:
 
 ```console
-$ ayize bench bn.az
-  bench_fib10  64611 ns/iter  (1000 iters)
+$ ayize test
+core:
+tests/price.az
+✓      test_price
+
+1 test(s) in 0 ms: 1 passed
+app: no tests
+gen: no tests
 ```
+
+Na raiz de um workspace:
+
+- `--filter` e `--tag` só falham se não escolherem nenhum teste em nenhum membro.
+- `--fail-fast` pára no primeiro membro que falhe, e diz quais ficaram por correr.
+- `--watch` vigia todos os membros, e volta a correr todos quando um ficheiro muda.
+- `--jobs` é por membro: os membros correm um de cada vez.
+
+### `bench`
+
+Mede as funções `fn bench_*` de um ficheiro. Guia com exemplos:
+[TESTING.md](TESTING.md#ayize-bench-medir-desempenho).
+
+```
+Usage: ayize bench [FICHEIRO] [--filter TEXTO] [--sizes 100,1000,10000] [--rounds N] [--target-ms N]
+                   [--out F] [--save-baseline NOME] [--baseline NOME] [--base-ayize BINARIO] [--threshold PCT]
+```
+
+| Flag | Efeito |
+|---|---|
+| `--filter TEXTO` | só os benchmarks cujo nome contém o texto; se nenhum contiver, é um erro |
+| `--sizes a,b,c` | tamanhos para os benchmarks que recebem um (por omissão `100,1000,10000`) |
+| `--rounds N` | processos por benchmark (por omissão 10; mínimo 3) |
+| `--target-ms N` | milissegundos medidos por benchmark em cada processo (por omissão 100) |
+| `--out F` | grava o JSON em `F`, com as amostras brutas (schema `ayize.bench/1`) |
+| `--save-baseline NOME` | guarda o resultado em `.ayize/bench/NOME.json`, a partir do directório actual |
+| `--baseline NOME` | compara com o resultado guardado; exit 1 se algum benchmark piorou |
+| `--base-ayize BINARIO` | corre os mesmos benchmarks noutro `ayize`, uma ronda de cada à vez, e compara; exit 1 se algum piorou. Não se combina com as duas de cima |
+| `--threshold PCT` | quanto pode piorar em relação à baseline ou ao outro `ayize` (por omissão 5 %) |
+
+**Medição.** Cada ronda é um processo novo, que aquece, escolhe as iterações para durar `--target-ms`,
+reparte-as por 20 lotes e contribui com o tempo do lote mais rápido: o resto da máquina só acrescenta
+tempo. Trabalho mais raro do que um lote, como algumas recolhas de ciclos, pode por isso não aparecer. A ordem dos benchmarks roda de ronda para ronda. O resultado é a
+mediana desses valores, com o intervalo de confiança de 95 % por bootstrap (seed fixa) e o coeficiente
+de variação. As alocações contam-se à parte, depois de medir o tempo.
+
+**Comparação.** Um benchmark piorou quando os dois intervalos não se sobrepõem **e** a mediana subiu
+mais do que o limite. Uma baseline de outra máquina (plataforma, CPU ou número de núcleos) é recusada. Uma corrida em que
+algo falhou ou piorou não substitui a baseline.
+
+**Avisos.** Máquina com carga acima de metade dos núcleos, nesta corrida ou na da baseline; portátil a bateria; frequência do CPU variável
+(em macOS, só o modo de pouca energia; em Linux, um governador que não seja `performance`); medição instável (cv acima de 10 %); corpo
+que custa menos do dobro da chamada a uma função vazia, medida no mesmo processo.
+
+**JSON.** O `meta` é igual em `bench`, `bench compare` e `bench cmd`: comando, versão do `ayize`, commit (e se havia
+alterações por guardar), data, sistema, CPU, núcleos, carga, alimentação e frequência. O que o sistema não diz
+fica a `null`.
+
+**Exit 1:** um benchmark falhou ou piorou, o ficheiro não carregou, ou uma opção não se aplica (as de
+`compare`, `train` e `claims` são recusadas aqui, e vice-versa).
 
 ### `bench train`
 
@@ -452,32 +556,50 @@ referência: [BENCHMARKS.md](BENCHMARKS.md).
 
 ### `bench compare`
 
-Corre a suite de [`docs/language-engineering/benchmarks/suite.toml`](language-engineering/benchmarks/suite.toml)
-na Ayize e nas referências Rust e Go, compiladas a partir das fontes do repositório
-([LE-020](language-engineering/adr/LE-020-provas-publicas-de-desempenho.md)). É a prova que qualquer
-pessoa reproduz na sua máquina.
+Corre os mesmos programas na Ayize, em Rust, em Go e em Python, e diz quais das diferenças são reais. No
+repositório da Ayize usa a suite
+[`docs/language-engineering/benchmarks/suite.toml`](language-engineering/benchmarks/suite.toml)
+([LE-020](language-engineering/adr/LE-020-provas-publicas-de-desempenho.md)); num projecto teu, a que o
+[`bench init`](#bench-init) cria.
 
 ```
-Usage: ayize bench compare [--suite cpu,conc,net|all] [--against rust,go] [--workloads a,b] [--rounds N] [--dir D] [--out F]
+Usage: ayize bench compare [--suite cpu,conc,net|all] [--against rust,go,python,numpy] [--python P] [--workloads a,b] [--rounds N] [--dir D] [--out F]
 ```
 
 | Flag | Efeito |
 |---|---|
 | `--suite` | `cpu` (fib, loop, floats, matmul, tensor, collections, strings, hello), `conc` (chan, spawn), `net` (servidor HTTP `hello`) ou `all`; por omissão todas |
-| `--against` | referências a compilar: `rust` (`rustc -C opt-level=3`) e/ou `go` (`go build`); por omissão as duas |
+| `--against` | referências: `rust` (`rustc -C opt-level=3`), `go` (`go build`), `python` (`python3 -I`) e `numpy`; por omissão as três primeiras. É erro pedir uma que não existe, ou que nenhum workload escolhido tem |
+| `--python P` | o interpretador de `python` e `numpy` (por omissão `python3`); serve para usar um ambiente virtual com numpy |
 | `--workloads` | só estes workloads |
 | `--rounds N` | rondas por implementação (por omissão 10; mínimo 3) |
-| `--dir D` | directório da suite (por omissão encontra `docs/language-engineering/benchmarks` a subir a partir do directório actual) |
+| `--dir D` | directório da suite; sem ele, procura `bench/suite.toml` e depois `docs/language-engineering/benchmarks/suite.toml`, a subir a partir do directório actual |
 | `--out F` | grava o JSON em `F` (sem ele, o JSON vai para o stdout) |
 
-Regras: uma corrida de aquecimento por implementação; em cada ronda a ordem das implementações
-roda; o tempo é o do processo inteiro e o RSS é o pico do processo filho; mediana com intervalo de
-confiança de 95 % por bootstrap (seed fixa). Uma comparação só diz `better` ou `worse` quando os
-dois intervalos não se sobrepõem; o resto é `tie`. As saídas têm de ser iguais entre implementações:
-se não forem, ou se um programa sair com erro, a medição é marcada inválida e o comando falha.
+**Categorias.** Só há veredicto entre pares do mesmo tipo:
 
-A variante `ayize-aot` só existe num build com `--features jit`; sem ela, o relatório diz que a
-saltou e porquê. Falta `rustc` ou `go`: o comando diz o que instalar ou que referência retirar.
+| Categoria | Par |
+|---|---|
+| interpretador contra interpretador | `ayize run` e Python |
+| nativo contra nativo | `ayize build --native` e Rust ou Go |
+| biblioteca contra biblioteca | workloads com `category = "library"`, e a suite `net` |
+
+Os outros pares são medidos e ficam no JSON, sem veredicto. Uma referência listada em `asymmetric` não faz
+o mesmo tipo de trabalho: o resultado sai marcado `ASYMMETRIC`, com a nota que diz porquê.
+
+**Regras.**
+
+- Uma corrida de aquecimento por implementação. Em cada ronda a ordem das implementações roda.
+- O tempo total é o do processo inteiro. Em cada ronda corre também o programa vazio de cada linguagem
+  (`[startup]` na suite): o `startup` é o tempo dele, e o `run` é a diferença. Se o `run` não se distinguir
+  de zero, não tem veredicto.
+- O RSS é o pico do processo.
+- Mediana com intervalo de confiança de 95 % por bootstrap (seed fixa). `better` e `worse` só quando os dois
+  intervalos não se sobrepõem; o resto é `tie`.
+- As saídas têm de ser iguais. Se não forem, ou se um programa falhar, não há veredicto e o comando sai com 1.
+
+A variante `ayize-aot` só existe num build com `--features jit`. O relatório diz que programas saltou e
+porquê. As versões do Rust, do Go, do Python (e se o JIT dele está ligado) e do numpy ficam no JSON.
 
 **Suite `net`.** Em cada ronda, cada servidor arranca de novo numa porta livre e tem de responder
 `200 hello` antes de receber carga. Depois leva 1 s de aquecimento e os segundos definidos na
@@ -486,6 +608,65 @@ para todos: Go, só com a biblioteca padrão, na mesma máquina. Mede pedidos po
 melhor), p50 e p99 de latência e o pico de RSS do servidor. Uma ronda com erros (ligação, timeout
 ou estado ≠ 200) torna a medição inválida. A referência Rust é só a std, com uma thread por
 ligação, e não o tecto do Rust (tokio/hyper).
+
+### `bench init`
+
+Cria `bench/` com uma `suite.toml` e um exemplo pronto a correr em Ayize, Python, Rust e Go. Se algum dos
+ficheiros já existir, é erro e nada muda. `--dir D` escolhe outra pasta.
+
+```console
+$ ayize bench init
+created bench/suite.toml and an example  (run: ayize bench compare)
+```
+
+### `bench cmd`
+
+Compara comandos quaisquer: duas versões de um programa, ou dois programas diferentes.
+
+```
+Usage: ayize bench cmd "COMANDO" ["COMANDO" …] [--rounds N] [--out F]
+```
+
+```console
+$ ayize bench cmd "sleep 0.05" "sleep 0.1"
+2 commands, 10 rounds
+
+                      time         95% interval    cv      cpu   memory
+  [1] sleep 0.05   57.2 ms    55.4 ms – 58.2 ms  2.7%  1.40 ms  1.5 MiB  ██████████▋
+  [2] sleep 0.1   107.4 ms  106.2 ms – 107.6 ms  1.0%  1.33 ms  1.5 MiB  ████████████████████
+
+`better`/`worse` only when the 95% intervals do not overlap (ratio below 1 = [1] uses less)
+  [1] vs [2]  time better (0.53×)  cpu tie (1.05×)  rss tie (1.00×)
+```
+
+- Cada comando corre uma vez para aquecer e depois `--rounds` vezes (por omissão 10; mínimo 3), em ordem
+  rotativa. O tempo é o do processo inteiro, arranque incluído.
+- O primeiro compara-se com cada um dos outros. Com um só comando, mede-o sem veredicto.
+- Os comandos correm **sem shell**, para o tempo dela não se somar ao deles. As aspas funcionam; `|`, `>`, `$` e
+  `*` são um erro que sugere `sh -c '…'`. Para uma variável de ambiente: `env NOME=valor comando`.
+- Um comando que não saia com 0 é um erro. As saídas não se comparam: se os dois deviam dar o mesmo, confirma-o
+  antes.
+- `--out` grava o JSON com todas as amostras. CPU e memória não existem em Windows.
+
+### `bench report`
+
+Mostra um JSON gravado com `--out`, de qualquer modo do `bench` excepto o `train`. Com dois, compara-os.
+
+```
+Usage: ayize bench report RESULTADO.json [MAIS-NOVO.json] [--format text|markdown|html] [--out F]
+```
+
+```console
+$ ayize bench report r.json --format html --out r.html
+report → r.html
+```
+
+- O relatório não mede nada: mostra o que está no ficheiro, com a máquina, o commit e o comando que o
+  reproduz. As derrotas, as falhas e as notas aparecem sempre.
+- As barras começam em zero e mostram a mediana. Só se comparam dentro da mesma tabela.
+- O HTML é um ficheiro só, sem scripts, e abre sem rede.
+- Dois ficheiros têm de vir do mesmo modo e da mesma máquina; senão, é um erro. `better` e `worse` só quando os
+  intervalos não se sobrepõem. Ao contrário do `--baseline`, não há limite de 5 % nem exit 1 se piorar.
 
 ### `bench claims`
 
@@ -607,6 +788,7 @@ Options:
       --tag <TAG>    Tag git (semver), ex.: `v1.2.0`
       --rev <REV>    Commit git exacto (full ou short SHA)
       --offline      Não usa a rede: a versão pedida tem de já estar na cache
+  -p, --package <MEMBRO>  O membro do workspace que a passa a ter
   -h, --help         Print help
 ```
 
@@ -632,7 +814,7 @@ mais alta, e actualiza o `Ayize.lock`. As dependências com `rev` ou `path` não
 compatibilidade estão no [`PACKAGES.md` §2.1](PACKAGES.md#21-que-versão-se-usa).
 
 ```
-Usage: ayize update
+Usage: ayize update [-p <MEMBRO>]
 ```
 
 ```console
@@ -764,7 +946,7 @@ ficheiros internos. O binário corre sem o código-fonte e sem a `ayize` instala
 `import` resolvem-se como no `ayize run`.
 
 ```
-Usage: ayize build [--target <ALVO> | --all-targets]
+Usage: ayize build [-p <MEMBRO>] [--target <ALVO> | --all-targets]
 ```
 
 ```console
@@ -798,9 +980,9 @@ $ ayize build --target linux-arm64
 built app for linux-arm64 → /tmp/ayize-pkg-demo/app/build/linux-arm64/app
 ```
 
-- Alvos: `linux-x64`, `linux-arm64`, `macos-arm64`, `macos-x64`, `windows-x64`, ou o triple. O estado de cada um
+- Alvos: `linux-x64`, `linux-arm64`, `macos-arm64`, `macos-x64`, `windows-x64`, `wasm`, ou o triple. O estado de cada um
   está no [README](../README.md#construir-para-outras-plataformas).
-- O resultado fica em `build/<alvo>/<nome>`, com `.exe` em Windows.
+- O resultado fica em `build/<alvo>/<nome>`, com `.exe` em Windows e `.wasm` em WebAssembly.
 - `--all-targets` gera um por cada alvo instalado. Se um falhar, os outros geram-se na mesma, e o comando sai
   com erro e diz quais falharam.
 - O mesmo projecto dá os mesmos bytes, seja qual for a máquina que o constrói.
@@ -811,7 +993,33 @@ built app for linux-arm64 → /tmp/ayize-pkg-demo/app/build/linux-arm64/app
   até o assinares com o teu Developer ID (`codesign -f -s …`) e o notarizares.
 - **Windows:** o executável não vem assinado. O `signtool` pode assiná-lo depois. `[ffi]` também é recusado, e
   `os.signal` tem `INT` (Ctrl-C) e `TERM` (fecho da janela da consola).
+- **WebAssembly:** ver [`build --target wasm`](#build---target-wasm).
 - Com `--native`, gera código nativo: ver [`build --native --target`](#build---native---target).
+
+#### `build --target wasm`
+
+Gera um módulo WebAssembly (`wasm32-wasip1`), que corre num runtime WASI como o `wasmtime`:
+
+```console
+$ ayize toolchain add wasm
+$ ayize build --target wasm
+$ wasmtime run build/wasm/app.wasm
+$ wasmtime run --dir=. --env MODO=teste build/wasm/app.wasm um dois   # com a pasta actual, ambiente e argumentos
+```
+
+- **Ficheiros:** o programa só vê as pastas que lhe deres com `--dir`. O que escreve em ficheiros temporários usa
+  `$TMPDIR` ou `/tmp`, que também tens de dar.
+- **Não há** rede, processos, sinais, `[ffi]` nem tarefas (`spawn`, `parallel.go`, `time.after`). Usá-los dá um
+  erro que diz o que falta, p. ex. ``[E0575] … is not available on wasm32-wasip1``. O `parallel.map` funciona, em
+  sequência.
+- **Recursão:** as chamadas normais têm o limite de sempre (10 000). As que passam por um callback (um `map` cuja
+  função volta a chamar `map`) têm 128, porque gastam a stack do runtime WASI.
+- **SQLite:** o módulo não vê o lock de um `ayize` nativo. Não escrevas na mesma base de dados com os dois ao
+  mesmo tempo.
+- **Desempenho:** num Apple M5 Pro, com o `wasmtime` 52, um `fib(32)` levou 1,7 vezes o tempo do executável nativo
+  e um ciclo de escritas num mapa 1,2 vezes. A primeira corrida demora mais cerca de um segundo, a compilar o
+  módulo; as seguintes usam a cache do `wasmtime`.
+- O módulo tem cerca de 8 MB, porque leva o interpretador.
 
 #### `build --native` (AOT)
 
@@ -854,7 +1062,8 @@ A saída do binário é EXACTAMENTE a do interpretador (`ayize run`) e a do JIT 
 **Limitação (subset compilável):** compila uma parte da linguagem: números, strings, `bytes`, listas, mapas,
 conjuntos, structs, closures, `Result`/`?` e grande parte da stdlib, incluindo o `ffi`. Ficam de fora, por
 exemplo, tarefas e canais, `assert`, `print` com vários argumentos, os números de tamanho fixo (`u8`,
-`i32`, `f32`, …) e os operadores de bits. O `main` pode devolver um número, um
+`i32`, `f32`, …), os operadores de bits, `P { ..p }`, as compreensões de mapa e `with`/`without` fora das
+listas de `int` ou `float`. O `main` pode devolver um número, um
 `bool`, um `Result` (um `Err` sai com `E0524` e código 1) ou nada. Um programa fora do subset dá um **erro
 claro** e NÃO produz binário (o AOT é *opt-in*, sem fallback silencioso):
 
@@ -879,6 +1088,7 @@ tratada como a closure que lhe passa os argumentos.
   omissão, menos 1 MiB de folga), por isso a profundidade máxima depende do tamanho das
   frames. Uma função escalar simples passa largamente os 10 000 níveis em que o interpretador
   pára. A verificação custa uma comparação por chamada e não tem custo mensurável no `fib`.
+  As chamadas em posição de cauda não gastam pilha, como no interpretador (AEP-0059).
 - **Erro interno do runtime** (um bug nosso): o binário sai com `[E0500]` e exit 1, em vez de
   abortar com SIGABRT.
 
@@ -931,6 +1141,7 @@ built native binary for linux-arm64 → build/linux-arm64/fib
 | `linux-x64`, `linux-arm64` | macOS e Linux | nenhum: o `lld` vem dentro do `ayize` |
 | `macos-arm64`, `macos-x64` | só num Mac, de qualquer dos dois tipos | o `cc` das Command Line Tools, com o SDK da Apple |
 | `windows-x64` | ainda não | |
+| `wasm` | não: só o interpretador, com `build --target wasm` | |
 
 - **Linux:** o executável é estático (musl) e corre em qualquer distribuição. Um projecto com `[ffi]` é recusado.
 - **macOS:** corre a partir do macOS 11.0 (Apple Silicon) ou 10.12 (Intel).
@@ -964,7 +1175,8 @@ anotada** `vX.Y.Z`. Com `--push`, faz `git push --tags`. Recusa criar a tag se:
 - algum ficheiro de `src/` ou `tests/` tiver erros de sintaxe ou de análise;
 - `ayize test` falhar;
 - houver alterações por submeter, que a tag não incluiria;
-- a `--tag` não for a `version` do manifesto.
+- a `--tag` não for a `version` do manifesto;
+- o pacote for membro de um workspace: a tag é do repositório inteiro.
 
 ```
 Usage: ayize publish [OPTIONS]

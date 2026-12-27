@@ -5,29 +5,12 @@
 
 use ayize_parser::ast::{
     BinOp, Block, CheckpointDecl, Contract, DatasetDecl, Dim, EnumDecl, Expr, Field, Function,
-    GraphDecl, ImplBlock, ItemRef, MethodKind, MethodSig, ModelDecl, Pattern, SelectOp, Spanned, Stmt,
+    GraphDecl, ImplBlock, ItemRef, MethodKind, MethodSig, ModelDecl, SelectOp, Spanned, Stmt,
     StructDecl, Type, TypeDecl, UnOp,
 };
 
-/// Formata um padrão de `match`.
-fn fmt_pattern(p: &Pattern) -> String {
-    match p {
-        Pattern::Int(n) => n.to_string(),
-        Pattern::Str(s) => format!("{s:?}"),
-        Pattern::Bool(b) => b.to_string(),
-        Pattern::Wildcard => "_".to_string(),
-        Pattern::Binding(name) => name.to_string(),
-        Pattern::Ctor(name, args) => {
-            if args.is_empty() {
-                name.clone()
-            } else {
-                let parts: Vec<String> = args.iter().map(fmt_pattern).collect();
-                format!("{name}({})", parts.join(", "))
-            }
-        }
-    }
-}
 use ayize_lexer::Token;
+use ayize_parser::ast::escape_str as escape;
 use ayize_parser::Parser;
 use std::cell::RefCell;
 
@@ -51,6 +34,8 @@ struct CommentTriv {
     own_line: bool,
     /// Texto canónico já pronto a emitir (`// ...` ou `/* ... */`).
     text: String,
+    /// Offset (bytes) do início do comentário na fonte.
+    start: usize,
 }
 
 /// Estado de trivia durante uma reimpressão.
@@ -63,6 +48,9 @@ struct CommentSink {
     blank: Vec<bool>,
     /// [`line_starts`] da fonte.
     starts: Vec<usize>,
+    /// A fonte, para reemitir tal como está uma instrução com um comentário por dentro
+    /// ([`stmt_verbatim`]).
+    src: String,
 }
 
 thread_local! {
@@ -94,12 +82,12 @@ fn comments_init(src: &str, comments: Vec<(ayize_lexer::Span, String)>) {
             let line = line_of(&starts, span.start);
             let ls = starts[(line as usize).saturating_sub(1)];
             let own_line = src[ls..span.start].trim().is_empty();
-            CommentTriv { line, own_line, text }
+            CommentTriv { line, own_line, text, start: span.start }
         })
         .collect();
     let mut blank = vec![false];
     blank.extend(src.split('\n').map(|l| l.trim().is_empty()));
-    COMMENTS.with(|c| *c.borrow_mut() = Some(CommentSink { pending, next: 0, blank, starts }));
+    COMMENTS.with(|c| *c.borrow_mut() = Some(CommentSink { pending, next: 0, blank, starts, src: src.to_string() }));
 }
 
 /// Limpa o sink no fim (o `thread_local` não deve vazar entre chamadas).
@@ -140,6 +128,49 @@ fn reindent_comment(text: &str, indent: &str) -> String {
         out.push_str(&l[common..]);
     }
     out
+}
+
+/// Uma instrução que o formatador escreve numa linha (um literal, uma chamada) mas que na fonte
+/// ocupa várias e tem comentários lá dentro sai TAL COMO ESTÁ na fonte, re-indentada a `indent`; os
+/// comentários de dentro consomem-se. Sem isto, juntar as linhas empurrava esses comentários para
+/// depois da instrução, para um sítio que já não diz respeito ao que comentavam.
+/// `None` quando não é o caso (sem sink, sem posição, ou sem comentários por dentro).
+fn stmt_verbatim(s: &Spanned<Stmt>, indent: &str) -> Option<String> {
+    COMMENTS.with(|c| {
+        let mut guard = c.borrow_mut();
+        let sink = guard.as_mut()?;
+        let (start, end) = (s.span.start, s.span.end);
+        if end <= start || end > sink.src.len() {
+            return None;
+        }
+        let inside = |cm: &CommentTriv| cm.start >= start && cm.start < end;
+        if !sink.pending.get(sink.next).is_some_and(inside) {
+            return None;
+        }
+        let text = sink.src.get(start..end)?;
+        if !text.contains('\n') {
+            return None;
+        }
+        while sink.pending.get(sink.next).is_some_and(inside) {
+            sink.next += 1;
+        }
+        // A indentação da primeira linha na fonte é a referência: as continuações guardam o que
+        // tinham a mais do que ela.
+        let ls = sink.starts[(line_of(&sink.starts, start) as usize).saturating_sub(1)];
+        let base = &sink.src[ls..start];
+        let base = &base[..base.len() - base.trim_start().len()];
+        let mut lines = text.split('\n');
+        let mut out = lines.next().unwrap_or("").trim_end().to_string();
+        for l in lines {
+            out.push('\n');
+            if l.trim().is_empty() {
+                continue;
+            }
+            out.push_str(indent);
+            out.push_str(l.strip_prefix(base).unwrap_or(l.trim_start()).trim_end());
+        }
+        Some(out)
+    })
 }
 
 /// A última linha de um statement (a primeira, se ele não tiver posição na fonte).
@@ -246,6 +277,7 @@ fn item_line(prog: &ayize_parser::ast::Program, starts: &[usize], item: &ItemRef
         ItemRef::Graph(i)      => prog.graphs[*i].name_span.start,
         ItemRef::Dataset(i)    => prog.datasets[*i].name_span.start,
         ItemRef::Checkpoint(i) => prog.checkpoints[*i].name_span.start,
+        ItemRef::Const(i)      => prog.consts[*i].name_span.start,
     };
     line_of(starts, off)
 }
@@ -362,16 +394,23 @@ fn format_program_inner(src: &str) -> Result<String, String> {
     // (texto, é_import?) por peça. O texto já inclui os comentários *leading* (na linha própria,
     // antes do item) — assim a linha em branco separadora fica antes do bloco de comentário, não
     // entre ele e o item.
-    let mut pieces: Vec<(String, bool)> = Vec::with_capacity(prog.item_order.len() + 1);
-    let mut group = |until: usize, pieces: &mut Vec<(String, bool)>| {
+    // O segundo campo junta itens seguidos do mesmo grupo sem linha em branco: 1 são os
+    // `import`, 2 os `const`; 0 é o resto, sempre separado.
+    let mut pieces: Vec<(String, u8)> = Vec::with_capacity(prog.item_order.len() + 1);
+    let mut group = |until: usize, pieces: &mut Vec<(String, u8)>| {
         let mut stmts = Vec::new();
         while let Some(s) = loose.next_if(|s| s.span.start < until) {
             stmts.push(s.clone());
         }
         if !stmts.is_empty() {
-            pieces.push((fmt_block(&Block::new(stmts, 0), 0).trim_end_matches('\n').to_string(), false));
+            pieces.push((fmt_block(&Block::new(stmts, 0), 0).trim_end_matches('\n').to_string(), 0));
         }
     };
+    if let Some(at) = &prog.file_pure {
+        let line = line_of(&starts, at.start);
+        let leading = comments_leading(line, "");
+        pieces.push((format!("{leading}@file:pure{}", comments_trailing(line)), 0));
+    }
     for (item, layout) in prog.item_order.iter().zip(&prog.item_layout) {
         group(layout.span.start, &mut pieces);
         let leading = comments_leading(line_of(&starts, layout.span.start), "");
@@ -384,21 +423,18 @@ fn format_program_inner(src: &str) -> Result<String, String> {
             close,
         };
         let (body, is_import) = match item {
-            ItemRef::Import(i)     => (fmt_import(&prog.imports[*i]), true),
-            ItemRef::Function(i)   => {
-                let f = &prog.functions[*i];
-                let anns: String = f.annotations.iter().map(|a| format!("@{a}\n")).collect();
-                (format!("{anns}{}{}", comments_leading(lay.head, ""), fmt_function(f)), false)
-            }
-            ItemRef::Type(i)       => (fmt_type_decl(&prog.types[*i], &lay), false),
-            ItemRef::Contract(i)   => (fmt_contract(&prog.contracts[*i], &lay), false),
-            ItemRef::Enum(i)       => (fmt_enum_decl(&prog.enums[*i], &lay), false),
-            ItemRef::Struct(i)     => (fmt_struct_decl(&prog.structs[*i], &lay), false),
-            ItemRef::Impl(i)       => (fmt_impl_block(&prog.impl_blocks[*i], &lay), false),
-            ItemRef::Model(i)      => (fmt_model_decl(&prog.models[*i], &lay), false),
-            ItemRef::Graph(i)      => (fmt_graph_decl(&prog.graphs[*i], &lay), false),
-            ItemRef::Dataset(i)    => (fmt_dataset_decl(&prog.datasets[*i], &lay), false),
-            ItemRef::Checkpoint(i) => (fmt_checkpoint_decl(&prog.checkpoints[*i], &lay), false),
+            ItemRef::Import(i)     => (fmt_import(&prog.imports[*i]), 1),
+            ItemRef::Const(i)      => (fmt_const(&prog.consts[*i]), 2),
+            ItemRef::Function(i)   => (fmt_top_function(&prog.functions[*i], &lay), 0),
+            ItemRef::Type(i)       => (fmt_type_decl(&prog.types[*i], &lay), 0),
+            ItemRef::Contract(i)   => (fmt_contract(&prog.contracts[*i], &lay), 0),
+            ItemRef::Enum(i)       => (fmt_enum_decl(&prog.enums[*i], &lay), 0),
+            ItemRef::Struct(i)     => (fmt_struct_decl(&prog.structs[*i], &lay), 0),
+            ItemRef::Impl(i)       => (fmt_impl_block(&prog.impl_blocks[*i], &lay), 0),
+            ItemRef::Model(i)      => (fmt_model_decl(&prog.models[*i], &lay), 0),
+            ItemRef::Graph(i)      => (fmt_graph_decl(&prog.graphs[*i], &lay), 0),
+            ItemRef::Dataset(i)    => (fmt_dataset_decl(&prog.datasets[*i], &lay), 0),
+            ItemRef::Checkpoint(i) => (fmt_checkpoint_decl(&prog.checkpoints[*i], &lay), 0),
         };
         // Comentário de fim-de-linha: cola-se à última linha do item (o `}` de fecho, ou o próprio
         // `import`), em vez de migrar para o item seguinte.
@@ -411,7 +447,7 @@ fn format_program_inner(src: &str) -> Result<String, String> {
     for (i, (text, is_import)) in pieces.iter().enumerate() {
         if i > 0 {
             // Imports consecutivos coleados; caso contrário, uma linha em branco.
-            if pieces[i - 1].1 && *is_import {
+            if *is_import != 0 && pieces[i - 1].1 == *is_import {
                 out.push('\n');
             } else {
                 out.push_str("\n\n");
@@ -479,7 +515,9 @@ fn fmt_impl_block(b: &ImplBlock, lay: &Layout) -> String {
             MethodKind::Setter => "@setter\n",
             MethodKind::Plain => "",
         };
-        format!("{ann}{}", fmt_function(&b.methods[i]))
+        // `@pure` vem primeiro: `fmt_function` só a põe junto do `fn`.
+        let m = &b.methods[i];
+        format!("{}{ann}{}", pure_ann(m.pure), fmt_function(m))
     }));
     out.push('}');
     out
@@ -538,6 +576,12 @@ fn fmt_checkpoint_decl(c: &CheckpointDecl, lay: &Layout) -> String {
     out
 }
 
+/// Formata `const NOME: Tipo = valor`.
+fn fmt_const(c: &ayize_parser::ast::ConstDecl) -> String {
+    let ty = c.ty.as_ref().map(|t| format!(": {}", fmt_type(t))).unwrap_or_default();
+    format!("const {}{ty} = {}", c.name, fmt_expr(&c.value, 0))
+}
+
 /// Formata `enum Nome { Variante, Variante(Tipo, ...), ... }`.
 fn fmt_enum_decl(e: &EnumDecl, lay: &Layout) -> String {
     let mut s = String::new();
@@ -576,7 +620,12 @@ fn fmt_method_sig(m: &MethodSig) -> String {
         Some(t) => format!(" -> {}", fmt_type(t)),
         None => String::new(),
     };
-    format!("fn {}({}){ret}", m.name, params.join(", "))
+    format!("{}fn {}({}){ret}", pure_ann(m.pure), m.name, params.join(", "))
+}
+
+/// `@pure`, numa linha antes da função.
+fn pure_ann(pure: bool) -> &'static str {
+    if pure { "@pure\n" } else { "" }
 }
 
 /// Formata uma declaração `type Nome { campos... métodos... }`.
@@ -591,7 +640,7 @@ fn fmt_type_decl(t: &TypeDecl, lay: &Layout) -> String {
     // Campos e métodos vêm misturados na fonte: o membro é o método cujo nome está lá dentro.
     let (mut fields, mut methods) = (t.fields.iter(), t.methods.iter().peekable());
     s.push_str(&fmt_members(lay, |i| match methods.next_if(|m| lay.spans[i].contains(&m.name_span.start)) {
-        Some(m) => fmt_function(m),
+        Some(m) => format!("{}{}", pure_ann(m.pure), fmt_function(m)),
         None => fields.next().map(fmt_field).unwrap_or_default(),
     }));
     s.push('}');
@@ -603,29 +652,43 @@ fn fmt_block_inline(b: &Block) -> String {
     b.iter().map(|s| fmt_stmt(&s.node, 0)).collect::<Vec<_>>().join("\n")
 }
 
+/// Uma função de topo: entre o `@pure` e ela pode haver um `///`.
+fn fmt_top_function(f: &Function, lay: &Layout) -> String {
+    if !f.pure && f.annotations.is_empty() {
+        return fmt_function(f);
+    }
+    let others: String = f.annotations.iter().map(|a| format!("@{a}\n")).collect();
+    format!("{}{others}{}{}", pure_ann(f.pure), comments_leading(lay.head, ""), fmt_function(f))
+}
+
 fn fmt_function(f: &Function) -> String {
-    let mut s = String::new();
-    s.push_str("fn ");
-    s.push_str(&f.name);
-    s.push_str(&fmt_type_params(&f.type_params));
-    s.push('(');
-    let params: Vec<String> = f
-        .params
+    let params: Vec<_> = f.params.iter().map(|p| (p.name, p.ty.as_ref())).collect();
+    fmt_named_fn(&f.name, &f.type_params, &params, f.ret.as_ref(), &f.body, 0)
+}
+
+/// Uma `fn` com nome, de topo ou local.
+fn fmt_named_fn(
+    name: &str,
+    type_params: &[ayize_parser::ast::TypeParam],
+    params: &[(ayize_parser::name::Name, Option<&Type>)],
+    ret: Option<&Type>,
+    body: &Block,
+    depth: usize,
+) -> String {
+    let params: Vec<String> = params
         .iter()
-        .map(|p| match &p.ty {
-            Some(t) => format!("{}: {}", p.name, fmt_type(t)),
-            None => p.name.to_string(),
+        .map(|(p, ty)| match ty {
+            Some(t) => format!("{}: {}", param_name(p, body), fmt_type(t)),
+            None => param_name(p, body),
         })
         .collect();
-    s.push_str(&params.join(", "));
-    s.push(')');
-    if let Some(r) = &f.ret {
-        s.push_str(&format!(" -> {}", fmt_type(r)));
+    let ret = ret.map_or(String::new(), |r| format!(" -> {}", fmt_type(r)));
+    let head = format!("fn {name}{}({}){ret}", fmt_type_params(type_params), params.join(", "));
+    match body.last().map(|s| &s.node) {
+        // Escrita com `=>`: só esses corpos não têm a linha do `}`.
+        Some(Stmt::Return(Some(e))) if body.close_line == 0 => format!("{head} => {}", fmt_expr(e, 0)),
+        _ => format!("{head} {{\n{}{}}}", fmt_block(body, depth + 1), IND.repeat(depth)),
     }
-    s.push_str(" {\n");
-    s.push_str(&fmt_block(&f.body, 1));
-    s.push('}');
-    s
 }
 
 fn fmt_block(b: &Block, depth: usize) -> String {
@@ -633,7 +696,8 @@ fn fmt_block(b: &Block, depth: usize) -> String {
     let indent = IND.repeat(depth);
     // `first`: ainda nada emitido neste bloco — nunca uma linha em branco logo a seguir a `{`.
     let mut first = true;
-    for stmt in b {
+    // O `let` que desfaz um parâmetro escreve-se na assinatura.
+    for stmt in b.iter().filter(|s| !ayize_parser::pattern::is_opening(&s.node)) {
         // Comentários de linha própria entre o statement anterior e este.
         out.push_str(&comments_leading_spaced(stmt.line, &indent, &mut first));
         // Uma linha em branco na fonte antes do statement (agrupamento do autor) é mantida —
@@ -643,7 +707,12 @@ fn fmt_block(b: &Block, depth: usize) -> String {
         }
         first = false;
         out.push_str(&indent);
-        out.push_str(&fmt_stmt(&stmt.node, depth));
+        let text = match &stmt.node {
+            Stmt::Return(Some(e)) if b.tail && b.last().is_some_and(|l| std::ptr::eq(l, stmt)) => fmt_expr(e, 0),
+            s => fmt_stmt(s, depth),
+        };
+        let verbatim = if text.contains('\n') { None } else { stmt_verbatim(stmt, &indent) };
+        out.push_str(verbatim.as_deref().unwrap_or(&text));
         // Comentário de fim-de-linha na mesma linha do statement. Em `fn f() { return 1 } // nota`
         // está depois do `}`: fica para quem o fecha.
         let last = last_line(stmt);
@@ -662,8 +731,28 @@ fn fmt_block(b: &Block, depth: usize) -> String {
     out
 }
 
+/// Um parâmetro ou variável de `for`: o nome, ou o padrão com que o corpo o desfaz.
+fn param_name(name: &str, body: &Block) -> String {
+    ayize_parser::pattern::opened(name, body).map_or_else(|| name.to_string(), |p| p.to_string())
+}
+
+/// O padrão e a guarda de um braço.
+fn fmt_arm_head(arm: &ayize_parser::ast::MatchArm) -> String {
+    match &arm.guard {
+        Some(g) => format!("{} if {}", arm.pattern, fmt_expr(g, 0)),
+        None => arm.pattern.to_string(),
+    }
+}
+
 fn fmt_stmt(s: &Stmt, depth: usize) -> String {
     match s {
+        Stmt::Let { name, value: Expr::Lambda { params, types, body, def: Some(def) }, .. } => {
+            let ty = |i: usize| types.as_ref().and_then(|t| t.params[i].as_ref());
+            let params: Vec<_> = params.iter().enumerate().map(|(i, p)| (*p, ty(i))).collect();
+            let ret = types.as_ref().and_then(|t| t.ret.as_ref());
+            let f = fmt_named_fn(name, &def.type_params, &params, ret, body, depth);
+            if def.pure { format!("@pure\n{}{f}", IND.repeat(depth)) } else { f }
+        }
         Stmt::Let {
             name,
             mutable,
@@ -678,8 +767,9 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
             };
             format!("let {m}{name}{t} = {}", fmt_expr(value, 0))
         }
-        Stmt::LetTuple { names, value } => {
-            format!("let ({}) = {}", names.join(", "), fmt_expr(value, 0))
+        Stmt::LetPat { pattern, ty, value } => {
+            let t = ty.as_ref().map_or(String::new(), |t| format!(": {}", fmt_type(t)));
+            format!("let {pattern}{t} = {}", fmt_expr(value, 0))
         }
         Stmt::Assign { name, value } => format!("{name} = {}", fmt_expr(value, 0)),
         Stmt::SetField {
@@ -748,7 +838,7 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
         }
         Stmt::For { vars, iter, body } => {
             let pat = if vars.len() == 1 {
-                vars[0].to_string()
+                param_name(&vars[0], body)
             } else {
                 format!("({})", vars.join(", "))
             };
@@ -780,7 +870,7 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
                 let arm_line = arm.body.first().map_or(arm.body.close_line, |s0| s0.line);
                 s.push_str(&comments_leading(arm_line, &arm_indent));
                 s.push_str(&arm_indent);
-                s.push_str(&format!("{} => {{\n", fmt_pattern(&arm.pattern)));
+                s.push_str(&format!("{} => {{\n", fmt_arm_head(arm)));
                 s.push_str(&fmt_block(&arm.body, depth + 2));
                 s.push_str(&arm_indent);
                 s.push_str("}\n");
@@ -927,23 +1017,6 @@ fn op_sym(op: &BinOp) -> &'static str {
     }
 }
 
-/// Re-escapa uma string para a reemitir como literal de código (inverso do
-/// `unescape` do parser) — garante que `fmt(fmt(x)) == fmt(x)` e o round-trip.
-fn escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            '\0' => out.push_str("\\0"),
-            _ => out.push(c),
-        }
-    }
-    out
-}
 
 fn fmt_expr(e: &Expr, min_bp: u8) -> String {
     match e {
@@ -961,9 +1034,13 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
             for part in parts {
                 match part {
                     InterpPart::Text(t) => out.push_str(&escape(t)),
-                    InterpPart::Expr(e) => {
+                    InterpPart::Expr(e, spec) => {
                         out.push_str("${");
                         out.push_str(&fmt_expr(e, 0));
+                        if let Some(f) = spec {
+                            out.push(':');
+                            out.push_str(&f.raw);
+                        }
                         out.push('}');
                     }
                 }
@@ -1016,17 +1093,29 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
                 ayize_parser::ast::CallArg::Positional(e) => fmt_expr(e, 0),
                 ayize_parser::ast::CallArg::Named(n, e) => format!("{n}: {}", fmt_expr(e, 0)),
             }).collect();
-            format!("{}({})", fmt_expr(callee, 19), a.join(", "))
+            // `(fn(x) => x)(1)`: sem os parênteses, a chamada passava para o corpo.
+            let f = match callee.as_ref() {
+                Expr::Lambda { .. } | Expr::If { .. } | Expr::Match { .. } => format!("({})", fmt_expr(callee, 0)),
+                c => fmt_expr(c, 19),
+            };
+            format!("{f}({})", a.join(", "))
         }
-        Expr::Lambda { params, body } => {
-            let ps = params.join(", ");
+        Expr::Lambda { params, types, body, .. } => {
+            let ps: Vec<String> = params
+                .iter()
+                .enumerate()
+                .map(|(i, p)| match types.as_ref().and_then(|t| t.params[i].as_ref()) {
+                    Some(t) => format!("{}: {}", param_name(p, body), fmt_type(t)),
+                    None => param_name(p, body),
+                })
+                .collect();
+            let ps = ps.join(", ");
+            let ret = types.as_ref().and_then(|t| t.ret.as_ref()).map_or(String::new(), |t| format!(" -> {}", fmt_type(t)));
             // corpo = um único `return e` → forma concisa `fn(p) => e`.
-            match body.as_slice() {
-                [only] => match &only.node {
-                    Stmt::Return(Some(e)) => format!("fn({ps}) => {}", fmt_expr(e, 0)),
-                    _ => format!("fn({ps}) {{\n{}}}", fmt_block(body, 1)),
-                },
-                _ => format!("fn({ps}) {{\n{}}}", fmt_block(body, 1)),
+            let written: Vec<_> = body.iter().filter(|s| !ayize_parser::pattern::is_opening(&s.node)).collect();
+            match written.as_slice() {
+                [Spanned { node: Stmt::Return(Some(e)), .. }] if !body.tail => format!("fn({ps}){ret} => {}", fmt_expr(e, 0)),
+                _ => format!("fn({ps}){ret} {{\n{}}}", fmt_block(body, 1)),
             }
         }
         Expr::Index { base, index } => format!("{}[{}]", fmt_expr(base, 19), fmt_expr(index, 0)),
@@ -1034,6 +1123,19 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
             let op = if *inclusive { "..=" } else { ".." };
             let side = |e: &Option<Box<Expr>>| e.as_ref().map_or(String::new(), |e| fmt_expr(e, 4));
             format!("{}[{}{op}{}]", fmt_expr(base, 19), side(start), side(end))
+        }
+        Expr::MultiIndex { base, items } => {
+            let side = |e: &Option<Box<Expr>>| e.as_ref().map_or(String::new(), |e| fmt_expr(e, 4));
+            let parts: Vec<String> = items
+                .iter()
+                .map(|it| match it {
+                    ayize_parser::ast::Subscript::At(e) => fmt_expr(e, 0),
+                    ayize_parser::ast::Subscript::Span { start, end, inclusive } => {
+                        format!("{}{}{}", side(start), if *inclusive { "..=" } else { ".." }, side(end))
+                    }
+                })
+                .collect();
+            format!("{}[{}]", fmt_expr(base, 19), parts.join(", "))
         }
         Expr::List(items) => {
             let parts: Vec<String> = items.iter().map(|e| fmt_expr(e, 0)).collect();
@@ -1043,12 +1145,15 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
             let parts: Vec<String> = items.iter().map(|e| fmt_expr(e, 0)).collect();
             format!("set{{{}}}", parts.join(", "))
         }
-        Expr::ListComp { expr, var, iter, cond } => {
-            let base = format!("[{} for {} in {}", fmt_expr(expr, 0), var, fmt_expr(iter, 0));
-            match cond {
-                Some(c) => format!("{base} if {}]", fmt_expr(c, 0)),
-                None => format!("{base}]"),
-            }
+        Expr::ListComp { map, expr, pattern, iter, cond } => {
+            let (open, item, close) = match expr.as_ref() {
+                Expr::Tuple(kv) if *map && kv.len() == 2 => {
+                    ("{", format!("{}: {}", fmt_expr(&kv[0], 0), fmt_expr(&kv[1], 0)), "}")
+                }
+                e => ("[", fmt_expr(e, 0), "]"),
+            };
+            let cond = cond.as_ref().map_or(String::new(), |c| format!(" if {}", fmt_expr(c, 0)));
+            format!("{open}{item} for {pattern} in {}{cond}{close}", fmt_expr(iter, 0))
         }
         Expr::Tuple(items) => {
             let parts: Vec<String> = items.iter().map(|e| fmt_expr(e, 0)).collect();
@@ -1097,15 +1202,14 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
         Expr::Match { scrutinee, arms } => {
             let parts: Vec<String> = arms
                 .iter()
-                .map(|a| format!("{} => {{ {} }}", fmt_pattern(&a.pattern), fmt_block_inline(&a.body)))
+                .map(|a| format!("{} => {{ {} }}", fmt_arm_head(a), fmt_block_inline(&a.body)))
                 .collect();
             format!("match {} {{ {} }}", fmt_expr(scrutinee, 0), parts.join(", "))
         }
-        Expr::StructLit { name, fields } => {
-            let parts: Vec<String> = fields
-                .iter()
-                .map(|(k, v)| format!("{k}: {}", fmt_expr(v, 0)))
-                .collect();
+        Expr::StructLit { name, base, fields } => {
+            let base = base.iter().map(|b| format!("..{}", fmt_expr(b, 0)));
+            let parts: Vec<String> =
+                base.chain(fields.iter().map(|(k, v)| format!("{k}: {}", fmt_expr(v, 0)))).collect();
             format!("{name} {{ {} }}", parts.join(", "))
         }
     }
@@ -1498,6 +1602,17 @@ mod lossless_props {
 mod tests {
     use super::*;
 
+    /// AEP-0056: `=>` com nome, `fn` local, e um valor escrito sem `return` ficam como estavam.
+    #[test]
+    fn fmt_guarda_a_forma_das_funcoes() {
+        let src = "fn f(x: int) -> int => x + 1\n\nfn g(n: int) -> int {\n    fn h<T>(a: T, b) -> T {\n        a\n    }\n    \
+                   fn k(x) => x\n    if n > 1 {\n        return k(n)\n    }\n    if n == 0 {\n        h(1, 2)\n    } else {\n        \
+                   n\n    }\n}\n\nfn i() -> int {\n    return 1\n}\n";
+        assert_eq!(format_program(src).unwrap(), src);
+        let block = format_program("fn main() { print(fn(x) { x }, fn(x) => x) }").unwrap();
+        assert!(block.contains("fn(x) {\n    x\n}, fn(x) => x"), "{block}");
+    }
+
     /// `@property`/`@setter` fazem parte do método: o `fmt` tem de os reimprimir (sem
     /// eles, um getter passava a método normal) e o resultado tem de ser estável.
     #[test]
@@ -1521,6 +1636,30 @@ mod tests {
         assert!(out.contains(&"[".repeat(n)));
         let ifs = format!("{}print(1){}", "if true { ".repeat(n), " }".repeat(n));
         assert!(format_program(&ifs).is_ok());
+    }
+
+    #[test]
+    fn closures_guardam_as_anotacoes() {
+        // As anotações de uma closure são do autor: antes, o fmt apagava-as (o parser descartava-as).
+        let src = "fn main() {\n    let f = fn(x:int,y) -> int => x+y\n    print(f(1, 2))\n}\n";
+        let out = format_program(src).expect("formata");
+        assert!(out.contains("let f = fn(x: int, y) -> int => x + y\n"), "{out}");
+        assert_eq!(format_program(&out).expect("formata"), out, "idempotente");
+    }
+
+    #[test]
+    fn comentario_dentro_de_um_literal_fica_no_sitio() {
+        // Juntar o literal numa linha empurrava o comentário para depois da instrução.
+        let src = "struct P { a: int, b: int }\nfn main() {\n    let p = P {\n        a: 1,\n        // o segundo\n        b: 2,\n    }\n    print(p.b) // fim\n}\n";
+        let out = format_program(src).expect("formata");
+        assert!(
+            out.contains("    let p = P {\n        a: 1,\n        // o segundo\n        b: 2,\n    }\n    print(p.b)  // fim\n"),
+            "{out}"
+        );
+        assert_eq!(format_program(&out).expect("formata"), out, "idempotente");
+        // Sem comentário por dentro, o literal continua a juntar-se numa linha.
+        let sem = format_program("struct P { a: int }\nfn main() {\n    let p = P {\n        a: 1,\n    }\n    print(p.a)\n}\n").expect("formata");
+        assert!(sem.contains("    let p = P { a: 1 }\n"), "{sem}");
     }
 
     #[test]

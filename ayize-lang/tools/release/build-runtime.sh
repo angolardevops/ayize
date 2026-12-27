@@ -20,11 +20,15 @@ export CARGO_PROFILE_RELEASE_STRIP=symbols
 case "$TRIPLE" in
     # Sem isto, o .exe pede a VCRUNTIME140.dll, que não vem com o Windows.
     *-windows-msvc) export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static" ;;
+    # O `ring` compila C que não usa a libc: basta um clang com o alvo WebAssembly, sem o wasi-sdk.
+    wasm32-wasip1)
+        CLANG="${WASM_CLANG:-$(command -v clang-18 || echo "$(brew --prefix llvm@18 2>/dev/null)/bin/clang")}"
+        export CC_wasm32_wasip1="$CLANG" AR_wasm32_wasip1="${WASM_AR:-$(dirname "$(readlink -f "$CLANG")")/llvm-ar}" ;;
 esac
 cargo build --release --target "$TRIPLE" -p ayize-cli ${CARGO_ARGS:-}
 
 BIN="${CARGO_TARGET_DIR:-target}/$TRIPLE/release/ayize"
-case "$TRIPLE" in *-windows-*) BIN="$BIN.exe" ;; esac
+case "$TRIPLE" in *-windows-*) BIN="$BIN.exe" ;; wasm32-*) BIN="$BIN.wasm" ;; esac
 mkdir -p "$(dirname "$OUT")"
 cp "$BIN" "$OUT"
 echo "runtime $TRIPLE → $OUT ($(wc -c < "$OUT" | tr -d ' ') bytes)"

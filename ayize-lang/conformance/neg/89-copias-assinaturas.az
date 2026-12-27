@@ -1,0 +1,14 @@
+// AEP-0057 com AEP-0043 (F3): `with`, `without` e `with_all` têm assinatura, e a cópia tem o tipo do que lá está.
+fn main() {
+    let xs = [1, 2]
+    let certo: list<int> = xs.with(0, 5)
+    print(certo, xs.with(0, "a"), {"a": 1}.with("b", 2).with_all({"c": 3}), set{1}.with(2))
+    print(xs.with("0", 1))
+    print(xs.without(1, 2))
+    print({"a": 1}.with(1, 2))
+    let errado: list<string> = xs.with(0, 5)
+    print(errado, xs.with(0, fn() {
+        let k: int = "s"
+        return k
+    }))
+}

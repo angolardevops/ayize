@@ -242,7 +242,7 @@ pub fn value_work(v: &Value) -> usize {
 /// Qualquer outro objecto nos argumentos de uma chamada nativa mantém-na no token.
 const PURE_DATA_OBJECTS: &[&str] = &[
     "Tensor", "Var", "Frame", "Column", "Matrix", "Regex", "Complex", "Image", "QTensor",
-    "Q4Tensor", "Duration", "Instant", "Error",
+    "Q4Tensor", "Duration", "Timestamp", "Instant", "Error",
 ];
 
 /// `true` se algum argumento (em profundidade: listas, mapas, conjuntos, tuplos, `Result`,
@@ -474,7 +474,7 @@ pub fn from_owned(o: OwnedValue) -> Value {
         OwnedValue::Str(s) => Value::Str(Rc::new(s)),
         OwnedValue::Bytes(b) => Value::Bytes(b),
         OwnedValue::List(xs) => {
-            Value::List(Rc::new(RefCell::new(xs.into_iter().map(from_owned).collect())))
+            Value::list(xs.into_iter().map(from_owned).collect())
         }
         OwnedValue::Tuple(xs) => Value::Tuple(Rc::new(xs.into_iter().map(from_owned).collect())),
         OwnedValue::Map(m) => Value::Map(Rc::new(RefCell::new(
@@ -944,19 +944,96 @@ impl SpawnTask {
     }
 }
 
+/// A função que uma tarefa nova vai correr: uma de topo do programa ou de um módulo `.az`.
+///
+/// Só isto atravessa para a tarefa, e não a closure (é um `Rc`): a tarefa refaz os envs a partir
+/// dos programas já lidos e procura nela o mesmo nome no mesmo módulo.
+pub(crate) struct Target {
+    name: String,
+    module: Option<ModuleId>,
+}
+
+/// O nome com que um módulo foi importado e o ficheiro dele.
+struct ModuleId {
+    name: String,
+    file: PathBuf,
+}
+
+impl ModuleId {
+    fn of(lz: &crate::env::LazyGlobal) -> Option<ModuleId> {
+        Some(ModuleId { name: lz.module.clone()?, file: lz.file.clone()? })
+    }
+}
+
+impl Target {
+    /// O `f` de `spawn f(..)`, escrito numa função cujo escopo é `scope`: uma função de topo do ficheiro
+    /// onde o `spawn` está.
+    ///
+    /// Resolve o nome AGORA, em quem chama: `spawn engano(c)` falha de imediato e com a causa certa, em
+    /// vez de a tarefa não correr e quem espera no canal acabar num deadlock que escondia o nome errado.
+    pub(crate) fn named(name: &str, scope: &Env) -> Result<Target, String> {
+        let unknown =
+            || format!("{}: unknown function `{name}` in spawn (spawn needs a top-level function)", Code::E0575.as_str());
+        if let Some(lz) = crate::env::lazy_of(&crate::env::root(scope)) {
+            if let Some(module) = ModuleId::of(&lz) {
+                let known = lz.prog.functions.iter().any(|f| f.name == name);
+                return known.then(|| Target { name: name.to_string(), module: Some(module) }).ok_or_else(unknown);
+            }
+        }
+        let known = with_ctx(|e| e.program.functions.iter().any(|f| f.name == name))?;
+        known.then(|| Target { name: name.to_string(), module: None }).ok_or_else(unknown)
+    }
+
+    /// A função `f`, se for de topo. Uma closure ou uma função nativa dá `None`.
+    pub(crate) fn of(f: &Value) -> Option<Target> {
+        let Value::Closure(c) = f else { return None };
+        if is_top_level_fn(&c.name, &c.body) {
+            return Some(Target { name: c.name.to_string(), module: None });
+        }
+        let lz = crate::env::lazy_of(&c.env)?;
+        // Compara o corpo: uma closure criada no módulo pode ter o nome de uma função dele.
+        let top = lz.prog.functions.iter().rfind(|f| f.name == *c.name).is_some_and(|f| Arc::ptr_eq(&f.body, &c.body));
+        let module = ModuleId::of(&lz).filter(|_| top)?;
+        Some(Target { name: c.name.to_string(), module: Some(module) })
+    }
+
+    /// Como aparece nas mensagens e no `trace`: `f`, ou `m.f`.
+    fn label(&self) -> String {
+        match &self.module {
+            Some(m) => format!("{}.{}", m.name, self.name),
+            None => self.name.clone(),
+        }
+    }
+
+    /// A função, no env `env` que a tarefa construiu para o programa.
+    fn find(&self, env: &Env) -> Option<Value> {
+        let Some(m) = &self.module else { return crate::lookup(env, &self.name) };
+        let mut found = None;
+        walk_envs(env, |e| {
+            let here = crate::env::lazy_of(e).is_some_and(|lz| {
+                lz.module.as_deref() == Some(m.name.as_str()) && lz.file.as_deref() == Some(m.file.as_path())
+            });
+            if here {
+                found = Some(e.clone());
+            }
+        });
+        crate::lookup(&found?, &self.name)
+    }
+}
+
 /// `spawn f(args)` como instrução: ninguém fica com o handle.
-pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
-    launch(fn_name, args, None)
+pub(crate) fn spawn(f: Target, args: &[Value]) -> Result<(), String> {
+    launch(f, args, None)
 }
 
 /// `spawn f(args)` como expressão: devolve a `Task`.
-pub fn spawn_task(fn_name: &str, args: &[Value]) -> Result<Value, String> {
-    spawn_in(fn_name, args, None).map(task_value)
+pub(crate) fn spawn_task(f: Target, args: &[Value]) -> Result<Value, String> {
+    spawn_in(f, args, None).map(task_value)
 }
 
-fn spawn_in(fn_name: &str, args: &[Value], scope: Option<Arc<ScopeShared>>) -> Result<Arc<TaskEnd>, String> {
-    let end = with_ctx(|e| TaskEnd::new(&e.ctx, fn_name, scope))?;
-    launch(fn_name, args, Some(end.clone()))?;
+fn spawn_in(f: Target, args: &[Value], scope: Option<Arc<ScopeShared>>) -> Result<Arc<TaskEnd>, String> {
+    let end = with_ctx(|e| TaskEnd::new(&e.ctx, &f.label(), scope))?;
+    launch(f, args, Some(end.clone()))?;
     Ok(end)
 }
 
@@ -993,10 +1070,9 @@ impl ScopeHandle {
         if method != "spawn" {
             return Err(err(Code::E0542, format!("Scope has no method `{method}` (try spawn)")));
         }
-        let name = match args.first() {
-            Some(Value::Closure(c)) if is_program_fn(&c.name, &c.body) => c.name.to_string(),
-            Some(Value::Closure { .. } | Value::Native(_) | Value::NativeFn(_) | Value::NativeClosure(_)) => {
-                return Err(err(Code::E0575, "s.spawn: the task must be a top-level function of the main program (like `spawn`), with its arguments after it: `s.spawn(f, x)`"))
+        let target = match args.first() {
+            Some(f @ (Value::Closure(_) | Value::Native(_) | Value::NativeFn(_) | Value::NativeClosure(_))) => {
+                Target::of(f).ok_or_else(|| err(Code::E0575, "s.spawn: the task must be a top-level function of a `.az` file (like `spawn`), with its arguments after it: `s.spawn(f, x)`"))?
             }
             _ => return Err(err(Code::E0533, "s.spawn expects a function and its arguments, e.g. `s.spawn(f, x)` (not a call: `s.spawn(f(x))` runs `f` first)")),
         };
@@ -1004,7 +1080,7 @@ impl ScopeHandle {
             Some(why) => stopped_err(why),
             None => err(Code::E0575, "s.spawn: this `task.scope` has already ended"),
         })?;
-        let end = spawn_in(&name, &args[1..], Some(self.shared.clone()))?;
+        let end = spawn_in(target, &args[1..], Some(self.shared.clone()))?;
         let mut children = self.children.borrow_mut();
         // As que já acabaram saem da lista: um scope longo não cresce com as tarefas que já criou.
         if children.len() >= 64 && children.len().is_power_of_two() {
@@ -1117,24 +1193,18 @@ pub fn sleep(d: std::time::Duration) -> Result<(), String> {
     ctx.stop_point().map_or(Ok(()), |why| Err(stopped_err(why)))
 }
 
-/// Corre a função de topo `fn_name` numa nova tarefa cooperativa, que reconstrói o seu próprio
+/// Corre `target` numa nova tarefa cooperativa, que reconstrói o seu próprio
 /// environment a partir do `Program` partilhado.
-fn launch(fn_name: &str, args: &[Value], end: Option<Arc<TaskEnd>>) -> Result<(), String> {
+fn launch(target: Target, args: &[Value], end: Option<Arc<TaskEnd>>) -> Result<(), String> {
     let owned: Vec<OwnedValue> = args.iter().map(to_owned).collect::<Result<_, _>>()?;
-    let name = fn_name.to_string();
+    let name = target.label();
+    let label = name.clone();
     let handle = end.clone();
     with_ctx(|e| {
         let program = e.program.clone();
         let base = e.base.clone();
         let inherited = InheritedTest::of(e);
         let modules = e.modules.clone();
-        // Resolve o nome AGORA, no pai: `spawn engano(c)` falha de imediato e com a
-        // causa certa, em vez de a tarefa não-correr e quem espera no canal bloquear
-        // num deadlock genérico (que mascararia o nome errado).
-        if !program.functions.iter().any(|f| f.name == name) {
-            return Err(format!("{}: unknown function `{name}` in spawn (spawn needs a top-level function)", Code::E0575.as_str()
-            ));
-        }
         let child = Scheduler::spawn(&e.ctx.sched, move |child| {
             let sched = child.sched.clone();
             let end = end.map(|end| EndGuard { ctx: child.clone(), end });
@@ -1152,7 +1222,7 @@ fn launch(fn_name: &str, args: &[Value], end: Option<Arc<TaskEnd>>) -> Result<()
             // (nunca mascarado por um deadlock a jusante — pilar).
             let env = build_env(&program, base.as_deref(), crate::env::Origin::Task);
             if let Ok(env) = &env {
-                run_task(&sched, env, &name, owned, end.as_ref());
+                run_task(&sched, target.find(env), &name, owned, end.as_ref());
                 teardown_env(env, &program);
             }
             if let Err(e) = env {
@@ -1160,9 +1230,9 @@ fn launch(fn_name: &str, args: &[Value], end: Option<Arc<TaskEnd>>) -> Result<()
             }
             clear_exec();
         })?;
-        crate::trace::spawned(e.ctx.id, child, fn_name);
+        crate::trace::spawned(e.ctx.id, child, &label);
         if let Some(case) = crate::testrun::current_case() {
-            case.adopt(child, fn_name);
+            case.adopt(child, &label);
         }
         if let Some(h) = handle {
             let _ = h.task.set(child);
@@ -1195,14 +1265,6 @@ pub fn in_scheduler() -> bool {
 /// Compara também o corpo: a função de um módulo pode ter o mesmo nome que uma do programa, e a tarefa
 /// correria a outra.
 pub(crate) fn is_top_level_fn(name: &str, body: &Arc<ayize_parser::ast::Block>) -> bool {
-    current_exec().is_some_and(|x| {
-        x.program.functions.iter().rfind(|f| f.name == name).is_some_and(|f| Arc::ptr_eq(&f.body, body))
-    })
-}
-
-/// Como [`is_top_level_fn`], para a função em si: a de um módulo pode ter o mesmo nome que uma do
-/// programa, e a tarefa correria a outra.
-fn is_program_fn(name: &str, body: &Arc<ayize_parser::ast::Block>) -> bool {
     current_exec().is_some_and(|x| {
         x.program.functions.iter().rfind(|f| f.name == name).is_some_and(|f| Arc::ptr_eq(&f.body, body))
     })
@@ -1281,7 +1343,7 @@ where
 /// sem isto, CADA `spawn` vazava o env inteiro do programa (60k `spawn` sequenciais
 /// = centenas de MB, proporcional ao nº de funções — auditoria 2026-12). O mesmo
 /// ciclo existe no env PRÓPRIO de cada módulo `.az` importado (as suas funções
-/// capturam-no): esses envs são alcançados pelas closures dos itens do módulo e
+/// capturam-no): esses envs são os que o importador segura (`Scope::keep_module`), e são
 /// esvaziados também ([`Scope::clear`](crate::env::Scope::clear)), recursivamente
 /// (imports de imports), cada um uma só vez. No fim recolhe os ciclos LOCAIS que a tarefa
 /// deixou (`let f = fn…`), que o colector só veria no limiar seguinte.
@@ -1289,6 +1351,20 @@ where
 /// Seguro: a tarefa terminou e os valores que dela saíram foram por canal como
 /// cópias (`OwnedValue`) — nada fora dela partilha estes `Rc`.
 fn teardown_env(env: &Env, _program: &Program) {
+    // Retira os valores com o borrow curto; larga-os fora dele.
+    walk_envs(env, |e| {
+        let gone = {
+            let mut scope = e.borrow_mut();
+            (scope.take_modules(), scope.clear())
+        };
+        drop(gone);
+    });
+    // Só agora: o que os globais seguravam também já pode ser lixo.
+    crate::gc::collect_at_task_end();
+}
+
+/// Visita uma só vez o env `env` e os dos módulos `.az` que se alcançam a partir dele.
+fn walk_envs(env: &Env, mut visit: impl FnMut(&Env)) {
     let mut seen: Vec<*const std::cell::RefCell<crate::env::Scope>> = Vec::new();
     let mut work: Vec<Env> = vec![env.clone()];
     while let Some(e) = work.pop() {
@@ -1297,27 +1373,15 @@ fn teardown_env(env: &Env, _program: &Program) {
             continue;
         }
         seen.push(p);
-        // Retira os valores com o borrow curto; larga-os fora dele.
-        let vals = e.borrow_mut().clear();
-        for v in &vals {
-            if let Value::Module { items, .. } = v {
-                for it in items.values() {
-                    if let Value::Closure(c) = it {
-                        work.push(c.env.clone());
-                    }
-                }
-            }
-        }
-        drop(vals);
+        work.extend(e.borrow().modules());
+        visit(&e);
     }
-    // Só agora: o que os globais seguravam também já pode ser lixo.
-    crate::gc::collect_at_task_end();
 }
 
-/// Corre a função `name` de uma tarefa `spawn` e reporta (sem engolir) a falha: a quem tem o
+/// Corre a função `f` (`name` nas mensagens) de uma tarefa `spawn` e reporta (sem engolir) a falha: a quem tem o
 /// handle, se houver (`end`), ou em stderr.
-fn run_task(sched: &Scheduler, env: &Env, name: &str, owned: Vec<OwnedValue>, end: Option<&EndGuard>) {
-    let Some(f) = crate::lookup(env, name) else {
+fn run_task(sched: &Scheduler, f: Option<Value>, name: &str, owned: Vec<OwnedValue>, end: Option<&EndGuard>) {
+    let Some(f) = f else {
         task_failed(sched, None, name, "function not found at run");
         return;
     };
@@ -1546,15 +1610,13 @@ pub(crate) fn run_program_with(
 /// deadlock (que vêm como `String`) são embrulhados num `RunError` sem span (a sua
 /// posição já foi mostrada, ou não é de statement).
 pub fn run_program_diag(src: &str, base: Option<&Path>) -> Result<Value, crate::RunError> {
-    let program = Arc::new(crate::parse_src(src).map_err(|m| crate::RunError {
-        code: "E0500".to_string(), msg: m, span: (0, 0), trace: Vec::new(),
-    })?);
+    let program = Arc::new(crate::parse_src(src).map_err(crate::RunError::from_load)?);
     let base_buf = base.map(Path::to_path_buf);
     let prog = program.clone();
     match Scheduler::run_checked(move |ctx| {
         set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone(), test: None, modules: Arc::default() });
         let r = build_env(&prog, base_buf.as_deref(), crate::env::Origin::Main)
-            .map_err(|m| crate::RunError { code: "E0500".to_string(), msg: m, span: (0, 0), trace: Vec::new() })
+            .map_err(crate::RunError::from_load)
             .and_then(crate::run_loaded_diag);
         clear_exec();
         r
@@ -1595,6 +1657,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(genv.upgrade().is_none(), "o env global da tarefa ficou vivo (ciclo Rc)");
         assert!(menv.upgrade().is_none(), "o env do módulo importado ficou vivo (ciclo Rc)");
+    }
+
+    #[test]
+    fn um_modulo_so_com_tipos_vive_enquanto_o_importador() {
+        // O ciclo aqui é dos métodos: env → closure de `ola` → env, sem função exportada.
+        let dir = std::env::temp_dir().join(format!("ayize-so-tipos-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("tipos.az"), "struct User { name: string }\nimpl User { fn ola(self) { return self.name } }\n").unwrap();
+        let prog = std::sync::Arc::new(crate::parse_src("import tipos\nfn main() { return 1 }").unwrap());
+        let env = super::build_env(&prog, Some(&dir), crate::env::Origin::Task).unwrap();
+        let info = crate::typing::type_info("tipos.User").expect("tipos.User não se encontra");
+        let menv = std::rc::Rc::downgrade(&info.env);
+        assert!(crate::lookup(&info.env, "User#ola").is_some(), "o método não se encontra");
+        drop(info);
+        super::teardown_env(&env, &prog);
+        drop(env);
+        crate::task_ctx::with(|t| t.types.borrow_mut().clear()); // o que o fim da tarefa faz
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(menv.upgrade().is_none(), "o env do módulo ficou vivo (ciclo Rc)");
     }
 
     #[test]
@@ -1817,7 +1898,7 @@ mod tests {
         // safe-code que violava a invariante #1. Agora o guard de ciclos devolve E0571.
         use std::cell::RefCell;
         use std::rc::Rc;
-        let xs = Rc::new(RefCell::new(vec![crate::Value::Int(1), crate::Value::Int(2)]));
+        let xs = Rc::new(RefCell::new(crate::items::Items::from(vec![crate::Value::Int(1), crate::Value::Int(2)])));
         xs.borrow_mut().push(crate::Value::List(xs.clone())); // o ciclo
         let err = super::to_owned(&crate::Value::List(xs.clone())).unwrap_err();
         assert!(err.contains("E0571"), "esperava E0571, veio: {err}");
@@ -2217,13 +2298,13 @@ mod tests {
         use crate::value::Value;
         use std::cell::RefCell;
         use std::rc::Rc;
-        let big = Value::List(Rc::new(RefCell::new(vec![Value::Int(1); super::HEAVY_MACS])));
+        let big = Value::list(vec![Value::Int(1); super::HEAVY_MACS]);
         assert_eq!(super::value_work(&big), super::HEAVY_MACS);
         assert!(!super::may_call_back(std::slice::from_ref(&big)));
-        let with_fn = Value::List(Rc::new(RefCell::new(vec![Value::Int(1), Value::NativeFn(|_| Ok(Value::Nil))])));
+        let with_fn = Value::list(vec![Value::Int(1), Value::NativeFn(|_| Ok(Value::Nil))]);
         assert!(super::may_call_back(&[Value::Tuple(Rc::new(vec![with_fn]))]));
         // ciclo: uma lista que se contém não pendura a verificação
-        let cyc = Rc::new(RefCell::new(Vec::new()));
+        let cyc = Rc::new(RefCell::new(crate::items::Items::default()));
         cyc.borrow_mut().push(Value::List(cyc.clone()));
         assert!(!super::may_call_back(&[Value::List(cyc.clone())]));
         cyc.borrow_mut().clear();

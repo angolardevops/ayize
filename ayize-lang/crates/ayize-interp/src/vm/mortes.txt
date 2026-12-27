@@ -46,8 +46,8 @@ depois
 devolve nil
 
 # let a = [probe(1), 2] mark(len(a)) a = 3 mark("trocado")
-2
 fim 1
+2
 trocado
 devolve nil
 

@@ -66,6 +66,9 @@ jobs:
       - name: Install musl-gcc (ring compiles C)
         if: endsWith(inputs.triple, '-musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Install clang (ring compiles C)
+        if: startsWith(inputs.triple, 'wasm')
+        run: sudo apt-get update && sudo apt-get install -y clang-18 llvm-18
       - run: rustup target add ${{ inputs.triple }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -171,13 +174,26 @@ jobs:
         run: |
           [ "$(ls dist/bundles-*/hashes.json | wc -l)" -eq "$HOSTS" ]
           for f in dist/bundles-*/hashes.json; do cmp "$f" dist/bundles-${{ inputs.target }}-linux-x64/hashes.json; done
+      # O runtime WASI: versão e hash fixos, porque é um binário de terceiros.
+      - name: Install wasmtime
+        if: inputs.target == 'wasm'
+        env:
+          NAME: wasmtime-v52.0.1-x86_64-linux
+          SHA256: d9ba28a44c5eef07c6ca9290264433087895a601aef48ba7ea37d92922fdca9b
+        run: |
+          mkdir "$RUNNER_TEMP/wasmtime"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/wasmtime.tar.xz" \
+            "https://github.com/bytecodealliance/wasmtime/releases/download/v52.0.1/$NAME.tar.xz"
+          echo "$SHA256  $RUNNER_TEMP/wasmtime.tar.xz" | sha256sum -c
+          tar -xJf "$RUNNER_TEMP/wasmtime.tar.xz" -C "$RUNNER_TEMP/wasmtime"
+          echo "RUN_WITH=$RUNNER_TEMP/wasmtime/$NAME/wasmtime run --dir=/tmp" >> "$GITHUB_ENV"
       - name: The programs run, from every host
         run: |
           PY=$(command -v python3 || command -v python)
           for d in dist/bundles-*; do
             echo "== $d"
             case "$d" in *-linux-x64) ALL=--all ;; *) ALL= ;; esac
-            "$PY" tools/release/target-check.py run ${{ inputs.target }} "$d" $ALL
+            "$PY" tools/release/target-check.py run ${{ inputs.target }} "$d" $ALL ${RUN_WITH:-}
           done
       - name: The signature is valid (macOS)
         if: runner.os == 'macOS'
@@ -185,7 +201,7 @@ jobs:
           for f in dist/bundles-*/c2026-*; do codesign -v --strict "$f"; done
           echo "$(ls dist/bundles-*/c2026-* | wc -l) signatures verified"
       - name: No dependencies, on Alpine, Ubuntu 20.04 and a read-only empty image (Linux)
-        if: runner.os == 'Linux'
+        if: startsWith(inputs.target, 'linux')
         run: tools/release/check-linux.sh ${{ inputs.target }} dist/bundles-${{ inputs.target }}-linux-x64
 
   native-build:

@@ -11,7 +11,7 @@ fn main() {
     print("schema  = ${vendas.schema()}")   // {regiao: string, produto: string, valor: int}
 
     // Vetorizado por coluna: máscara booleana → filter.
-    let grandes = vendas.filter(vendas.col("valor").gt(80))
+    let grandes = vendas.filter(vendas["valor"] > 80)
     print("valor>80 = ${grandes.to_rows()}")
 
     // split-apply-combine: receita média por região (o null é ignorado).

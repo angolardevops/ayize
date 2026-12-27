@@ -78,7 +78,7 @@ $ ayize build --target linux-arm64     # → build/linux-arm64/<nome>
 ```
 
 Com `--native`, gera código nativo em vez de juntar o interpretador. Os alvos de Linux geram-se em macOS e em
-Linux, sem linker instalado; os de macOS, só num Mac; os de Windows, ainda não:
+Linux, sem linker instalado; os de macOS, só num Mac; os de Windows, ainda não; `wasm` só tem o interpretador:
 
 ```console
 $ ayize toolchain add linux-arm64 --native
@@ -94,9 +94,11 @@ $ ayize build --native fib.az --target linux-arm64
 | `macos-arm64` | macOS Apple Silicon | 1 | [![macos-arm64](https://github.com/angolardevops/ayize/actions/workflows/target-macos-arm64.yml/badge.svg?branch=main)](https://github.com/angolardevops/ayize/actions/workflows/target-macos-arm64.yml) |
 | `macos-x64` | macOS Intel | 2 | [![macos-x64](https://github.com/angolardevops/ayize/actions/workflows/target-macos-x64.yml/badge.svg?branch=main)](https://github.com/angolardevops/ayize/actions/workflows/target-macos-x64.yml) |
 | `windows-x64` | Windows x86-64 | 2 | [![windows-x64](https://github.com/angolardevops/ayize/actions/workflows/target-windows-x64.yml/badge.svg?branch=main)](https://github.com/angolardevops/ayize/actions/workflows/target-windows-x64.yml) |
+| `wasm` | WebAssembly com WASI (`wasm32-wasip1`), sem rede nem tarefas | 3 | [![wasm](https://github.com/angolardevops/ayize/actions/workflows/target-wasm.yml/badge.svg?branch=main)](https://github.com/angolardevops/ayize/actions/workflows/target-wasm.yml) |
 
 O distintivo é a prova: só fica verde se a CI gerar a conformance para esse alvo e a **correr nele**, com o
-mesmo stdout. Nos alvos com código nativo, prova também o `--native`. Tier 1 gera-se em cada um dos três hosts Tier 1; Tier 2, só em Linux. Se não estiver verde, conta com esse alvo como não suportado. Detalhes em [docs/CLI.md](docs/CLI.md#build).
+mesmo stdout. Nos alvos com código nativo, prova também o `--native`. Tier 1 gera-se em cada um dos três hosts Tier 1; Tier 2 e 3, só em Linux. O `wasm` corre num
+runtime WASI, como o [`wasmtime`](https://wasmtime.dev), e a CI corre nele a conformance que não usa rede nem tarefas. Se não estiver verde, conta com esse alvo como não suportado. Detalhes em [docs/CLI.md](docs/CLI.md#build).
 
 ## Primeiro projecto
 

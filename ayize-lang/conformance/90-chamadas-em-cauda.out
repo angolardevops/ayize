@@ -1,0 +1,23 @@
+500000500000 true false
+0 0 0
+Ok(5000050000) Err(negativo: -1)
+5000050000
+local
+closure
+-1
+[E0555] `primeira` is declared to return int, but returned string
+    … 22 tail calls not shown
+[E0501] division by zero: 1 / 0
+    … 41736 tail calls not shown
+[E0501] division by zero: 1 / 0
+    … 1 tail call not shown
+[E0522] recursion limit exceeded (10000); possible infinite recursion
+  note: this call to `fact` is not a tail call: `*` still needs its result
+Ok 0
+[E0522] recursion limit exceeded (10000); possible infinite recursion
+  note: this call to `com_defer` is not a tail call: a `defer` runs after it
+  note: additionally, a `defer` failed while unwinding: [E0522] recursion limit exceeded (10000); possible infinite recursion
+[E0522] recursion limit exceeded (10000); possible infinite recursion
+  note: this call to `conta` is not a tail call: `+` still needs its result
+[E0522] recursion limit exceeded (10000); possible infinite recursion
+  note: this call to `corta` is not a tail call: the function goes on after it

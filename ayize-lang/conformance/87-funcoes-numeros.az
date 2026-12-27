@@ -1,0 +1,17 @@
+// Funções como valores (AEP-0056) com números de tamanho fixo (AEP-0043, F2).
+struct P { x: u8 }
+impl P {
+    fn mais(self, n: u8) -> u8 { self.x.wrapping_add(n) }
+}
+fn sete() -> u8 { 7 }
+fn main() {
+    fn soma(n: u8, acc: u8) -> u8 { if n == 0 { acc } else { soma(n - 1, acc + n) } }
+    print(sete().wrapping_add(255), soma(10, 0))
+    let f = P { x: 250 }.mais
+    print(f(10))
+    let o: ?u8 = 3
+    let g = fn(o: ?u8) -> u8 { if let v = o { v.wrapping_sub(4) } else { 0 } }
+    let k = g(o)
+    print(k)
+    print([1, 2].map(fn(x: int) -> f32 { 0.1 }))
+}

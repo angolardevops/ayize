@@ -50,6 +50,18 @@ Lê-se assim: `main` (linha 9) chamou `outer` (linha 5), que chamou `inner`
 > Em recursão infinita (`E0522`), o traceback mostra muitas repetições da mesma
 > função — é o sinal claro de que falta um caso base.
 
+Uma função que acaba a chamar outra em posição de cauda (`return outra(x)`) sai da pilha nessa altura, e por
+isso não aparece. O traceback diz quantas saíram, no sítio onde estavam:
+
+```console
+    main (line 6)
+    … 41736 tail calls not shown
+    passo (line 2)
+```
+
+Para as ver todas enquanto procuras um erro, guarda o resultado numa variável antes do `return`. O mesmo vale para
+o `--profile`: o tempo fica na função que está a correr, por baixo de quem fez a primeira chamada.
+
 ## `ayize check`: apanhar erros antes de correr
 
 Muitos erros são **estáticos** (`E03xx`/`E04xx`/`E05xx` de análise): `ayize check`
@@ -220,7 +232,7 @@ com cancelamento e prazos. Exemplo completo em
 | **Result/`?`** | `E0523` (`?` em não-Result), `E0524` (Err saiu do programa) | `?` num valor que não é `Result`; um `Err` não tratado | garante que a função devolve sempre `Result`; trata o `Err` no topo com `match`/`unwrap_or` |
 | **Pattern matching** | `E0547` (match não-exaustivo) | nenhum braço casou | acrescenta um braço `_` |
 | **Métodos/membros** | `E0542` (método inexistente), `E0544` (membro de módulo inexistente), `E0530` (valor não chamável) | `xs.frobnicate()`, `mod.bar()` | confirma o nome em [MODULES.md](MODULES.md) / [LANGUAGE.md](LANGUAGE.md) |
-| **Recursão** | `E0522` (limite de recursão) | traceback com a mesma função repetida | adiciona um caso base; ou converte para iteração |
+| **Recursão** | `E0522` (limite de recursão) | traceback com a mesma função repetida | adiciona um caso base; ou passa a chamada para a posição de cauda |
 | **Tensores/treino** | `E0562` (shape mismatch), `E0549` (loss não-finita NaN/Inf) | `@` com formas incompatíveis; treino diverge | confere as dimensões das matrizes; baixa o learning rate / normaliza os dados |
 | **Concorrência** | `E0571` (valor não transferível), `E0576` (deadlock), `E0570` (sem programa a correr) | enviar closure/struct por canal; todas as tarefas bloqueadas; canal fora de `ayize run` | envia só dados; revê quem fecha cada canal; corre via `ayize run` (ver [CONCURRENCY.md](CONCURRENCY.md)) |
 | **Assert** | `E0550` | uma asserção de teste falhou | a mensagem do `assert` diz o quê (ver [TESTING.md](TESTING.md)) |

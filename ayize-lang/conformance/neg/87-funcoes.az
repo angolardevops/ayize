@@ -1,0 +1,42 @@
+// AEP-0056: E0425 (usar antes, ou um `let` que se chama a si próprio), E0434 e E0431 numa `fn` local,
+// E0317 e E0433 no valor de um corpo, e os tipos de uma `fn` local e de um método como valor.
+struct Ponto { x: int }
+impl Ponto {
+    fn norma(self) -> int => self.x
+    fn mais(self, n: int) -> int => self.x + n
+}
+
+fn cedo() {
+    print(depois(1))
+    fn depois(x) => x
+    print(depois(1))
+    let fat = fn(n) => if n <= 1 { 1 } else { n * fat(n - 1) }
+    print(fat(3))
+    fn troca(x) => x
+    troca = fn(x) => x + 1
+    print(troca(1))
+    fn ninguem(n) => ninguem(n - 1)
+}
+
+fn sem_tipo(x) { x + 1 }
+fn sem_fim(x: int) -> int { if x > 1 { x } }
+fn errado(x: int) -> int { "a" }
+
+fn main() {
+    fn local(x: int) -> int { let _y = x }
+    let lambda = fn(x) -> int { let _y = x }
+    fn dobra(x: int) -> string { x * 2 }
+    print(local(1), lambda(1))
+    print(dobra("a"))
+    print(dobra(1, 2))
+    let p = Ponto { x: 1 }
+    let f = p.mais
+    print(f("a"))
+    print(f(1, 2))
+    print(p.nada)
+    let g = Ponto.mais
+    print(g(p))
+    print(g(p, "a"), [p].map(Ponto.norma))
+    cedo()
+    print(sem_tipo(1), sem_fim(1), errado(1))
+}

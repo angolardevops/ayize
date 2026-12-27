@@ -1,0 +1,6 @@
+// Constantes de um módulo, para o `87-const.az` (AEP-0048, §2).
+const LIMITE = 10
+const VERSAO = "v${LIMITE}"
+const _INTERNA = 99
+
+fn dobro_do_limite() -> int { return LIMITE * 2 }
