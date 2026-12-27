@@ -10,8 +10,10 @@ mod bench_env;
 mod bench_init;
 mod bench_report;
 mod bench_run;
+mod ci;
 mod dap;
 mod doctor;
+mod extension;
 mod fix;
 mod fmt;
 mod pkg;
@@ -318,6 +320,14 @@ enum Cmd {
     },
     /// Apaga `build/` e `ayize_modules/` do projecto. Não toca na cache nem em `vendor/`.
     Clean,
+    /// Corre `fmt --check`, `lint` e `test`, sempre com `--locked`, e mostra o detalhe do que falhou.
+    Ci {
+        /// Não usa a rede para as dependências: só `vendor/` e a cache. Falha se faltar alguma.
+        #[arg(long)]
+        offline: bool,
+        #[command(flatten)]
+        pkg: PkgFlag,
+    },
     /// Copia as dependências git (pelo `Ayize.lock`) para `vendor/` e verifica o hash do
     /// conteúdo de cada cópia: a partir daí, `run`/`build` resolvem-nas sem `git` nem rede.
     Vendor {
@@ -592,7 +602,10 @@ fn main() -> ExitCode {
     if std::env::args().len() == 1 {
         return cmd_repl();
     }
-    let mut cli = Cli::parse();
+    let mut cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(e) => return unparsed(&e),
+    };
     // Antes de tudo o que depende da pasta: a edição, o `[ffi]` e o ficheiro de entrada são os do membro.
     if let Err(e) = enter_member(&mut cli.cmd) {
         eprintln!("ayize: {e}");
@@ -610,6 +623,11 @@ fn main() -> ExitCode {
         Cmd::New { nome, lib } => report("new", cmd_new(&nome, lib)),
         Cmd::Remove { nome, .. } => report("remove", cmd_remove(&nome)),
         Cmd::Clean => report("clean", cmd_clean()),
+        Cmd::Ci { offline, .. } => match ci::run(cli.edition.as_deref(), offline) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::FAILURE,
+            Err(e) => report("ci", Err(e)),
+        },
         Cmd::Add { nome, spec, path, git, tag, rev, offline, .. } => {
             pkg::git::set_offline(offline);
             cmd_add(&nome, spec, path, git, tag, rev)
@@ -806,7 +824,7 @@ fn enter_member(cmd: &mut Cmd) -> Result<(), String> {
             (pkg, alvo.as_ref(), false)
         }
         Cmd::Test { pkg, alvos, .. } => (pkg, alvos.first(), false),
-        Cmd::Add { pkg, .. } | Cmd::Remove { pkg, .. } | Cmd::Update { pkg, .. } => (pkg, None, false),
+        Cmd::Add { pkg, .. } | Cmd::Remove { pkg, .. } | Cmd::Update { pkg, .. } | Cmd::Ci { pkg, .. } => (pkg, None, false),
         _ => return Ok(()),
     };
     if let (Some(p), Some(t)) = (&flag.package, target) {
@@ -844,6 +862,26 @@ fn enter_member(cmd: &mut Cmd) -> Result<(), String> {
         _ => {}
     }
     Ok(())
+}
+
+/// O que fazer com argumentos que não são os de nenhum comando: uma extensão com esse nome, ou o erro do clap,
+/// que sugere o comando parecido. Os comandos do `ayize` ganham sempre.
+fn unparsed(e: &clap::Error) -> ExitCode {
+    use clap::{error::{ContextKind, ContextValue, ErrorKind}, CommandFactory};
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let builtin = args.first().is_some_and(|a| a == "help" || Cli::command().find_subcommand(a).is_some());
+    if !builtin {
+        if let Some(code) = extension::run(&args) {
+            return code;
+        }
+    }
+    if let (ErrorKind::InvalidSubcommand, Some(ContextValue::String(name))) = (e.kind(), e.get(ContextKind::InvalidSubcommand)) {
+        if extension::find(name.as_ref()).is_some() {
+            eprintln!("ayize: `{name}` is an extension, and would not receive the flags before its name\n  hint: write `ayize {name}` first");
+            return ExitCode::from(2);
+        }
+    }
+    e.exit()
 }
 
 /// O workspace, se se está na raiz dele e o comando é para todos os membros.
@@ -1128,7 +1166,7 @@ fn cmd_completions(shell: &str) -> ExitCode {
 const COMPLETIONS_BASH: &str = r#"# ayize bash completion.  Ativar:  source <(ayize completions bash)
 _ayize() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
-    local subs="new add remove run repl debug check fmt fix test bench lint doc build install update vendor clean tree doctor publish serve completions help"
+    local subs="new add remove run repl debug check fmt fix test bench lint doc build install update vendor clean tree doctor publish serve ci completions help"
     if [ "$COMP_CWORD" -eq 1 ]; then
         COMPREPLY=( $(compgen -W "$subs --help --version" -- "$cur") )
         return 0
@@ -1141,6 +1179,7 @@ _ayize() {
         remove|update) COMPREPLY=( $(compgen -W "-p" -- "$cur") ) ;;
         fmt)         COMPREPLY=( $(compgen -W "--check -p" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
         fix)         COMPREPLY=( $(compgen -W "--check" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
+        ci)          COMPREPLY=( $(compgen -W "--offline -p" -- "$cur") ) ;;
         install|vendor|tree) COMPREPLY=( $(compgen -W "--offline --locked" -- "$cur") ) ;;
         check|lint)  COMPREPLY=( $(compgen -W "--format --offline --locked -p" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
         test)        COMPREPLY=( $(compgen -W "--offline --locked -p" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
@@ -1158,7 +1197,7 @@ complete -o default -F _ayize ayize
 const COMPLETIONS_ZSH: &str = r#"#compdef ayize
 # ayize zsh completion.  Ativar: guardar como _ayize num diretório do $fpath e recarregar.
 local -a subs
-subs=('new:criar projecto' 'add:adicionar dependência' 'remove:tirar dependência' 'run:correr .az' 'repl:REPL interativo' 'debug:depurador (DAP)' 'check:analisar' 'fmt:formatar' 'fix:migrar type→struct+impl' 'test:correr testes' 'bench:benchmarks' 'lint:linter' 'doc:gerar referência' 'build:executável self-contained' 'install:instalar' 'update:subir versões das deps' 'vendor:copiar deps para vendor/' 'clean:apagar build/ e ayize_modules/' 'tree:grafo de deps' 'doctor:verificar a instalação' 'publish:tag git' 'serve:servir doc' 'completions:gerar auto-completar')
+subs=('new:criar projecto' 'add:adicionar dependência' 'remove:tirar dependência' 'run:correr .az' 'repl:REPL interativo' 'debug:depurador (DAP)' 'check:analisar' 'fmt:formatar' 'fix:migrar type→struct+impl' 'test:correr testes' 'ci:fmt --check, lint e test' 'bench:benchmarks' 'lint:linter' 'doc:gerar referência' 'build:executável self-contained' 'install:instalar' 'update:subir versões das deps' 'vendor:copiar deps para vendor/' 'clean:apagar build/ e ayize_modules/' 'tree:grafo de deps' 'doctor:verificar a instalação' 'publish:tag git' 'serve:servir doc' 'completions:gerar auto-completar')
 if (( CURRENT == 2 )); then
     _describe 'comando' subs
     return
@@ -1171,6 +1210,7 @@ case ${words[2]} in
     fmt)         _arguments '-p[membro do workspace]:membro:' '--check[so verifica]' '*:ficheiro:_files -g "*.az"' ;;
     remove|update) _arguments '-p[membro do workspace]:membro:' ;;
     fix)         _arguments '--check[só mostra o diff]' '*:ficheiro:_files -g "*.az"' ;;
+    ci)          _arguments '-p[membro do workspace]:membro:' '--offline[sem rede]' ;;
     install|vendor|tree) _arguments '--offline[sem rede]' '--locked[lock fixo]' ;;
     check|lint)  _arguments '-p[membro do workspace]:membro:' '--format[formato]:formato:(text json)' '--offline[sem rede]' '--locked[lock fixo]' '*:ficheiro:_files -g "*.az"' ;;
     test)        _arguments '-p[membro do workspace]:membro:' '--offline[sem rede]' '--locked[lock fixo]' '*:ficheiro:_files -g "*.az"' ;;
@@ -1193,6 +1233,7 @@ complete -c ayize -n __fish_use_subcommand -a check       -d 'analisar'
 complete -c ayize -n __fish_use_subcommand -a fmt         -d 'formatar'
 complete -c ayize -n __fish_use_subcommand -a fix         -d 'migrar type→struct+impl'
 complete -c ayize -n __fish_use_subcommand -a test        -d 'correr testes'
+complete -c ayize -n __fish_use_subcommand -a ci          -d 'fmt --check, lint e test'
 complete -c ayize -n __fish_use_subcommand -a bench       -d 'benchmarks'
 complete -c ayize -n __fish_use_subcommand -a lint        -d 'linter estático'
 complete -c ayize -n __fish_use_subcommand -a doc         -d 'gerar referência'
@@ -1212,9 +1253,9 @@ complete -c ayize -n '__fish_seen_subcommand_from add' -l path   -d 'caminho loc
 complete -c ayize -n '__fish_seen_subcommand_from add' -l git    -d 'url git'
 complete -c ayize -n '__fish_seen_subcommand_from add' -l tag    -d 'tag semver'
 complete -c ayize -n '__fish_seen_subcommand_from add' -l rev    -d 'commit'
-complete -c ayize -n '__fish_seen_subcommand_from add run test check lint build install vendor tree bench' -l offline -d 'sem rede'
+complete -c ayize -n '__fish_seen_subcommand_from add run test check lint ci build install vendor tree bench' -l offline -d 'sem rede'
 complete -c ayize -n '__fish_seen_subcommand_from run test check lint build install vendor tree bench' -l locked -d 'não muda o Ayize.lock'
-complete -c ayize -n '__fish_seen_subcommand_from add remove update run build check lint fmt test' -s p -l package -d 'membro do workspace' -x
+complete -c ayize -n '__fish_seen_subcommand_from add remove update run build check lint fmt test ci' -s p -l package -d 'membro do workspace' -x
 complete -c ayize -n '__fish_seen_subcommand_from check lint' -l format -d 'text ou json' -xa 'text json'
 complete -c ayize -n '__fish_seen_subcommand_from run' -l jit   -d 'backend JIT'
 complete -c ayize -n '__fish_seen_subcommand_from build' -l native -d 'binário nativo AOT'

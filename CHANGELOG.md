@@ -5,6 +5,11 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Tooling — `ayize ci` e extensões (AEP-0068)
+
+- `ayize ci` corre `fmt --check`, `lint` e `test` com `--locked`, sempre os três, e mostra o detalhe do que falhou.
+- `ayize foo` corre o `ayize-foo` do `PATH`, se `foo` não for um comando do `ayize`.
+
 ### Language — funções puras (AEP-0058)
 
 - `@pure` antes de um `fn` promete que a função só calcula, e o `check` e o `run` confirmam-no antes de correr:
