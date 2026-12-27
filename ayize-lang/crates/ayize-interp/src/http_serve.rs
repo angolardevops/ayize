@@ -1078,7 +1078,7 @@ mod tests {
         let r = |pairs: Vec<(&str, Value)>| response_parts(&map(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()));
         assert!(r(vec![("stauts", Value::Int(200))]).unwrap_err().contains("unknown response key `stauts`"));
         assert!(r(vec![("status", Value::Int(99))]).is_err());
-        assert!(r(vec![("body", s("a")), ("bytes", Value::List(Rc::new(RefCell::new(vec![]))))]).is_err());
+        assert!(r(vec![("body", s("a")), ("bytes", Value::list(vec![]))]).is_err());
         let hdr = map(vec![("X-A".into(), s("1\r\nSet-Cookie: x"))]);
         assert!(r(vec![("headers", hdr)]).unwrap_err().contains("injection"));
         assert!(response_parts(&Value::Nil).unwrap_err().contains("nil"));

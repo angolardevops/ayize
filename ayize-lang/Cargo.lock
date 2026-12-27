@@ -408,6 +408,7 @@ dependencies = [
  "ayize-lexer",
  "ayize-parser",
  "ayize-sema",
+ "ayize-typeck",
 ]
 
 [[package]]

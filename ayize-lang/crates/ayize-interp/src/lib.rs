@@ -12,6 +12,7 @@ pub mod conc;
 pub(crate) mod ds;
 pub mod env;
 pub mod gc;
+pub mod items;
 pub mod mem;
 pub mod eval;
 mod green;
@@ -157,9 +158,9 @@ fn reflect_builtin(args: &[Value]) -> Result<Value, String> {
 /// introspecção e é isto que entrega).
 fn type_info_value(name: &str, fields: Vec<String>, methods: Vec<String>, properties: Vec<String>) -> Value {
     let list = |v: Vec<String>| {
-        Value::List(Rc::new(std::cell::RefCell::new(
+        Value::list(
             v.into_iter().map(|s| Value::Str(Rc::new(s))).collect(),
-        )))
+        )
     };
     let mut m = std::collections::HashMap::new();
     m.insert("name".to_string(), Value::Str(Rc::new(name.to_string())));
@@ -180,13 +181,14 @@ fn type_info_value(name: &str, fields: Vec<String>, methods: Vec<String>, proper
 /// tipos, e corria em cada `spawn` (cada tarefa constrói o seu env): com 50 `struct` e os
 /// seus `impl`, ~2500 comparações de nomes por tarefa.
 struct ImplIndex<'a> {
+    prog: &'a ayize_parser::ast::Program,
     order: Vec<&'a str>,
     by_type: std::collections::HashMap<&'a str, Vec<&'a ayize_parser::ast::ImplBlock>>,
 }
 
 impl<'a> ImplIndex<'a> {
     fn new(prog: &'a ayize_parser::ast::Program) -> Self {
-        let mut idx = ImplIndex { order: Vec::new(), by_type: std::collections::HashMap::new() };
+        let mut idx = ImplIndex { prog, order: Vec::new(), by_type: std::collections::HashMap::new() };
         for b in &prog.impl_blocks {
             let blocks = idx.by_type.entry(b.for_type.as_str()).or_default();
             if blocks.is_empty() {
@@ -315,9 +317,9 @@ fn ayize_str(args: &[Value]) -> Result<Value, String> {
 /// `bytes(s)` — string → lista de bytes UTF-8 (para hash/crypto/net).
 fn ayize_bytes(args: &[Value]) -> Result<Value, String> {
     match args.first() {
-        Some(Value::Str(s)) => Ok(Value::List(std::rc::Rc::new(std::cell::RefCell::new(
+        Some(Value::Str(s)) => Ok(Value::list(
             s.bytes().map(|b| Value::Int(b as i64)).collect(),
-        )))),
+        )),
         Some(other) => Err(format!("{}: bytes expects a string, got {}", Code::E0545.as_str(), value::type_name(other))),
         None => Err(err(Code::E0545, "bytes is missing an argument")),
     }
@@ -487,7 +489,7 @@ fn fn_closure_named<C: std::ops::Deref<Target = typing::NameCtx>>(
     let body = f.body.clone();
     debug::register_body(&body);
     let sig = typing::sig_for(name, &f.params, f.ret.as_ref(), &ctx);
-    typing::register_lets(&body, &ctx);
+    typing::register_body(&body, &ctx);
     Value::Closure(Rc::new(value::Closure { name: Rc::from(name), params, body, env: env.clone(), sig, code: Default::default() }))
 }
 
@@ -511,11 +513,10 @@ fn decl_type_info(d: Decl, impls: &ImplIndex, tctx: &typing::NameCtx, env: &Env)
         .iter()
         .map(|f| (f.name.clone(), f.ty.as_ref().map(|t| ctx.resolve(t)).unwrap_or(typing::Check::Any)))
         .collect();
-    let mut methods: std::collections::HashSet<String> = inline.iter().map(|m| m.name.clone()).collect();
-    for blk in impls.of(name) {
-        methods.extend(blk.plain_methods().map(|m| m.name.clone()));
-    }
-    typing::TypeInfo { bare: name.to_string(), env: env.clone(), fields, methods, properties: property_names(impls, name), shapes }
+    let all = || inline.iter().chain(impls.of(name).iter().flat_map(|blk| blk.plain_methods()));
+    let methods = all().map(|m| m.name.clone()).collect();
+    let pure = all().filter(|m| impls.prog.is_pure(m)).map(|m| m.name.clone()).collect();
+    typing::TypeInfo { bare: name.to_string(), env: env.clone(), fields, methods, pure, properties: property_names(impls, name), shapes }
 }
 
 /// O registo de um `enum` declarado: a forma dos campos de cada variante (AEP-0050).
@@ -781,7 +782,7 @@ pub(crate) fn define_program_into(
             fields: Rc::new(std::cell::RefCell::new({
                 let mut m = std::collections::HashMap::new();
                 m.insert("name".to_string(), Value::Str(Rc::new(g.name.clone())));
-                m.insert("nodes".to_string(), Value::List(Rc::new(std::cell::RefCell::new(nodes))));
+                m.insert("nodes".to_string(), Value::list(nodes));
                 m
             })),
         };
@@ -1053,6 +1054,15 @@ pub fn import_error(name: &str, base: &Path) -> Option<String> {
         return None;
     }
     feature_gated_msg(name).or_else(|| resolve_module_file(name, base).is_none().then(|| missing_module_msg(name)))
+}
+
+/// O ficheiro que o `import name` de um ficheiro da pasta `base` carrega, ou `None` se `name` é da biblioteca
+/// ou não existe.
+pub fn user_module_file(name: &str, base: &Path) -> Option<PathBuf> {
+    if modules::is_stdlib_module(name) {
+        return None;
+    }
+    resolve_module_file(name, base).and_then(|p| sources::canonicalize(&p).ok())
 }
 
 /// Procura, lê e analisa o módulo `.az` `name` (visto de `base`), e marca-o em `visited`.
@@ -1892,7 +1902,7 @@ mod r7_data_tests {
         match try_run(s).unwrap() {
             Value::List(xs) => assert_eq!(
                 *xs.borrow(),
-                vec![Value::Int(1), Value::Int(2), Value::Int(3)]
+                vec![Value::Int(1), Value::Int(2), Value::Int(3)].into()
             ),
             other => panic!("esperava lista, veio {other:?}"),
         }
@@ -2029,10 +2039,9 @@ mod r1_safety_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
 
     fn list(items: Vec<Value>) -> Value {
-        Value::List(Rc::new(RefCell::new(items)))
+        Value::list(items)
     }
 
     // Função nativa de teste: empurra um valor para uma lista (observa o `defer`).
@@ -2426,6 +2435,37 @@ mod tests {
     }
 
     // ─── Auditoria 2026-12, item aberto: verificação de tipos PROFUNDA ───
+
+    /// AEP-0057: os erros que só se vêem a correr.
+    #[test]
+    fn dados_sem_mutacao_erros_em_execucao() {
+        let cases = [
+            (r#"P { ..dyn_(1) }"#, "E0556", "`P { ..base }` needs a `P` as base, got integer"),
+            (r#"P { ..dyn_(Q { x: 1 }) }"#, "E0556", "`P { ..base }` needs a `P` as base, got a `Q`"),
+            (r#"P { ..p, x: dyn_("a") }"#, "E0556", "field `P.x` expects int, got string"),
+            (r#"[1][dyn_(2)..]"#, "E0502", "slice 2.. out of range: the list has 1 elements"),
+            (r#"[1][1..dyn_(0)]"#, "E0502", "slice 1..0 starts after it ends: the list has 1 elements"),
+            (r#"[1][-1..]"#, "E0502", "slice -1.. out of range"),
+            (r#""abc"[..=3]"#, "E0502", "slice ..=3 out of range: the string has 3 characters"),
+            (r#"b"abc"[..4]"#, "E0502", "slice ..4 out of range: the bytes have 3 elements"),
+            (r#"[1].with(dyn_(3), 1)"#, "E0502", "index 3 out of range: the list has 1 elements"),
+            (r#"[1].without(dyn_(1))"#, "E0502", "index 1 out of range"),
+            (r#"[1].with(dyn_("a"), 1)"#, "E0546", "`with` expects (index, value), with an integer index"),
+            (r#"{"a": 1}.with(dyn_(1), 1)"#, "E0546", "`with` expects a string key, got integer"),
+            (r#"{"a": 1}.with_all(dyn_(1))"#, "E0546", "`with_all` expects a map"),
+            (r#"{k: 1 for k in dyn_([1])}"#, "E0548", "map keys must be strings, got integer"),
+            (r#"dyn_([1]) + dyn_(1)"#, "E0510", "invalid operation `+` between list and integer"),
+            (r#"dyn_(5)[1..]"#, "E0503", "a integer cannot be sliced: `[a..b]` is for list, string and bytes"),
+        ];
+        for (e, code, text) in cases {
+            let src = format!(
+                "struct P {{ x: int }}\nstruct Q {{ x: int }}\nfn dyn_(x) {{ return x }}\n\
+                 fn main() {{ let p = P {{ x: 1 }}  return (p, {e}) }}"
+            );
+            let got = crate::try_run(&src).unwrap_err().to_string();
+            assert!(got.contains(code) && got.contains(text), "{e}: {got}");
+        }
+    }
 
     #[test]
     fn anotacao_de_lista_percorre_os_elementos() {
@@ -2987,7 +3027,7 @@ mod tests {
             ("struct C { r: int }\nimpl C { @property\nfn a(self, x) { return x } }\nfn main() { }", "takes only `self`"),
             ("struct C { r: int }\nimpl C { @property\nfn a(self) { return 1 }\n@setter\nfn a(self) { } }\nfn main() { }", "new value"),
             ("struct C { r: int }\nimpl C { @cached\nfn a(self) { return 1 } }\nfn main() { }", "unknown annotation"),
-            ("struct C { r: int }\nimpl C { @property @setter\nfn a(self) { return 1 } }\nfn main() { }", "at most one"),
+            ("struct C { r: int }\nimpl C { @property @setter\nfn a(self) { return 1 } }\nfn main() { }", "not both"),
         ] {
             let e = err_of(src);
             assert!(e.contains("E0611") && e.contains(frag), "{src}\nveio: {e}");

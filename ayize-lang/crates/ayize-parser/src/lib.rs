@@ -4,8 +4,10 @@
 
 pub mod ast;
 pub mod builtin_types;
+pub mod cover;
 pub mod name;
 pub mod num;
+pub mod pattern;
 pub mod stdlib;
 pub mod similar;
 pub mod train;
@@ -53,6 +55,8 @@ pub struct Parser {
     height: usize,
     /// Os membros do item de topo em curso (`ItemLayout::members`).
     members: Vec<Span>,
+    /// Ver [`Self::implied_values`].
+    implied: Vec<Span>,
     /// A fonte, só para o formatter (ver [`Parser::keep_spelling`]).
     spelling: Option<Arc<str>>,
     /// Tipos declarados neste ficheiro com o nome de um alias (`struct byte`): ganham ao alias.
@@ -80,7 +84,17 @@ impl Parser {
             depth: 0,
             height: 0,
             members: Vec::new(),
+            implied: Vec::new(),
         }
+    }
+
+    /// Depois de parsear: o último passo de cada corpo que devolvia `nil` e passou a devolver o valor de
+    /// uma chamada (AEP-0056), por ordem. É o que `ayize fix --return-nil` usa.
+    pub fn implied_values(&self) -> Vec<Span> {
+        let mut spans = self.implied.clone();
+        spans.sort_by_key(|s| (s.start, s.end));
+        spans.dedup();
+        spans
     }
 
     /// Guarda como cada número e cada tipo foi escrito (`0xFF`, `1_000`, `byte`): o formatter não pode
@@ -561,8 +575,9 @@ mod tests {
     fn lambda_parse() {
         // `fn(x) => x + 1` — corpo conciso vira `{ return x + 1 }`.
         match pe("fn(x) => x + 1") {
-            Expr::Lambda { params, body } => {
+            Expr::Lambda { params, types, body, .. } => {
                 assert_eq!(&params[..], ["x"]);
+                assert!(types.is_none());
                 assert_eq!(body.len(), 1);
                 assert!(matches!(body[0].node, Stmt::Return(Some(_))));
             }
@@ -570,6 +585,14 @@ mod tests {
         }
         // bloco: `fn(a, b) { return a }`
         assert!(matches!(pe("fn(a, b) { return a }"), Expr::Lambda { .. }));
+        // as anotações ficam, uma por parâmetro
+        match pe("fn(a: int, b) -> [int] => a") {
+            Expr::Lambda { types: Some(t), .. } => {
+                assert_eq!(t.params, [Some(Type::Named("int".into())), None]);
+                assert_eq!(t.ret, Some(Type::List(Box::new(Type::Named("int".into())))));
+            }
+            other => panic!("esperava anotações, veio {other:?}"),
+        }
     }
 
     #[test]

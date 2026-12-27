@@ -1,0 +1,177 @@
+// Chamadas em posição de cauda (AEP-0059): pilha constante, seja qual for a função chamada.
+import task
+
+fn soma(n: int, acc: int) -> int {
+    if n == 0 {
+        acc
+    } else {
+        soma(n - 1, acc + n)
+    }
+}
+
+// Mútua, com `return` e com a forma concisa.
+fn par(n: int) -> bool {
+    if n == 0 {
+        return true
+    }
+    return impar(n - 1)
+}
+
+fn impar(n: int) -> bool => match n { 0 => { false }, _ => { par(n - 1) } }
+
+struct Passo {
+    por: int
+}
+
+impl Passo {
+    fn desce(self, n: int) -> int => if n <= 0 { n } else { self.desce(n - self.por) }
+}
+
+// `?` numa instrução anterior não muda nada.
+fn positivo(n: int) -> Result<int, string> {
+    if n < 0 {
+        Err("negativo: ${n}")
+    } else {
+        Ok(n)
+    }
+}
+
+fn soma_ate(n: int, fim: int, acc: int) -> Result<int, string> {
+    if n == fim {
+        return Ok(acc)
+    }
+    let v = positivo(n)?
+    soma_ate(n - 1, fim, acc + v)
+}
+
+fn tubo(n: int) -> int => if n == 0 { 0 } else { n - 1 |> tubo }
+
+fn num_ciclo(n: int) -> int {
+    for i in 0..3 {
+        if i == 1 && n > 0 {
+            return num_ciclo(n - 1)
+        }
+    }
+    return n
+}
+
+// Continuações: cada uma chama a seguinte no fim.
+fn soma_k(n, k) {
+    if n == 0 {
+        return k(0)
+    }
+    return soma_k(n - 1, fn(r) => k(r + n))
+}
+
+// O retorno de cada função continua verificado, e o erro nomeia a que falhou.
+fn mente(v: dyn) -> dyn {
+    return v
+}
+
+fn primeira(n: int) -> int {
+    return segunda(n)
+}
+
+fn segunda(n: int) {
+    if n == 0 {
+        return mente("texto")
+    }
+    return primeira(n - 1)
+}
+
+fn rebenta(n: int) -> int {
+    if n == 0 {
+        return 1 / n
+    }
+
+    return rebenta(n - 1)
+}
+
+// Fora da cauda: a pilha cresce, e o erro diz porquê.
+fn fact(n: int) -> int {
+    if n < 2 {
+        return 1
+    }
+    return n * fact(n - 1)
+}
+
+fn com_defer(n: int) -> int {
+    defer mente(n)
+    if n == 0 {
+        return 0
+    }
+    return com_defer(n - 1)
+}
+
+fn conta(xs: list<int>) -> int => match xs { [] => { 0 }, [_, ..r] => { conta(r) + 1 } }
+
+fn mostra(r) {
+    // As duas primeiras linhas e, do traceback, a nota das que não se mostram.
+    match r {
+        Ok(v) => {
+            print("Ok", v)
+        }
+        Err(e) => {
+            let ls = str(e).split("\n")
+            print(ls[0])
+            for l in ls {
+                if l.contains("note:") || l.contains("not shown") {
+                    print(l)
+                }
+            }
+        }
+    }
+}
+
+// A chamada dentro de uma fatia também não é a última coisa a fazer.
+fn corta(n: int) -> list<int> => corta(n + 1)[1..]
+
+fn main() {
+    print(soma(1_000_000, 0), par(100_000), impar(100_000))
+    print(Passo { por: 1 }.desce(100_000), tubo(100_000), num_ciclo(100_000))
+    print(soma_ate(100_000, 0, 0), soma_ate(5, -9, 0))
+    print(soma_k(100_000, fn(r) => r))
+
+    fn local(n: int, s: string) -> string => if n == 0 { s } else { local(n - 1, s) }
+    print(local(100_000, "local"))
+
+    let tabela = {"f": nil}
+    tabela["f"] = fn(n) => if n == 0 { "closure" } else { tabela["f"](n - 1) }
+    print(tabela["f"](50_000))
+    let desce = Passo { por: 2 }.desce
+    print(desce(100_001))
+
+    mostra(task.guard(fn() {
+    let r = primeira(10)
+
+    return r
+}))
+    mostra(task.guard(fn() {
+    let r = rebenta(41_736)
+    return r
+}))
+    mostra(task.guard(fn() {
+    let r = rebenta(1)
+    return r
+}))
+    mostra(task.guard(fn() {
+    let r = fact(20_000)
+    return r
+}))
+    mostra(task.guard(fn() {
+    let r = com_defer(100)
+    return r
+}))
+    mostra(task.guard(fn() {
+    let r = com_defer(20_000)
+    return r
+}))
+    mostra(task.guard(fn() {
+    let r = conta([i for i in 0..10_500])
+    return r
+}))
+    mostra(task.guard(fn() {
+    let r = corta(0)
+    return r
+}))
+}

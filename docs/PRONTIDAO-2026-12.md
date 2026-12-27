@@ -20,7 +20,7 @@
 
 | # | Afirmação da visão | Estado hoje | Veredicto |
 |---|---|---|---|
-| V1 | Interpretada "como Python" (REPL, iteração rápida, tipagem gradual) | Interpretador *tree-walking*, REPL, `ayize check` com tipos graduais | ✅ **Entregue** |
+| V1 | Interpretada "como Python" (REPL, iteração rápida, tipagem gradual) | Interpretador de bytecode, REPL, `ayize check` com tipos graduais | ✅ **Entregue** |
 | V2 | Compilada | JIT LLVM (subset numérico) + AOT `ayize build --native` (núcleo da linguagem); stdlib no nativo parcial (AEP-22) | 🟡 **Parcial** — compila o *programa hospedeiro*, não os kernels |
 | V3 | "Compilada com Rust e Golang" | Implementação 100% Rust. Go só inspira: CSP (`chan`, `select`, `spawn go`), toolchain única, `go install`-style | ⚠️ **Mal formulada** — ver [ADR-0002](adr/0002-modelo-de-execucao.md) |
 | V4 | O melhor de Go, Rust e Python | Go: CSP + binário único ✅. Rust: erros-como-valores, aritmética verificada, sem UB ✅. Python: REPL, baterias incluídas ✅ | ✅ **Entregue ao nível da linguagem** |

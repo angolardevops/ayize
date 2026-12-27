@@ -9,6 +9,10 @@
 //! PORQUÊ assim, e não um sinal ou uma thread que lê a pilha de outra: não há corridas nem `unsafe`,
 //! funciona no Windows, e com o perfil desligado custa uma comparação por statement.
 //!
+//! **As cópias.** Uma operação que cria uma lista, um mapa, um conjunto ou um struct a partir de outro
+//! copia-o, salvo se ninguém mais o vir (AEP-0057). Isso perde-se sem aviso, ao guardar uma segunda
+//! referência: com o perfil ligado, [`copied`] soma os bytes por linha.
+//!
 //! **O que conta.** O tempo em que a tarefa corre. O tempo parado (canal, `sleep`, I/O, à espera do
 //! token) salta-se: [`flush`] fecha a conta antes de a tarefa largar o token e [`resume`] recomeça-a
 //! quando volta. Uma computação nativa pesada, que corre fora do token (`conc::heavy`), conta.
@@ -17,7 +21,7 @@ use crate::task_ctx::{self, Frame, TaskCtx};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -47,7 +51,12 @@ struct Session {
     format: Format,
     /// Pilha em *folded stacks* → tiques. `BTreeMap`: a saída sai ordenada.
     stacks: BTreeMap<String, u64>,
+    /// (função, linha) → bytes copiados.
+    copies: BTreeMap<(String, u32), u64>,
 }
+
+/// Se há um perfil a correr.
+static ON: AtomicBool = AtomicBool::new(false);
 
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 
@@ -66,7 +75,8 @@ pub fn start(path: &Path, hz: u32, format: Format) -> io::Result<()> {
         // Pelo tempo decorrido e não pelo número de voltas: um `sleep` que se atrasa não perde tiques.
         TICKS.store((t0.elapsed().as_secs_f64() * f64::from(hz)) as u64, Ordering::Relaxed);
     })?;
-    *session() = Some(Session { out, path: path.to_path_buf(), hz, format, stacks: BTreeMap::new() });
+    *session() = Some(Session { out, path: path.to_path_buf(), hz, format, stacks: BTreeMap::new(), copies: BTreeMap::new() });
+    ON.store(true, Ordering::Relaxed);
     Ok(())
 }
 
@@ -75,7 +85,12 @@ pub struct Summary {
     pub path: PathBuf,
     pub samples: u64,
     pub hz: u32,
+    /// As linhas que mais copiaram, da maior para a menor: função, linha e bytes.
+    pub copies: Vec<(String, u32, u64)>,
 }
+
+/// Quantas linhas de cópias se mostram.
+const TOP_COPIES: usize = 5;
 
 /// Fecha o perfil e escreve o ficheiro: uma linha `main;processa;parse 1234` por pilha. `None` se não
 /// há perfil ligado, ou se já foi escrito.
@@ -87,8 +102,11 @@ pub fn finish() -> Option<io::Result<Summary>> {
         Format::Pprof => crate::pprof::encode(&s.stacks, s.hz),
     };
     let samples = s.stacks.values().sum();
-    let Session { mut out, path, hz, .. } = s;
-    Some(out.write_all(&bytes).map(|()| Summary { path, samples, hz }))
+    let Session { mut out, path, hz, copies, .. } = s;
+    let mut copies: Vec<_> = copies.into_iter().map(|((f, line), n)| (f, line, n)).collect();
+    copies.sort_by_key(|(_, _, n)| std::cmp::Reverse(*n));
+    copies.truncate(TOP_COPIES);
+    Some(out.write_all(&bytes).map(|()| Summary { path, samples, hz, copies }))
 }
 
 /// Atribui à pilha actual os tiques desde a última vez que a tarefa olhou. Chama-se ANTES de a pilha
@@ -114,6 +132,33 @@ fn sample(t: &TaskCtx, now: u64) {
     }
 }
 
+/// Se vale a pena chamar [`copied`].
+#[inline]
+pub(crate) fn on() -> bool {
+    ON.load(Ordering::Relaxed)
+}
+
+/// A linha actual copiou `n` elementos de `T`.
+#[inline]
+pub(crate) fn copied<T>(n: usize) {
+    if on() && n > 0 {
+        count(n * std::mem::size_of::<T>());
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn count(bytes: usize) {
+    let at = task_ctx::with(|t| t.frames.borrow().last().map(|f| (name(f), f.1)));
+    if let (Some(at), Some(s)) = (at, session().as_mut()) {
+        *s.copies.entry(at).or_insert(0) += bytes as u64;
+    }
+}
+
+fn name(f: &Frame) -> String {
+    if f.0.is_empty() { "<lambda>".to_string() } else { f.0.to_string() }
+}
+
 /// [`tick`] para quem não tem o `TaskCtx` à mão: antes de a tarefa largar o token.
 pub(crate) fn flush() {
     task_ctx::with(tick);
@@ -129,7 +174,6 @@ pub(crate) fn resume() {
 /// A raiz é a função da tarefa (`main`, ou a do `spawn`), sem o número da tarefa: um servidor com 10 000
 /// ligações quer ver um handler, e não 10 000 pilhas iguais.
 fn folded(frames: &[Frame]) -> String {
-    let name = |f: &Frame| if f.0.is_empty() { "<lambda>".to_string() } else { f.0.to_string() };
     let names: Vec<String> = match frames.len() {
         // Antes da primeira função: construir o ambiente e carregar os módulos.
         0 => vec!["<startup>".into()],
@@ -149,13 +193,13 @@ mod tests {
     use super::*;
 
     fn frames(n: usize) -> Vec<Frame> {
-        (0..n).map(|i| (std::rc::Rc::from(format!("f{i}")), 1, 0..0)).collect()
+        (0..n).map(|i| (std::rc::Rc::from(format!("f{i}")), 1, 0..0, 0)).collect()
     }
 
     #[test]
     fn pilha_em_folded_stacks() {
         assert_eq!(folded(&[]), "<startup>");
-        assert_eq!(folded(&[("main".into(), 3, 0..0), ("".into(), 4, 0..0)]), "main;<lambda>");
+        assert_eq!(folded(&[("main".into(), 3, 0..0, 0), ("".into(), 4, 0..0, 0)]), "main;<lambda>");
         assert_eq!(folded(&frames(200)).split(';').count(), 200);
         let deep = folded(&frames(10_000));
         assert_eq!(deep.split(';').count(), 201);

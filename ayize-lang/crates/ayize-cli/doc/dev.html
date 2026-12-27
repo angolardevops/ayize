@@ -329,6 +329,9 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   por lá. <code>Code::guards</code> diz, para cada instrução, que <code>defer</code> um erro tem de correr.</li>
   <li><strong>Uma operação, um só código.</strong> Indexar, ler um campo ou chamar um método são funções de
   <code>eval.rs</code>, que o runtime nativo também usa. Em <code>vm/ops.rs</code> só estão os caminhos rápidos.</li>
+  <li><strong>Chamadas em cauda</strong> (AEP-0059). As instruções <code>Tail…</code> põem os argumentos no início do
+  frame e trocam a função que lá corre. Se o retorno da que saiu ainda não foi verificado, a assinatura dela fica em
+  <code>Side::checks</code>, uma vez por função, e verifica-se quando a última devolver.</li>
   <li><strong>Quando compila.</strong> Na primeira chamada de cada função.</li>
   <li><strong>Depurador.</strong> Com ele ligado, todas as variáveis vivem em escopos, que é onde ele as lê, e cada
   statement começa por uma instrução que pergunta se é para parar.</li>
@@ -859,6 +862,18 @@ fn dobro(x: int) { // sem anotação de retorno, mas o typeck
     return x * 2   // prova `int` → MIR: -> I64 (AEP-0039 F4)
 }</code></pre>
   </div>
+</div>
+
+<div class="note">
+  <strong>Chamadas em cauda (AEP-0059):</strong> depois do lowering, <code>tail.rs</code> procura as chamadas em cauda que
+  podem voltar à função que as faz: só essas fazem a pilha crescer sem limite, e as outras ficam chamadas normais. Uma
+  função que se chama a si própria passa a saltar para o início (<code>Terminator::Again</code>). As que se chamam umas às
+  outras usam a convenção <code>tailcc</code> do LLVM com <code>musttail</code> (<code>TailCall</code>, <code>TailClosure</code>); as
+  closures ganham uma segunda entrada, com a convenção de C, para o runtime as chamar. O retorno anotado de um lambda que saiu pela
+  cauda confere-o quem devolver: as funções destes ciclos recebem, num argumento a mais, os tipos por conferir.
+  Um struct só com números
+  criado para uma destas chamadas vai para o heap, porque o frame onde vivia acaba. O que não se consegue garantir
+  fica em <code>MirProgram::tail_refused</code>: o JIT cai no interpretador e o AOT dá erro.
 </div>
 
 <div class="note">

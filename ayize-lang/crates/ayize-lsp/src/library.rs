@@ -4,7 +4,7 @@
 //! válido. O tipo de `x` em `x.metodo` não se conhece aqui, por isso mostram-se todos os métodos com esse nome.
 
 use crate::LspPos;
-use ayize_parser::stdlib::{stdlib, Group, Sig};
+use ayize_parser::stdlib::{Effect, stdlib, Group, Sig};
 
 /// Uma sugestão, com a assinatura se a tiver.
 #[derive(Debug, Clone, PartialEq)]
@@ -103,12 +103,17 @@ fn signatures_of(src: &str, path: &[&str]) -> Vec<(String, &'static Sig)> {
     methods.flat_map(|(ty, g, sigs)| sigs.iter().map(move |s| (format!("{}.{}", g.title(ty), s.text), s))).collect()
 }
 
+/// Uma assinatura como se mostra a quem lê: com `@pure`, se uma função pura a pode usar.
+fn marked((label, sig): (String, &'static Sig)) -> String {
+    if sig.effect == Effect::Pure { format!("@pure {label}") } else { label }
+}
+
 /// O texto a mostrar sobre o nome em `pos`, em markdown.
 pub fn hover(src: &str, pos: LspPos) -> Option<String> {
     let at = offset(src, pos);
     let end = at + src[at..].find(|c| !is_word(c)).unwrap_or(src.len() - at);
     let path = path_before(src, end);
-    let mut lines: Vec<String> = signatures_of(src, &path).into_iter().map(|(label, _)| label).collect();
+    let mut lines: Vec<String> = signatures_of(src, &path).into_iter().map(marked).collect();
     if let Some((name, owner)) = path.split_last() {
         if let Some((module, group)) = module_at(src, owner) {
             lines.extend(group.lets.get(*name).map(|c| format!("{module}.{}", c.text)));
@@ -242,7 +247,7 @@ mod tests {
         let is = |s: &str, want: &str| assert_eq!(at(s).as_deref(), Some(format!("```ayize\n{want}\n```").as_str()), "{s}");
         is("import fs\nfs.exi|sts(\"é\")", "fs.exists(path: string) -> bool");
         is("import fs as f\nf.|exists(p)", "fs.exists(path: string) -> bool");
-        is("import random\nlet x = 1\nl|en(x)", &stdlib().modules["builtins"].fns["len"][0].text);
+        is("import random\nlet x = 1\nl|en(x)", &format!("@pure {}", stdlib().modules["builtins"].fns["len"][0].text));
         assert!(at("\"é\".upp|er()").is_some_and(|h| h.contains("string.upper() -> string")));
         assert!(at("xs.sort_|by(f)").is_some_and(|h| h.contains("list<T>.sort_by<K>(key: fn(T) -> K) -> list<T>")));
         is("import math\nmath.|pi", "math.pi: float");

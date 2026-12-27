@@ -1,0 +1,2 @@
+// Um pacote com o nome de um módulo da biblioteca não o substitui (ver 84-combinadores-erros.az).
+fn map(_o, _f) { return "do pacote" }

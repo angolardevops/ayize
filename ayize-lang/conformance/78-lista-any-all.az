@@ -39,9 +39,12 @@ fn main() {
     print(ys.all(aumenta), ys)                                 // true [1, 2, 1, 2]
 
     // ── nada é ignorado em silêncio ──
-    print(task.guard(fn() => xs.any(3)))
-    print(task.guard(fn() => [].all("x")))
-    print(task.guard(fn() => xs.any(fn(x) => x)))
-    print(task.guard(fn() => xs.all(par, 1)))
+    print(task.guard(fn() => dinamico(xs).any(3)))
+    print(task.guard(fn() => dinamico([]).all("x")))
+    print(task.guard(fn() => dinamico(xs).any(fn(x) => x)))
+    print(task.guard(fn() => dinamico(xs).all(par, 1)))
     print(task.guard(fn() => xs.any(fn(x) => x / 0 == 1)))
 }
+
+// Sem tipo conhecido, o erro só aparece ao correr: é esse que este caso mostra.
+fn dinamico(v: dyn) -> dyn { return v }

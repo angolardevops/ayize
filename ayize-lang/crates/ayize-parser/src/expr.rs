@@ -240,6 +240,9 @@ impl Parser {
             {
                 break;
             }
+            if tok == Token::At && self.at_annotation() {
+                break;
+            }
             let (l_bp, r_bp) = match infix_bp(&tok) {
                 Some(bp) if bp.0 >= min_bp => bp,
                 _ => break,
@@ -329,35 +332,27 @@ impl Parser {
     }
 
     /// `fn(params) { ... }` ou `fn(params) => expr` — função anónima. O `fn` já foi
-    /// consumido. Tipos de parâmetro/retorno são opcionais e ignorados (a Ayize é gradual).
+    /// consumido. As anotações são opcionais e verificadas em cada chamada, como numa função com nome.
     fn parse_lambda(&mut self) -> Result<Expr, ParseError> {
         self.expect(Token::LParen)?;
-        let mut params = Vec::new();
+        let mut params: Vec<String> = Vec::new();
+        let mut types = Vec::new();
+        let mut opens = Vec::new();
         while self.peek() != Some(&Token::RParen) {
-            params.push(self.ident()?);
-            if self.eat(&Token::Colon) {
-                let _ = self.parse_type()?; // anotação ignorada
-            }
+            let name = self.parse_param_name(&|n| params.iter().any(|p| p == n), &mut opens)?;
+            params.push(name);
+            types.push(if self.eat(&Token::Colon) { Some(self.parse_type()?) } else { None });
             if !self.eat(&Token::Comma) {
                 break;
             }
         }
         self.expect(Token::RParen)?;
-        if self.eat(&Token::Arrow) {
-            let _ = self.parse_type()?; // tipo de retorno ignorado
-        }
-        let body = if self.eat(&Token::FatArrow) {
-            // `=> expr` ≡ `{ return expr }`
-            let line = self.cur_line();
-            let start = self.cur_span().start;
-            let e = self.parse_expr(0)?;
-            let span = start..self.prev_end();
-            // Forma concisa sem chavetas: `close_line = 0` (via `From<Vec>`).
-            vec![Spanned { line, span, node: Stmt::Return(Some(e)) }].into()
-        } else {
-            self.parse_block()?
-        };
-        Ok(Expr::Lambda { params: params.into_iter().map(Name::from).collect(), body: std::sync::Arc::new(body) })
+        let ret = if self.eat(&Token::Arrow) { Some(self.parse_type()?) } else { None };
+        let gives = !ret.as_ref().is_some_and(crate::ast::Type::is_unit);
+        let types = (ret.is_some() || types.iter().any(Option::is_some))
+            .then(|| std::sync::Arc::new(crate::ast::LambdaTypes { params: types, ret }));
+        let body = std::sync::Arc::new(self.parse_fn_body(gives, opens)?);
+        Ok(Expr::Lambda { params: params.into_iter().map(Name::from).collect(), types, body, def: None })
     }
 
     fn parse_prefix(&mut self) -> Result<Expr, ParseError> {
@@ -526,6 +521,13 @@ impl Parser {
                     let key = self.parse_expr(0)?;
                     self.expect(Token::Colon)?;
                     let value = self.parse_expr(0)?;
+                    if pairs.is_empty() && self.peek() == Some(&Token::For) {
+                        let pair = Expr::Tuple(vec![key, value]);
+                        let comp = self.parse_comprehension(pair, true)?;
+                        self.no_struct_literal = saved;
+                        self.expect(Token::RBrace)?;
+                        return Ok(comp);
+                    }
                     pairs.push((key, value));
                     if !self.eat(&Token::Comma) {
                         break;
@@ -549,23 +551,10 @@ impl Parser {
                 let first = self.parse_expr(0)?;
                 // Comprehension: `[expr for var in iter (if cond)?]`.
                 if self.peek() == Some(&Token::For) {
-                    self.advance();
-                    let var = self.ident()?;
-                    self.expect(Token::In)?;
-                    let iter = self.parse_expr(0)?;
-                    let cond = if self.eat(&Token::If) {
-                        Some(Box::new(self.parse_expr(0)?))
-                    } else {
-                        None
-                    };
+                    let comp = self.parse_comprehension(first, false)?;
                     self.no_struct_literal = saved;
                     self.expect(Token::RBracket)?;
-                    return Ok(Expr::ListComp {
-                        expr: Box::new(first),
-                        var: var.into(),
-                        iter: Box::new(iter),
-                        cond,
-                    });
+                    return Ok(comp);
                 }
                 // Literal de lista normal `[e1, e2, ...]` (vírgula final opcional).
                 let mut items = vec![first];
@@ -700,13 +689,28 @@ impl Parser {
         self.error_prev(&format!("E0581: `{name}` is given twice: keep only one"))
     }
 
-    /// `Nome { campo: valor, ... }` — o `Nome` já foi consumido.
+    /// `for padrão in iter [if cond]`, com o que está antes já lido.
+    fn parse_comprehension(&mut self, expr: Expr, map: bool) -> Result<Expr, ParseError> {
+        self.expect(Token::For)?;
+        let pattern = self.parse_comp_pattern()?;
+        self.expect(Token::In)?;
+        let iter = Box::new(self.parse_expr(0)?);
+        let cond = if self.eat(&Token::If) { Some(Box::new(self.parse_expr(0)?)) } else { None };
+        Ok(Expr::ListComp { map, expr: Box::new(expr), pattern, iter, cond })
+    }
+
+    /// `Nome { campo: valor, ... }` ou `Nome { ..base, campo: valor }` — o `Nome` já foi consumido.
     fn parse_struct_lit(&mut self, name: String) -> Result<Expr, ParseError> {
         self.expect(Token::LBrace)?;
         let saved = self.no_struct_literal;
         self.no_struct_literal = false; // valores dos campos permitem literais de struct
-        let mut fields = Vec::new();
-        while self.peek() != Some(&Token::RBrace) {
+        let mut fields: Vec<(String, Expr)> = Vec::new();
+        let base = if self.eat(&Token::DotDot) { Some(Box::new(self.parse_expr(0)?)) } else { None };
+        let more = base.is_none() || self.eat(&Token::Comma);
+        while more && self.peek() != Some(&Token::RBrace) {
+            if self.peek() == Some(&Token::DotDot) {
+                return Err(self.error("`..base` comes first: `P { ..p, x: 1 }`"));
+            }
             let fname = self.ident()?;
             self.expect(Token::Colon)?;
             let value = self.parse_expr(0)?;
@@ -717,7 +721,7 @@ impl Parser {
         }
         self.no_struct_literal = saved;
         self.expect(Token::RBrace)?;
-        Ok(Expr::StructLit { name, fields })
+        Ok(Expr::StructLit { name, base, fields })
     }
 
     /// Trata `()` `[]` `.` `?`. Devolve `true` se consumiu algo.

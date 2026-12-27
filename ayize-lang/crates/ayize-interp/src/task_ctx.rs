@@ -22,14 +22,15 @@
 
 use crate::conc::ExecCtx;
 use crate::eval::StrIndex;
-use crate::typing::{EnumInfo, LetEntry, TypeInfo};
+use crate::typing::{EnumInfo, LambdaEntry, LetEntry, TypeInfo};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, DefaultHasher};
 use std::rc::Rc;
 
-/// Um frame da pilha de chamadas Ayize: `(função, última linha, span do statement)`.
-pub(crate) type Frame = (Rc<str>, u32, ayize_lexer::Span);
+/// Um frame da pilha de chamadas Ayize: `(função, última linha, span do statement, quantas
+/// funções saíram deste lugar por uma chamada em cauda)`.
+pub(crate) type Frame = (Rc<str>, u32, ayize_lexer::Span, u32);
 
 /// `HashMap` com hasher fixo, para o [`TaskCtx`] poder ser inicializado em `const`
 /// (um `thread_local!` `const` evita a verificação de inicialização preguiçosa em cada
@@ -70,6 +71,7 @@ pub(crate) struct TaskCtx {
     /// Tipagem gradual: `let` anotados, assinaturas e tipos declarados, registados
     /// quando a tarefa constrói o seu env a partir do programa.
     pub(crate) lets: RefCell<FixedMap<usize, LetEntry>>,
+    pub(crate) lambdas: RefCell<FixedMap<usize, LambdaEntry>>,
     /// `None` = procurado e não declarado (não volta a procurar-se: ver `lazy_types`).
     pub(crate) types: RefCell<FixedMap<String, Option<Rc<TypeInfo>>>>,
     /// Os `enum` declarados, como `types` (AEP-0050: a leitura tipada de JSON).
@@ -117,6 +119,7 @@ impl TaskCtx {
             frames: RefCell::new(Vec::new()),
             str_index: RefCell::new(None),
             lets: RefCell::new(fixed_map()),
+            lambdas: RefCell::new(fixed_map()),
             types: RefCell::new(fixed_map()),
             enums: RefCell::new(fixed_map()),
             lazy_types: RefCell::new(Vec::new()),
@@ -186,7 +189,7 @@ pub(crate) fn with<R>(f: impl FnOnce(&TaskCtx) -> R) -> R {
 pub(crate) fn frames_if_readable() -> Vec<(String, u32)> {
     let read = |t: &TaskCtx| {
         let frames = t.frames.try_borrow().ok()?;
-        Some(frames.iter().map(|(n, l, _)| (n.to_string(), *l)).collect())
+        Some(frames.iter().map(|(n, l, ..)| (n.to_string(), *l)).collect())
     };
     let t = CURRENT.get();
     if t.is_null() {
@@ -411,7 +414,7 @@ mod tests {
     fn candidatos_do_colector_viajam_com_a_tarefa() {
         crate::gc::collect();
         let antes = crate::gc::stats().candidates;
-        let xs = crate::value::Value::List(Rc::new(RefCell::new(Vec::new())));
+        let xs = crate::value::Value::list(Vec::new());
         crate::gc::note_container(&xs);
         assert_eq!(crate::gc::stats().candidates, antes + 1);
         enter(&TaskCtx::new(), || assert_eq!(crate::gc::stats().candidates, 0, "a outra tarefa começa sem candidatos"));
@@ -428,7 +431,7 @@ mod tests {
             with(|t| {
                 assert_eq!(t.call_depth.get(), 0);
                 t.call_depth.set(99);
-                t.frames.borrow_mut().push((Rc::from("g"), 1, 0..1));
+                t.frames.borrow_mut().push((Rc::from("g"), 1, 0..1, 0));
             });
             assert_eq!(frames_if_readable(), [("g".to_string(), 1)]);
             let suspended = leave();

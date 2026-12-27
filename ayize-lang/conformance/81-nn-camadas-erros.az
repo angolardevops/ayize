@@ -19,5 +19,6 @@ fn main() {
   print(task.guard(fn() => nn.slice(x, 2, 2)))
   print(task.guard(fn() => nn.slice(x, 0, 9, axis: 0)))
   print(task.guard(fn() => t.set_value(linalg.zeros([4, 5]))))
-  print(task.guard(fn() => nn.attention(x, x, x, causal: 1)))
+  let one: dyn = 1 // `causal: 1` nem chega a correr
+  print(task.guard(fn() => nn.attention(x, x, x, causal: one)))
 }

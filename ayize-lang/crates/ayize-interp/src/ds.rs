@@ -194,7 +194,7 @@ impl Eq for HeapKey {}
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 fn new_list(items: Vec<Value>) -> Value {
-    Value::List(Rc::new(RefCell::new(items)))
+    Value::list(items)
 }
 
 fn opt(v: Option<Value>) -> Value {
@@ -233,7 +233,7 @@ fn split_kwargs<'a>(
 /// outra deque (lida por snapshot, por isso `d.extend(d)` é seguro).
 fn iter_items(v: &Value, what: &str) -> Result<Vec<Value>, String> {
     match v {
-        Value::List(xs) => Ok(xs.borrow().clone()),
+        Value::List(xs) => Ok(xs.borrow().to_vec()),
         Value::Tuple(xs) => Ok(xs.as_ref().clone()),
         Value::Set(s) => Ok(s.borrow().to_vec()),
         Value::Object { type_name, data } if type_name.as_str() == "Deque" => {

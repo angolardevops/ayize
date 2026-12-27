@@ -1,0 +1,4 @@
+north     65.0  coffee > tea
+south     37.0  coffee > tea
+total    102.0
+Err(cannot parse `ten` as int)
