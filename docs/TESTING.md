@@ -173,7 +173,7 @@ escrevem aparece logo. Com vários, aparece quando o ficheiro acaba, e o stdin d
 
 | Opção | O que faz |
 |---|---|
-| `--timeout 30s` | reprova com `E0629` um teste que demore mais (`500ms`, `30s`, `2m`). Os seguintes correm num processo novo. Sem esta opção não há limite |
+| `--timeout 30s` | reprova com `E0622` um teste que demore mais (`500ms`, `30s`, `2m`). Os seguintes correm num processo novo. Sem esta opção não há limite |
 | `--fail-fast` | pára no primeiro teste que falhe. Os outros ficheiros que estavam a correr são interrompidos |
 | `--retries N` | repete até `N` vezes, num processo novo, cada teste que falhe |
 | `--watch` | volta a correr os testes quando muda um `.az` ou o `Ayize.toml`. Ctrl-C para sair |

@@ -607,7 +607,7 @@ impl Parser {
             }
             Some(Token::At) => self.parse_pure_local_fn(),
             Some(Token::Const) => Err(self.error(
-                "E0622: `const` is declared at the top level of a module; inside a function, use `let`",
+                "E0629: `const` is declared at the top level of a module; inside a function, use `let`",
             )),
             Some(Token::If) => self.parse_if(),
             Some(Token::Match) => self.parse_match(),

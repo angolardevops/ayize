@@ -158,7 +158,7 @@ impl TestSession {
                 t.since.elapsed() > limit && !running.open.iter().any(|inner| inner.parent == Some(t.id))
             });
             let Some(t) = late else { continue };
-            let code = crate::codes::Code::E0629.as_str();
+            let code = crate::codes::Code::E0622.as_str();
             self.emit(&TestEvent::Result(TestResult {
                 path: t.path.clone(),
                 passed: false,

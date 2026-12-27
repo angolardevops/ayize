@@ -101,7 +101,7 @@ fn os_ficheiros_correm_ao_mesmo_tempo_e_com_um_job_nao() {
         std::fs::remove_file(d.0.join(f)).expect("rm");
     }
     // `a` espera em vão; `b` já encontra a marca de `a`.
-    d.run(&["-j", "1", "--timeout", "500ms", "."]).want(1, &["FAIL test_a", "E0629", "1 passed, 1 failed"], &[]);
+    d.run(&["-j", "1", "--timeout", "500ms", "."]).want(1, &["FAIL test_a", "E0622", "1 passed, 1 failed"], &[]);
 }
 
 /// O relatório e o que os programas escrevem saem pela ordem dos ficheiros, com qualquer `--jobs`.
@@ -263,7 +263,7 @@ fn test_fim() { assert(true, "x") }
     for sched in ["threads", "green"] {
         let out = d.cmd(&["--timeout", "300ms", "a.az"]).env("AYIZE_SCHED", sched).output().expect("ayize");
         let r = Run { code: out.status.code(), stdout: String::new(), report: String::from_utf8_lossy(&out.stderr).into_owned(), took: Duration::ZERO };
-        r.want(1, &["FAIL s › preso", "FAIL s › a dormir", "[E0629] the test took longer than 300ms", "2 passed, 2 failed"], &["top level"]);
+        r.want(1, &["FAIL s › preso", "FAIL s › a dormir", "[E0622] the test took longer than 300ms", "2 passed, 2 failed"], &["top level"]);
     }
 }
 
@@ -274,7 +274,7 @@ fn o_timeout_conta_por_teste() {
     let topo = "import test\ntest.it(\"a\", fn() { test.expect(1).to_equal(1) })\nwhile true { }\n";
     let d = Dir::new("por_teste", &[("varios.az", varios), ("topo.az", topo)]);
     d.run(&["--timeout", "1500ms", "varios.az"]).want(0, &["5 passed"], &[]);
-    d.run(&["--timeout", "300ms", "topo.az"]).want(1, &["FAIL top level", "E0629", "1 passed, 1 failed"], &[]);
+    d.run(&["--timeout", "300ms", "topo.az"]).want(1, &["FAIL top level", "E0622", "1 passed, 1 failed"], &[]);
 }
 
 #[test]

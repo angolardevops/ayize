@@ -109,7 +109,7 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - `--filter`, `--tag` e `--shard I/N` escolhem os testes, e o comando aceita vários ficheiros e pastas. Não
   escolher nenhum teste é um erro. As etiquetas dão-se com `tags:` em `test.it`, `test.describe`, `e2e.it` e
   `fuzz.run`.
-- `--timeout` reprova um teste preso (`E0629`), `--fail-fast` pára no primeiro que falhe, `--retries N` repete os
+- `--timeout` reprova um teste preso (`E0622`), `--fail-fast` pára no primeiro que falhe, `--retries N` repete os
   que falham e marca como instáveis os que passam, e `--watch` volta a correr tudo quando um ficheiro muda.
 - O tempo do sumário passa a ser o que o comando demorou, e não a soma dos testes.
 

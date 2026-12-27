@@ -2838,9 +2838,9 @@ grelha 4x4 16 cheia a meio</code></pre>
   <code>E0501</code> antes de o programa correr. A aritmética é a mesma do programa a correr (<code>7 / 2</code> é
   <code>3</code>).</li>
   <li>Uma lista, um mapa ou uma chamada de função não são constantes (seriam mutáveis ou teriam efeitos): para
-  isso, usa uma função. É o <code>E0622</code>, tal como uma constante que dependa de si própria.</li>
+  isso, usa uma função. É o <code>E0629</code>, tal como uma constante que dependa de si própria.</li>
   <li>É imutável: atribuir-lhe é <code>E0434</code>. O nome também não se volta a ligar num <code>let</code>, num
-  parâmetro ou num <code>for</code> (<code>E0622</code>): <code>LADO</code> quer dizer uma coisa só no módulo
+  parâmetro ou num <code>for</code> (<code>E0629</code>): <code>LADO</code> quer dizer uma coisa só no módulo
   todo.</li>
   <li>Num <code>match</code>, uma constante casa com o seu valor, como o literal. Um <code>float</code> não é um
   padrão.</li>
@@ -5176,7 +5176,7 @@ fn test_port() { assert(true, "no other file runs now") }</code></pre>
 <h2 id="test-limites">Limites, repetições e <code>--watch</code></h2>
 <table>
   <tr><th>Opção</th><th>O que faz</th></tr>
-  <tr><td><code>--timeout 30s</code></td><td>reprova com <a href="#E0629"><code>E0629</code></a> um teste que demore mais (<code>500ms</code>, <code>30s</code>, <code>2m</code>); sem ela, não há limite</td></tr>
+  <tr><td><code>--timeout 30s</code></td><td>reprova com <a href="#E0622"><code>E0622</code></a> um teste que demore mais (<code>500ms</code>, <code>30s</code>, <code>2m</code>); sem ela, não há limite</td></tr>
   <tr><td><code>--fail-fast</code></td><td>pára no primeiro teste que falhe</td></tr>
   <tr><td><code>--retries N</code></td><td>repete até <code>N</code> vezes cada teste que falhe; um que passe ao repetir não reprova, mas aparece como instável (<em>flaky</em>), com a primeira falha</td></tr>
   <tr><td><code>--watch</code></td><td>volta a correr os testes quando um ficheiro muda</td></tr>
@@ -10078,11 +10078,11 @@ selecção dos mais comuns:</p>
   <tr id="E0619"><td><code>E0619</code></td><td>duas <code>fn test_*</code> com o mesmo nome no mesmo ficheiro: só a última corria</td></tr>
   <tr id="E0620"><td><code>E0620</code></td><td>o processo acabou a meio de um <a href="#test-isolado">teste</a>: um <code>os.exit</code>, um sinal ou uma biblioteca nativa que rebentou</td></tr>
   <tr id="E0621"><td><code>E0621</code></td><td>um teste deixou <a href="#test-tarefas">tarefas</a> bloqueadas para sempre, ou ainda a correr 5 segundos depois</td></tr>
-  <tr id="E0622"><td><code>E0622</code></td><td><code>const</code> inválido: o valor não é constante (uma lista, uma chamada), o nome volta a ligar-se num <code>let</code>, parâmetro ou <code>for</code>, depende de si próprio, ou é um <code>float</code> num padrão de <code>match</code> (ver <a href="#const">Constantes</a>)</td></tr>
+  <tr id="E0622"><td><code>E0622</code></td><td>um teste demorou mais do que o <a href="#test-limites"><code>--timeout</code></a> do <code>ayize test</code></td></tr>
   <tr id="E0623"><td><code>E0623</code></td><td>uma função <a href="#funcional"><code>@pure</code></a> que altera um valor, tem um efeito, usa algo que não é puro, ou de que não se sabe o tipo</td></tr>
   <tr id="E0624"><td><code>E0624</code></td><td>padrão que pode não casar num <code>let</code>, parâmetro, <code>for</code> ou compreensão: usa <code>match</code></td></tr>
   <tr id="E0625"><td><code>E0625</code></td><td>nomes de um padrão: repetidos, ou diferentes (nome ou tipo) entre as alternativas de <code>|</code></td></tr>
-  <tr id="E0629"><td><code>E0629</code></td><td>um teste demorou mais do que o <a href="#test-limites"><code>--timeout</code></a> do <code>ayize test</code></td></tr>
+  <tr id="E0629"><td><code>E0629</code></td><td><code>const</code> inválido: o valor não é constante (uma lista, uma chamada), o nome volta a ligar-se num <code>let</code>, parâmetro ou <code>for</code>, depende de si próprio, ou é um <code>float</code> num padrão de <code>match</code> (ver <a href="#const">Constantes</a>)</td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>aviso: <code>type</code> de registo deprecado; <code>ayize fix</code> reescreve-o em <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>aviso: <code>graph</code>, <code>dataset</code> ou <code>checkpoint</code>, <a href="#keywords-deprecated">deprecados</a></td></tr>
   <tr id="W0024"><td><code>W0024</code></td><td>aviso: um <code>let mut</code> com tipo conhecido é reatribuído com outro tipo conhecido (<code>let mut x = 0</code> e depois <code>x = "s"</code>); declara <code>let mut x: dyn</code> se for de propósito</td></tr>
