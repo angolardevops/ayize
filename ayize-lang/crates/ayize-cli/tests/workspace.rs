@@ -155,6 +155,69 @@ fn test_na_raiz_corre_cada_membro_na_pasta_dele() {
 }
 
 #[test]
+fn as_opcoes_do_test_valem_para_o_workspace_inteiro() {
+    let d = Dir::new("test_opcoes");
+    d.write("core/tests/c.az", "fn test_um() { assert(true) }\nfn test_dois() { assert(true) }\n");
+    d.write("app/tests/a.az", "fn test_tres() { assert(true) }\n");
+
+    // Basta que o texto exista num dos membros.
+    let text = d.ok("", &["test", "--filter", "tres"]);
+    assert!(text.contains("no test matches (2 test(s) left out)") && text.contains("test_tres"), "{text}");
+    d.fails("", &["test", "--filter", "nada"], &["no test in this workspace matches"]);
+    d.ok("", &["test", "--filter", "nada", "--allow-empty"]);
+    d.fails("", &["test", "-p", "core", "--filter", "tres"], &["matches --filter \"tres\""]);
+
+    // As partes do `--shard`, juntas, são os testes todos, cada um uma vez.
+    let partes = d.ok("", &["test", "--shard", "1/2"]) + &d.ok("", &["test", "--shard", "2/2"]);
+    for t in ["test_um", "test_dois", "test_tres"] {
+        assert_eq!(partes.matches(t).count(), 1, "{t}:\n{partes}");
+    }
+
+    d.write("core/tests/c.az", "fn test_um() { assert(false) }\n");
+    let (ok, text) = d.ayize("", &["test", "--fail-fast"]);
+    assert!(!ok && text.contains("failed in: core") && text.contains("left out: app, gen") && !text.contains("test_tres"), "{text}");
+}
+
+#[test]
+fn test_watch_na_raiz_vigia_todos_os_membros() {
+    let d = Dir::new("test_watch");
+    d.write("core/tests/c.az", "import core\nfn test_v() { assert(core.v() == 7) }\n");
+    d.write("app/tests/a.az", "import core\nfn test_app() { assert(core.v() == 8) }\n");
+    let log = d.0.join("log");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ayize"))
+        .args(["test", "--watch"])
+        .current_dir(&d.0)
+        .env("AYIZE_HOME", d.0.join(".home"))
+        .env_remove("AYIZE_LANG")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::fs::File::create(&log).unwrap())
+        .spawn()
+        .expect("ayize --watch");
+    let espera = |vezes: usize| {
+        let start = std::time::Instant::now();
+        loop {
+            let s = d.read("log");
+            if s.matches("waiting for changes").count() >= vezes {
+                return Ok(s);
+            }
+            if start.elapsed().as_secs() > 60 {
+                return Err(s);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    let visto = espera(1).and_then(|_| {
+        d.write("core/src/core.az", "fn v() {\n    return 8\n}\n");
+        espera(2)
+    });
+    let _ = child.kill();
+    let _ = child.wait();
+    let visto = visto.unwrap_or_else(|s| panic!("não voltou a correr:\n{s}"));
+    let (antes, depois) = visto.split_once("waiting for changes").unwrap();
+    assert!(antes.contains("failed in: app") && depois.contains("failed in: core"), "{visto}");
+}
+
+#[test]
 fn add_remove_e_update_mexem_no_membro_escolhido() {
     let d = Dir::new("add");
     let root = d.read("Ayize.toml");

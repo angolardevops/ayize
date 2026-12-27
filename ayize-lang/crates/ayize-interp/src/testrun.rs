@@ -16,23 +16,29 @@ use std::sync::{Arc, Mutex};
 pub(crate) struct TestState;
 
 impl TestState {
-    /// Entra num `describe`.
-    pub(crate) fn push_suite(name: String) {
-        task_ctx::with(|t| t.test_path.borrow_mut().push(name));
-    }
-
-    /// Sai do `describe` corrente.
-    pub(crate) fn pop_suite() {
+    /// Corre `body` dentro de um `describe`: os testes dele herdam as etiquetas `tags`.
+    pub(crate) fn in_suite<R>(name: String, tags: Vec<String>, body: impl FnOnce() -> R) -> R {
+        let outer = task_ctx::with(|t| {
+            t.test_path.borrow_mut().push(name);
+            let mut all = t.test_tags.borrow_mut();
+            let outer = all.len();
+            all.extend(tags);
+            outer
+        });
+        let r = body();
         task_ctx::with(|t| {
             t.test_path.borrow_mut().pop();
+            t.test_tags.borrow_mut().truncate(outer);
         });
+        r
     }
 
     /// Regista um teste que não corre (`test.skip`, `test.todo`).
     pub(crate) fn record_unrun(name: String, kind: &'static str) {
         let Some(session) = crate::conc::current_test_session() else { return };
         let path = path_of(name);
-        if session.begin(&path) {
+        let tags = task_ctx::with(|t| t.test_tags.borrow().clone());
+        if session.begin(&path, &tags, inside_a_test()) {
             session.record(TestResult { path, passed: true, error: None, duration_ms: 0, kind, fuzz_cases: None });
         }
     }
@@ -42,6 +48,8 @@ impl TestState {
 #[derive(Default)]
 pub(crate) struct TestCase {
     path: Vec<String>,
+    /// O relógio do `--timeout` (ver `TestSession::clock_start`).
+    clock: u64,
     /// As tarefas criadas durante o teste, também as criadas por outras: `(id, função)`.
     tasks: Mutex<Vec<(usize, String)>>,
     /// As falhas dessas tarefas; `None` depois de o resultado estar dado.
@@ -131,18 +139,25 @@ impl Drop for PanicWatch {
 /// O nome, no relatório, do que corre fora de qualquer teste: as instruções de topo do ficheiro.
 pub(crate) const TOP_LEVEL: &str = "top level";
 
-/// Corre um teste e regista o resultado. O teste só acaba quando acabam as tarefas que criou.
+/// `true` dentro de um teste que já está a correr (sem contar as instruções de topo).
+fn inside_a_test() -> bool {
+    current_case().is_some_and(|c| c.path != [TOP_LEVEL])
+}
+
+/// Corre um teste e regista o resultado. As etiquetas `tags` somam-se às dos `describe`. O teste só acaba quando acabam as tarefas que criou.
 /// `body` devolve também o número de casos (só o `fuzz.run`). `false` se o teste falhou.
-pub(crate) fn run_case(name: String, kind: &'static str, body: impl FnOnce() -> (Result<(), String>, Option<u64>)) -> bool {
+pub(crate) fn run_case(name: String, kind: &'static str, tags: Vec<String>, body: impl FnOnce() -> (Result<(), String>, Option<u64>)) -> bool {
     // Fora de `ayize test` (p.ex. `ayize run` de um ficheiro com `test.it`) não há sessão:
     // o teste corre na mesma, mas ninguém lê o resultado.
     let Some(session) = crate::conc::current_test_session() else { return body().0.is_ok() };
     let top_level = name == TOP_LEVEL && current_case().is_none();
     let path = path_of(name);
-    if !session.begin(&path) {
-        return true; // já correu, e o resultado está dado
+    let tags = task_ctx::with(|t| [&t.test_tags.borrow()[..], &tags].concat());
+    if !session.begin(&path, &tags, top_level || inside_a_test()) {
+        return true; // o resultado já está dado, ou não foi escolhido
     }
-    let case = Arc::new(TestCase { path: path.clone(), failures: Mutex::new(Some(Vec::new())), ..Default::default() });
+    let clock = session.clock_start(current_case().map(|c| c.clock), path.clone(), kind);
+    let case = Arc::new(TestCase { path: path.clone(), clock, failures: Mutex::new(Some(Vec::new())), ..Default::default() });
     let outer = task_ctx::with(|t| t.test_case.replace(Some(case.clone())));
     let start = std::time::Instant::now();
     let mut fuzz_cases = None;
@@ -156,6 +171,7 @@ pub(crate) fn run_case(name: String, kind: &'static str, body: impl FnOnce() -> 
         r
     });
     task_ctx::with(|t| *t.test_case.borrow_mut() = outer);
+    session.clock_stop(clock);
     let passed = result.is_ok();
     if top_level && passed {
         session.emit(&TestEvent::Passed(path));
@@ -164,8 +180,9 @@ pub(crate) fn run_case(name: String, kind: &'static str, body: impl FnOnce() -> 
         session.record(TestResult { path, passed, error: result.err(), duration_ms, kind, fuzz_cases });
     }
     // Uma tarefa que não pára, ou um escalonador abortado por um deadlock, estragava os testes
-    // seguintes: esses correm num processo novo.
-    if session.has_own_process() && (late || crate::conc::scheduler_aborted()) {
+    // seguintes: esses correm num processo novo. Com `--fail-fast`, quem lançou este decide se há seguintes.
+    let stop = !passed && session.stops_on_failure();
+    if session.has_own_process() && (late || stop || crate::conc::scheduler_aborted()) {
         session.emit(&TestEvent::Restart);
         std::process::exit(0);
     }
