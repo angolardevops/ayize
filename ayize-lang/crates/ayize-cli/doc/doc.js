@@ -38,7 +38,7 @@
   const LANGS = {
     az: [COM, ["com", /\/\*[\s\S]*?\*\//y], STR, NUM,
       ["ai", /\b(?:train|finetune|infer|embed)\b(?=\s+[a-z_])|\bon\b(?=\s+[\w["(])/y],
-      ["kw", /\b(?:fn|let|mut|if|else|for|in|while|loop|match|return|break|continue|import|type|contract|enum|defer|spawn|select|case|default|chan|go|true|false|nil|self|struct|impl|model|graph|dataset|checkpoint)\b(?!\s*[.(:])|\b(?:chan|fn|self|nil|true|false|default|for|if|match|else)\b|@(?:property|setter|model|distributed)\b/y]],
+      ["kw", /\b(?:fn|let|mut|const|if|else|for|in|while|loop|match|return|break|continue|import|type|contract|enum|defer|spawn|select|case|default|chan|go|true|false|nil|self|struct|impl|model|graph|dataset|checkpoint)\b(?!\s*[.(:])|\b(?:chan|fn|self|nil|true|false|default|for|if|match|else)\b|@(?:property|setter|model|distributed)\b/y]],
     rs: [COM, STR, ["num", /'[a-z_]+\b(?!')/y], ["num", /\b\d[\d_]*(?:\.\d+)?(?:[iuf](?:8|16|32|64|size))?\b/y],
       ["ai", /\b\w+!(?!=)/y],
       ["kw", /\b(?:pub|fn|let|mut|use|mod|impl|trait|struct|enum|type|where|for|in|if|else|match|return|loop|while|break|continue|self|Self|super|crate|move|async|await|dyn|ref|const|static|unsafe|extern)\b/y]],

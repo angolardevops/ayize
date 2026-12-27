@@ -1,0 +1,43 @@
+// AEP-0061 §3: `<`, `<=`, `>` e `>=` entre strings comparam os pontos de código, da esquerda para a direita.
+fn ordenada(xs: list<string>) -> bool {
+    let mut ok = true
+    for i in 1..xs.len() {
+        if !(xs[i - 1] <= xs[i]) {
+            ok = false
+        }
+    }
+    return ok
+}
+
+fn main() {
+    let a = "a"
+    print(a < "b")
+    print(a > "b")
+    print(a <= "b")
+    print(a >= "b")
+    print(a < "a")
+    print(a > "a")
+    print(a <= "a")
+    print(a >= "a")
+    // Um prefixo vem antes, e a string vazia é a primeira.
+    print("ana" < "anabela")
+    print("" < a)
+    // Não depende da língua: maiúsculas antes de minúsculas, e os acentos depois do `z`.
+    print("Z" < "a")
+    print("z" < "é")
+    print("é" < "€")
+    print("€" < "🙂")
+    // Os algarismos comparam-se como texto.
+    print("10" < "9")
+
+    // O `sort` dá a mesma ordem.
+    let xs = ["é", "banana", "Zé", "", "🙂", "ana", "anabela", "€", "10", "9", "ana"]
+    print(ordenada(xs))
+    let ys = xs.sort()
+    print(ordenada(ys))
+    print(ys)
+
+    // Com um tipo que só se sabe ao correr.
+    let mistura = ["b", 1, "a"]
+    print(mistura[2] < mistura[0])
+}

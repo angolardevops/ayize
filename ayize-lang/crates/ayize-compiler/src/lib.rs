@@ -12,6 +12,7 @@ pub mod lower;
 pub mod mir;
 pub mod native_link;
 pub mod stdlib_allow;
+mod tail;
 
 #[cfg(feature = "llvm")]
 pub mod llvm;

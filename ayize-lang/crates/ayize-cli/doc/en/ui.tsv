@@ -57,6 +57,8 @@ Operadores	Operators
 Controlo de fluxo	Control flow
 Funções e closures	Functions and closures
 Structs e métodos	Structs and methods
+Dados que não mudam	Data that does not change
+Programação funcional	Functional programming
 Enums e match	Enums and match
 Genéricos	Generics
 Tipagem gradual	Gradual typing
@@ -159,7 +161,7 @@ runtime
 trace
 collections
 deque · heap
-iter · func
+iter · func · opt
 text
 regex
 uuid
@@ -175,6 +177,7 @@ usa o módulo acima	uses the module above
 acaba em erro de propósito	ends in an error on purpose
 src/main.az de um projecto	src/main.az of a project
 corre com ayize test	run with ayize test
+corre com ayize bench	run with ayize bench
 fragmento	fragment
 substitui o ciclo de treino acima	replaces the training loop above
 precisa de um tokenizer.json	needs a tokenizer.json

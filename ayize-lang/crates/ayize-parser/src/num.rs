@@ -113,6 +113,18 @@ pub fn untyped(e: &Expr) -> bool {
     }
 }
 
+/// Se há em `e` um literal que o contexto possa mudar de tipo.
+pub fn adapts(e: &Expr) -> bool {
+    match e {
+        Expr::Int(_) | Expr::Float(_) => true,
+        Expr::Unary { op: UnOp::Neg | UnOp::BitNot, expr } => adapts(expr),
+        Expr::Binary { op, left, right } => keeps_type(op) && (adapts(left) || adapts(right)),
+        Expr::List(_) | Expr::SetLit(_) | Expr::Tuple(_) | Expr::Map(_) => true,
+        Expr::ListComp { .. } | Expr::If { .. } | Expr::Match { .. } => true,
+        _ => false,
+    }
+}
+
 /// Os operadores cujo resultado tem o tipo dos operandos.
 pub fn keeps_type(op: &BinOp) -> bool {
     use BinOp::*;
@@ -122,6 +134,26 @@ pub fn keeps_type(op: &BinOp) -> bool {
 /// `true` para um operador que só existe entre inteiros.
 pub fn is_bitwise(op: &BinOp) -> bool {
     matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr)
+}
+
+/// O que um método de um inteiro recebe: `T` é o tipo do próprio inteiro, `Count` um inteiro qualquer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IntArg {
+    T,
+    Count,
+}
+
+/// Os métodos dos inteiros. O `check` e o interpretador lêem-nos daqui.
+pub fn int_method(name: &str) -> Option<&'static [IntArg]> {
+    use IntArg::*;
+    Some(match name {
+        "wrapping_add" | "wrapping_sub" | "wrapping_mul" => &[T],
+        "add_mod" | "sub_mod" | "mul_mod" => &[T, T],
+        "pow_mod" => &[Count, T],
+        "rotate_left" | "rotate_right" => &[Count],
+        "to_be" | "to_le" | "count_ones" | "leading_zeros" | "trailing_zeros" => &[],
+        _ => return None,
+    })
 }
 
 /// Os tipos que também são funções de conversão: `u8(x)`, `int(x)`, `u8.try_from(x)`.

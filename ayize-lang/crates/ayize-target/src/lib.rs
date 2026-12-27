@@ -36,6 +36,8 @@ pub const TARGETS: &[Target] = &[
     t(Some("macos-arm64"), "aarch64-apple-darwin", "apple-m1", ""),
     t(Some("macos-x64"), "x86_64-apple-darwin", "penryn", ""),
     t(Some("windows-x64"), "x86_64-pc-windows-msvc", "x86-64", "+cx16,+sse3,+sahf"),
+    // Só o interpretador (`build --target wasm`); o AOT não gera código para aqui.
+    t(Some("wasm"), "wasm32-wasip1", "generic", ""),
 ];
 
 /// O alvo com este triple.
@@ -57,6 +59,11 @@ impl Target {
     /// Ligado em estático com a musl: não precisa de nada do sistema onde corre.
     pub fn is_musl(&self) -> bool {
         self.triple.ends_with("-musl")
+    }
+
+    /// Um módulo WebAssembly, que corre num runtime WASI.
+    pub fn is_wasm(&self) -> bool {
+        is_wasm(self.triple)
     }
 
     /// A versão mais antiga do macOS em que o binário corre: a que o `rustc` usa nas staticlibs
@@ -88,7 +95,9 @@ impl Target {
     /// Para Linux basta a musl, que vai no pacote do alvo. Para macOS são precisas as bibliotecas do SDK da
     /// Apple, que não se podem distribuir: só num Mac, que as tem.
     pub fn native_from(&self, host: &str) -> Result<(), String> {
-        let why = if self.triple.contains("-windows-") {
+        let why = if self.is_wasm() {
+            "WebAssembly only has the interpreter"
+        } else if self.triple.contains("-windows-") {
             "native code for Windows is not supported yet"
         } else if self.min_macos().is_some() && !host.ends_with("-apple-darwin") {
             "it needs Apple's SDK, which only a Mac has"
@@ -103,7 +112,17 @@ impl Target {
 }
 
 pub fn exe_suffix(triple: &str) -> &'static str {
-    if triple.contains("-windows-") { ".exe" } else { "" }
+    if triple.contains("-windows-") {
+        ".exe"
+    } else if is_wasm(triple) {
+        ".wasm"
+    } else {
+        ""
+    }
+}
+
+fn is_wasm(triple: &str) -> bool {
+    triple.starts_with("wasm32-")
 }
 
 /// Os alvos do `ayize build --target`.
@@ -136,6 +155,8 @@ pub fn host_triple() -> &'static str {
         "aarch64-unknown-linux-musl"
     } else if cfg!(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc")) {
         "x86_64-pc-windows-msvc"
+    } else if cfg!(all(target_arch = "wasm32", target_os = "wasi", target_env = "p1")) {
+        "wasm32-wasip1"
     } else {
         "unknown"
     }
@@ -159,6 +180,12 @@ pub enum Feature {
     GpuEnergy,
     /// `os.signal` e `context.with_signal`.
     Signals,
+    /// Mais do que uma tarefa: `spawn`, `task.scope`, `go`, e os temporizadores.
+    Tasks,
+    /// Ligações de rede, a servir ou a pedir.
+    Network,
+    /// Lançar outros programas (`os.exec`).
+    Processes,
 }
 
 impl Feature {
@@ -167,6 +194,9 @@ impl Feature {
             Feature::Ffi => "FFI (`import ffi`)",
             Feature::GpuEnergy => "NVML (NVIDIA GPU energy)",
             Feature::Signals => "signal handling (`os.signal`, `context.with_signal`)",
+            Feature::Tasks => "concurrency (`spawn`, tasks and timers)",
+            Feature::Network => "the network",
+            Feature::Processes => "running other programs",
         }
     }
 }
@@ -174,7 +204,13 @@ impl Feature {
 /// `Ok` se `triple` tem a funcionalidade; senão, a mensagem a mostrar, com a razão.
 pub fn supports(triple: &str, feature: Feature) -> Result<(), String> {
     let windows = triple.contains("-windows-");
+    let wasm = is_wasm(triple);
     let why = match feature {
+        Feature::Tasks if wasm => "WebAssembly has no threads and cannot switch stacks",
+        Feature::Network if wasm => "WASI preview 1 has no sockets to open",
+        Feature::Processes if wasm => "WASI has no processes",
+        Feature::Signals if wasm => "WASI has no signals",
+        Feature::Ffi if wasm => "a WebAssembly module cannot load native libraries",
         // Os alvos musl são ligados em estático.
         Feature::Ffi | Feature::GpuEnergy if triple.ends_with("-musl") => {
             "a statically linked binary cannot load shared libraries"
@@ -194,6 +230,35 @@ pub fn host_supports(feature: Feature) -> Result<(), String> {
         return Ok(());
     }
     supports(host_triple(), feature)
+}
+
+/// [`host_supports`] para quem devolve um `io::Result`: chama-se antes de abrir o recurso, para o erro dizer
+/// que é o alvo que não o tem, e não que a operação falhou.
+pub fn need(feature: Feature) -> std::io::Result<()> {
+    host_supports(feature).map_err(|e| std::io::Error::new(std::io::ErrorKind::Unsupported, e))
+}
+
+/// Um número que distingue este processo dos outros vivos, para nomes de ficheiros temporários: o PID, e em
+/// WASI, onde não há PID (e o `std::process::id` entra em pânico), um número aleatório.
+pub fn process_id() -> u64 {
+    #[cfg(target_family = "wasm")]
+    {
+        use std::hash::{BuildHasher, Hasher};
+        static ID: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+        *ID.get_or_init(|| std::collections::hash_map::RandomState::new().build_hasher().finish())
+    }
+    #[cfg(not(target_family = "wasm"))]
+    u64::from(std::process::id())
+}
+
+/// A pasta temporária. Em WASI, onde o `std::env::temp_dir` entra em pânico, `$TMPDIR` ou `/tmp`: só existe
+/// se quem corre o módulo a der (`--dir`).
+pub fn temp_dir() -> PathBuf {
+    if cfg!(target_family = "wasm") {
+        std::env::var_os("TMPDIR").filter(|v| !v.is_empty()).map_or_else(|| "/tmp".into(), PathBuf::from)
+    } else {
+        std::env::temp_dir()
+    }
 }
 
 /// A pasta pessoal: `USERPROFILE` em Windows, `HOME` nos outros. Uma variável vazia conta como ausente.
@@ -257,7 +322,8 @@ mod tests {
         assert_eq!(parse("windows-x64").unwrap().exe_suffix(), ".exe");
         // A glibc é a de quem desenvolve, não um alvo.
         let e = parse("x86_64-unknown-linux-gnu").unwrap_err();
-        assert!(e.contains("linux-x64, linux-arm64, macos-arm64, macos-x64, windows-x64"), "{e}");
+        assert!(e.contains("linux-x64, linux-arm64, macos-arm64, macos-x64, windows-x64, wasm"), "{e}");
+        assert_eq!(parse("wasm32-wasip1").unwrap().exe_suffix(), ".wasm");
     }
 
     #[test]
@@ -267,6 +333,7 @@ mod tests {
         for host in [mac, linux] {
             assert!(from("linux-x64", host).is_ok() && from("linux-arm64", host).is_ok());
             assert!(from("windows-x64", host).unwrap_err().contains("not supported yet"));
+            assert!(from("wasm", host).unwrap_err().contains("only has the interpreter"));
         }
         assert!(from("macos-arm64", mac).is_ok() && from("macos-x64", mac).is_ok());
         assert!(from("macos-x64", linux).unwrap_err().contains("Apple's SDK"));
@@ -293,6 +360,12 @@ mod tests {
         }
         let win = "x86_64-pc-windows-msvc";
         assert!(!ok(win, Feature::Ffi) && !ok(win, Feature::GpuEnergy) && ok(win, Feature::Signals));
+        // Em WASM não há nada disto, e nos outros há tarefas, rede e processos.
+        let all = [Feature::Ffi, Feature::GpuEnergy, Feature::Signals, Feature::Tasks, Feature::Network, Feature::Processes];
+        assert!(all.iter().all(|f| !ok("wasm32-wasip1", *f)));
+        for t in TARGETS.iter().filter(|t| !t.is_wasm()) {
+            assert!(all[3..].iter().all(|f| ok(t.triple, *f)), "{}", t.triple);
+        }
         // A mensagem diz o quê, onde e porquê.
         let m = supports("x86_64-unknown-linux-musl", Feature::Ffi).unwrap_err();
         assert_eq!(

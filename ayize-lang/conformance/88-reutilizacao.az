@@ -1,0 +1,78 @@
+// AEP-0057: uma operação só reaproveita a memória de um valor que ninguém mais vê. Cada caso segura a mesma
+// lista por outro caminho, e a original tem de ficar como estava.
+fn dyn_(x) { return x }
+struct S { xs: [int], n: int }
+fn gasta(xs: [int]) -> [int] { xs.with(0, 99) }
+fn a1(xs: [int]) { let ys = gasta(xs)  print(ys, xs) }
+fn a2(xs: [int]) { print(xs + [xs.len()], xs) }
+fn a3(xs: [int]) { let mut i = 0  while i < 2 { print(gasta(xs))  i += 1 } }
+fn a4(xs: [int]) { for x in xs { print(x, gasta(xs)) } }
+fn a5(xs: [int]) { print([gasta(xs), xs], (xs, gasta(xs))) }
+fn a6(xs: [int]) { let f = fn() => xs  print(gasta(xs), f()) }
+fn a7(xs: [int]) { defer print("fim", xs)  print(gasta(xs)) }
+fn a9(s: S) { let t = S { ..s, n: 9 }  print(t, s)  t.xs.push(4)  print(s) }
+fn b1(xs: [int]) { let ys = xs  let zs = ys + [1]  print(xs, zs) }
+fn b2(xs: [int]) { print(match xs { [_, ..r] if gasta(xs)[0] == 1 => r, _ => gasta(xs) }, xs) }
+fn b3(xs: [int]) { print([gasta(xs)[0] + x for x in xs], gasta(xs)) }
+fn b4(xs: [int]) { let mut a = xs  loop { a = a + [1]  if a.len() > 5 { break }  if a.len() == 4 { continue }  print(a) }  print(a, xs) }
+fn b5(xs: [int]) -> [int] { let mut a = xs  a += a  a += [a.len()]  return a }
+fn b6(xs: [int]) { print(xs[gasta(xs).len() - 1], (fn(k) => k + [1])(xs), xs == gasta(xs)) }
+fn b7(xs: [int]) { let m = {"a": xs}  print(m.with("b", xs + [1]), m, m["a"].with(0, 7), xs)  print(m["a"] + [8], m) }
+fn b8(xs: [int]) { print(xs |> gasta(), xs)  let ys = xs |> gasta()  print(ys) }
+fn c1(m) { print(m.with_all(m), m.with_all({"z": 1}))  print(m.without("a")) }
+fn c2(xs: [int]) { let g = spawn_(xs)  print(g, xs) }
+fn spawn_(xs: [int]) { let c = chan(1)  c <- xs  let r = <- c  return r + [0] }
+// uma travessia de uma lista partilhada, e duas listas no mesmo tuplo
+fn soma(xs: [int], acc: int) -> int { match xs { [] => acc, [x, ..r] => soma(r, acc + x) } }
+fn junta(xs: [int], ys: [int], out: [int]) -> [int] {
+    match (xs, ys) {
+        ([], r) => out + r,
+        (r, []) => out + r,
+        ([x, ..a], [y, ..b]) => junta(a, b, out + [x, y]),
+    }
+}
+fn guarda(xs: [int]) { print(match xs { [x, ..r] if x > r.len() => r, [_, ..r] => r + [0], _ => [] }) }
+fn ciclo(xs: [int]) {
+    let mut r = xs
+    loop {
+        match r {
+            [] => { break }
+            [x, ..t] => { print(x, t)  r = t }
+        }
+    }
+}
+fn sombra(xs: [int]) {
+    let ys = xs + [1]
+    for xs in [ys, ys] { print(xs + [2]) }
+    print(xs, ys)
+}
+fn main() {
+    let xs = [1, 2, 3]
+    a1(xs)
+    a2(xs)
+    a3(xs)
+    a4(xs)
+    a5(xs)
+    a6(xs)
+    a7(xs)
+    b1(xs)
+    b2(xs)
+    b3(xs)
+    b4(xs)
+    print(b5(xs))
+    b6(xs)
+    b7(xs)
+    b8(xs)
+    a9(S { xs: [1], n: 1 })
+    c1({"a": 1})
+    c2(xs)
+    print(soma(xs, 0), junta(xs, xs, []), junta([1], [2, 3], xs))
+    guarda(xs)
+    guarda([9])
+    ciclo(xs)
+    sombra(xs)
+    print(xs)
+    let t = (xs, 1)
+    let (u, _) = t
+    print(u + [1], t, dyn_(xs).with(0, 5), xs)
+}

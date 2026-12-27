@@ -25,6 +25,12 @@ fn main() {
         println!("cargo:rerun-if-changed={dir}/logs/HEAD");
     }
     println!("cargo:rerun-if-changed=build.rs");
+    // O sítio onde o `ayize build` diz ao runtime onde está o programa, e a stack do avaliador: em
+    // WebAssembly fixa-se ao ligar (ver `pkg/container.rs` e `MAX_CALL_DEPTH`).
+    if std::env::var("CARGO_CFG_TARGET_FAMILY").is_ok_and(|f| f == "wasm") {
+        println!("cargo:rustc-link-arg-bins=--export=AYIZE_PAYLOAD");
+        println!("cargo:rustc-link-arg-bins=-zstack-size=67108864");
+    }
     // Espaço no cabeçalho para o segmento que o `ayize build` acrescenta (ver `pkg/container.rs`).
     if std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "macos") {
         println!("cargo:rustc-link-arg-bins=-Wl,-headerpad,0x1000");

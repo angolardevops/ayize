@@ -71,13 +71,13 @@ silêncio.
 
 ## Variáveis: `let` e `let mut`
 
-`let` declara uma variável **imutável** por omissão. Para poder reatribuir, usa
+`let` declara uma variável que não se pode reatribuir. Para poder reatribuir, usa
 `let mut`. As anotações de tipo (`: int`) são opcionais.
 
 ```ayize
 fn main() {
-    let x = 10              // imutável
-    let mut total = 0       // mutável
+    let x = 10              // não se reatribui
+    let mut total = 0       // reatribui-se
     total = total + x
     total += 5              // atribuição composta: total = total + 5
     print("total = ${total}")
@@ -91,6 +91,25 @@ total = 15
 
 Atribuir a um nome que nunca foi declarado é um erro (`E0426`), nunca um no-op
 silencioso.
+
+O `let` protege a ligação entre o nome e o valor, não o conteúdo do valor. Listas,
+mapas, conjuntos e structs continuam a poder mudar por dentro:
+
+```ayize
+fn main() {
+    let xs = [1, 2]
+    xs.push(3)              // permitido: muda a lista, não a ligação
+    print(xs)
+}
+```
+
+```console
+$ ayize run lista.az
+[1, 2, 3]
+```
+
+Dois nomes ligados à mesma lista vêem a mesma mudança. Os métodos `sort`, `reverse`,
+`map` e `filter` devolvem uma lista nova e não mudam a original.
 
 ## Funções e closures
 

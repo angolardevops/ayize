@@ -1,0 +1,4 @@
+[E0510] error: invalid operation `>` between Column and Result<Timestamp, string>: take the value out of the Result first, with `?`, `match` or `unwrap_or`
+[E0581] error: `Column.cast` has no parameter `formato` (parameters: dtype, strict, format)
+[E0581] error: `Column.trunc` expects 1 argument(s), got 0 (missing: unit)
+[E0510] error: argument 1 of `time.parse` expects string, found int

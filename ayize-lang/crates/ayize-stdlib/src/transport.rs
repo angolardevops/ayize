@@ -230,6 +230,7 @@ fn arm_stream(s: &TcpStream) {
 /// (liberta o CPU ao listener). Erro claro ao fim do deadline (não fica preso). A ligação devolvida
 /// já tem nodelay + timeouts de I/O armados.
 fn connect_deadline(addr: &str) -> Result<TcpStream, String> {
+    ayize_target::host_supports(ayize_target::Feature::Network)?;
     let deadline = std::time::Instant::now() + CONN_TIMEOUT;
     let mut backoff = 1u64;
     loop {
@@ -287,6 +288,7 @@ fn accept_deadline(listener: &TcpListener) -> Result<TcpStream, String> {
 /// Escuta em `addr`, tolerando um `EADDRINUSE` transitório (porta de um teste anterior ainda a
 /// fechar sob carga) até `CONN_TIMEOUT`. Erro claro ao fim do deadline.
 fn bind_deadline(addr: &str) -> Result<TcpListener, String> {
+    ayize_target::host_supports(ayize_target::Feature::Network)?;
     let deadline = std::time::Instant::now() + CONN_TIMEOUT;
     let mut backoff = 1u64;
     loop {
@@ -894,7 +896,7 @@ mod tests {
 
     /// As linhas de vários frames, sem ordem.
     fn rows(frames: &[crate::frame::Frame]) -> Vec<String> {
-        let all = crate::frame::Frame::vconcat(frames).unwrap();
+        let all = crate::frame::Frame::concat(&frames.iter().collect::<Vec<_>>()).unwrap();
         let mut rows: Vec<String> =
             (0..all.nrows()).map(|r| all.cols.iter().map(|c| c[r].key() + "|").collect()).collect();
         rows.sort();

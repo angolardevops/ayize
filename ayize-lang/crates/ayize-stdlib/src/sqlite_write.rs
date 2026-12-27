@@ -4288,6 +4288,7 @@ fn sidecar(real: &std::path::Path, suffix: &str) -> std::path::PathBuf {
 
 /// Lock exclusivo no ficheiro lateral `<db>-ayize.lock` (estável: o `rename` não lhe toca).
 /// Recusa um symlink no lugar do lock. Espera até `LOCK_TIMEOUT`.
+#[cfg(not(target_family = "wasm"))]
 fn acquire_lock(real: &std::path::Path) -> Result<std::fs::File, String> {
     let lp = sidecar(real, "-ayize.lock");
     if let Ok(m) = std::fs::symlink_metadata(&lp) {
@@ -4329,6 +4330,43 @@ fn acquire_lock(real: &std::path::Path) -> Result<std::fs::File, String> {
                 return Err(format!("sqlite write: could not lock '{}': {e}", lp.display()))
             }
         }
+    }
+}
+
+/// O lock em WASI, que não tem `flock`: um ficheiro que só um consegue criar, e que se apaga no fim.
+///
+/// PORQUÊ não escrever sem lock: dois módulos a correr na mesma pasta perdiam as escritas um do outro, sem
+/// erro. Um módulo morto a meio deixa o ficheiro, e a mensagem diz qual é, porque não há como saber se quem o
+/// criou ainda vive. Um `ayize` nativo usa o outro lock e não vê este: a doc avisa.
+#[cfg(target_family = "wasm")]
+fn acquire_lock(real: &std::path::Path) -> Result<ExclusiveFile, String> {
+    let lp = sidecar(real, "-ayize.wasm-lock");
+    let deadline = std::time::Instant::now() + LOCK_TIMEOUT;
+    loop {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&lp) {
+            Ok(_) => return Ok(ExclusiveFile(lp)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(format!(
+                        "sqlite write: database is locked for more than {}s (if no other program is writing to it, one was interrupted: delete '{}')",
+                        LOCK_TIMEOUT.as_secs(),
+                        lp.display()
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) => return Err(format!("sqlite write: could not create lock file '{}': {e}", lp.display())),
+        }
+    }
+}
+
+#[cfg(target_family = "wasm")]
+struct ExclusiveFile(std::path::PathBuf);
+
+#[cfg(target_family = "wasm")]
+impl Drop for ExclusiveFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 

@@ -22,6 +22,17 @@ pub(crate) fn client_builder() -> Result<ConfigBuilder<ClientConfig, WantsVerifi
         .map_err(|e| format!("TLS setup failed: {e}"))
 }
 
+/// As raízes do trust store do sistema. Em WASI não há nenhum, nem rede onde as usar.
+pub(crate) fn system_roots() -> rustls::RootCertStore {
+    #[cfg_attr(target_family = "wasm", allow(unused_mut))]
+    let mut roots = rustls::RootCertStore::empty();
+    #[cfg(not(target_family = "wasm"))]
+    for cert in rustls_native_certs::load_native_certs().certs {
+        let _ = roots.add(cert);
+    }
+    roots
+}
+
 // ── servidor ───────────────────────────────────────────────────────────────────
 
 use rustls::pki_types::pem::PemObject;

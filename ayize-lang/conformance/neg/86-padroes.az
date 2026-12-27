@@ -1,0 +1,33 @@
+// AEP-0055: E0624 (pode não casar), E0625 (nomes), E0541 (campos), E0515 (nunca casa), E0617, e os
+// avisos W0025 (casos por cobrir) e W0007 (braço que nunca corre).
+struct Ponto { x: int, y: int }
+enum Cor { Azul, Verde }
+
+fn f([a, b]) { print(a, b) }
+fn g(xs: [int], p: Ponto, o: ?int, t: (bool, Cor), n: int) {
+    let (1, a) = (1, 2)
+    let Ok(b) = Ok(1)
+    for [c, ..] in [[1]] { print(c) }
+    print(a, b, [d for (d, nil) in [(1, nil)]])
+    match t { (x, x) => print(x) }
+    match xs { [e] | [e, _h] | [_, _, h] => print(e, h), _ => print(0) }
+    match p { Ponto { x, x: y, .. } => print(x, y) }
+    match p { Ponto { x } => print(x) }
+    match p { Ponto { z, .. } => print(z) }
+    match p { Pont { x, .. } => print(x) }
+    match t { (a, b, c) => print(a, b, c), _ => print(0) }
+    match n { "um" => print(1), _ => print(0) }
+    match n { (a, _) => print(a), _ => print(0) }
+    match (n, "a") { (j, 1) | (1, j) => print(j), _ => print(0) }
+    match (n, "a") { (1, j) | (j, "a") => print(j), _ => print(0) }
+    match xs { [] => print(0), [_] => print(1), [_, _, ..] => print(2) }
+    match xs { [] => print(0), [_, _, ..] => print(2) }
+    match t { (true, Azul) => print(0), (false, _) => print(1) }
+    match o { 1 => print(0), nil => print(1) }
+    match o { nil => print(0), k => print(k + 1) }
+    match p { Ponto { x: 0, .. } => print(0), Ponto { y, .. } if y > 1 => print(y) }
+    match n { 1 | 2 => print(0) }
+    match xs { [_, ..] => print(1), [1, 2] => print(2), _ => print(3) }
+}
+
+fn main() { print(f, g) }

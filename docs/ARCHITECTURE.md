@@ -187,7 +187,7 @@ O registo global das tarefas M:N (`parallel.rs`) é um `HashMap<id, JoinHandle>`
 
 ### Dados & analytics (Parte 15)
 - **`frame`** — DataFrame colunar: `from_csv`, `select`, `filter`, `group_by` (multi-chave),
-  `join` (inner/left/right/outer), `pivot`, `fillna`/`dropna`, modo `lazy` (estilo Polars).
+  `join` (inner/left/right/outer), `pivot`, `fill_null`/`drop_null`, modo `lazy` (estilo Polars).
 - **`linalg`** — `Tensor` n-dimensional: `arange`/`zeros`/`ones`/`full`/`reshape`/`permute`,
   *broadcasting* (regras NumPy), *ufuncs*, reduções por eixo, `@` (matmul), `bmm`.
 - **`stats`** — `mean`/`median`/`var`/`std`/`quantile` (R-7)/`corr` (Pearson).
@@ -250,7 +250,7 @@ Implementado e testado é o **algoritmo**; o *runtime* de produção é integra�
 - **Sem pânico em input não-confiável**: `gguf`/`toml`/`yaml`/`json`/`onnx` têm *fuzz* +
   limites de profundidade (`MAX_DEPTH`) e de alocação (caps; aritmética `checked_*`).
 - **Inteiros lossless**: JSON/TOML/YAML preservam `i64` (variante `Json::Int`); floats
-  redondos mantêm o ponto; NaN/Inf → sentinela válida do formato.
+  redondos mantêm o ponto; NaN/Inf → sentinela válida do formato (em JSON, que não a tem, é `E0535`).
 - **Reprodutibilidade**: *seeds* explícitos; o treino é determinístico.
 - **Correção numérica**: cada op do autograd (incl. `dpo_loss`, broadcasting e as ops de
   view `reshape`/`permute`/`transpose`) é *gradient-checked* contra diferenças finitas.
