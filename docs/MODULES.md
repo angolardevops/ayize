@@ -114,6 +114,12 @@ CSPRNG do SO: bytes/inteiros/tokens criptograficamente seguros. Todas devolvem *
 | `crypto.seal(key, data, aad?) -> Result<bytes>` | XChaCha20-Poly1305: `nonce ‖ cifra ‖ etiqueta`, com um nonce novo de cada vez. **Experimental** |
 | `crypto.open(key, sealed, aad?) -> Result<bytes>` | o conteúdo, ou um só erro se a chave, os dados ou o `aad` não baterem certo |
 | `crypto.kdf(secret, info, n, salt?) -> bytes` | HKDF-SHA256; `info` não vazio, `n` de 1 a 8160 |
+| `crypto.kem_keypair() -> Result<(KemPublic, KemSecret)>` | par X-Wing (X25519 e ML-KEM-768). **Experimental** |
+| `crypto.kem_public(b) -> Result<KemPublic>` · `crypto.kem_secret(b) -> Result<KemSecret>` | as chaves a partir de 1216 e 32 bytes |
+| `KemPublic.encapsulate() -> Result<(bytes, SharedSecret)>` | a cápsula a enviar e o segredo |
+| `KemPublic.to_bytes()` · `KemPublic.fingerprint()` | os bytes, e o SHA-256 deles em hexadecimal |
+| `KemSecret.decapsulate(capsule) -> Result<SharedSecret>` | o mesmo segredo; uma cápsula alterada dá outro, não um erro |
+| `crypto.derive(shared, info, transcript?) -> SealKey` | HKDF-SHA256, com `salt = SHA-256(transcript)` |
 
 ### `ffi`
 Chama funções de uma biblioteca C (macOS e Linux; interpretador, JIT e AOT). A biblioteca tem de estar autorizada em

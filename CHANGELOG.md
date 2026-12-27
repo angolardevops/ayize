@@ -96,6 +96,8 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - **`crypto.equal(a, b)`** compara em tempo constante. `==` entre duas chaves é `E0510`.
 - **`crypto.seal` e `crypto.open`** cifram com autenticação (XChaCha20-Poly1305), sempre com um nonce novo.
 - **`crypto.kdf`** deriva chaves por HKDF-SHA256, uma por `info`.
+- **`crypto.kem_keypair`** combina um segredo entre duas pessoas com o X-Wing (X25519 e ML-KEM-768), e
+  **`crypto.derive`** tira dele uma `SealKey`.
 
 ## [0.2.0] — 2026-06-26
 

@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 description = "Biblioteca padrão da Ayize (Partes 14–16). Módulos reais (json, io, flags) + design para o resto."
 
+[dev-dependencies]
+# O mesmo que o `x-wing` usa por dentro, para lhe dar os vectores do NIST.
+ml-kem = { version = "=0.3.8", default-features = false, features = ["hazmat", "zeroize"] }
+
 [features]
 default = []
 # Despacha o matmul de tensores (e, por arrasto, o autograd/treino) para a GPU via
@@ -48,6 +52,7 @@ getrandom = { version = "0.4", features = ["std"] }
 # As chaves do `crypto`: versões fixas, registadas em docs/CRIPTOGRAFIA.md (um teste confere-as).
 chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["zeroize"] }
 hkdf = { version = "=0.13.0", default-features = false }
+x-wing = { version = "=0.1.1", default-features = false, features = ["zeroize"] }
 subtle = { version = "=2.6.1", default-features = false }
 zeroize = { version = "=1.9.2", default-features = false }
 ayize-target = { path = "../ayize-target" }

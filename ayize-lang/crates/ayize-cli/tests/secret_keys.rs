@@ -29,6 +29,34 @@ fn assert_hidden(what: &str, seen: &str) {
     }
 }
 
+/// As outras chaves secretas seguem a mesma regra: nenhuma se mostra, e nenhuma se serializa ou compara com `==`.
+#[test]
+fn as_chaves_do_kem_tambem_nao_se_mostram() {
+    let d = folder("kem");
+    let made = "let s = crypto.kem_secret(\"Zq7!\".repeat(8).to_bytes())?\n    let (p, _) = crypto.kem_keypair()?\n    \
+                let (_, shared) = p.encapsulate()?\n    print(crypto.equal(s, s), crypto.equal(shared, shared))\n    ";
+    let cases = [
+        ("print(s, shared, \"${s} ${shared}\", [s])", "<KemSecret> <SharedSecret> <KemSecret> <SharedSecret> [<KemSecret>]"),
+        ("print(json.to_string({ \"k\": s }))", "E0535"),
+        ("print(json.to_string({ \"k\": shared }))", "E0535"),
+        ("let a: dyn = s\n    let b: dyn = s\n    print(a == b)", "E0510"),
+        ("let a: dyn = shared\n    let b: dyn = shared\n    print(a != b)", "E0510"),
+        ("let a: dyn = s\n    print(a.nada())", "E0542"),
+        ("let a: dyn = s\n    print(crypto.derive(a, \"x\"))", "E0531"),
+    ];
+    for (i, (body, want)) in cases.iter().enumerate() {
+        let file = d.join(format!("k{i}.az"));
+        let json = if body.contains("json") { "import json\n" } else { "" };
+        std::fs::write(&file, format!("import crypto\n{json}fn main() {{\n    {made}{body}\n}}\n")).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_ayize")).arg("run").arg(&file).env_remove("AYIZE_LANG").output();
+        let out = out.unwrap();
+        let seen = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_hidden(body, &seen);
+        assert!(seen.contains(want), "{body}: esperava {want}\n{seen}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// O que se espera ver: a saída, ou o código do erro.
 const ATTEMPTS: &[(&str, &str, &str)] = &[
     ("", "print(k)", "<SealKey>"),

@@ -5,6 +5,7 @@
 
 use crate::codes::{err, Code};
 use crate::value::{type_name, Value};
+use ayize_stdlib::kem::{self, KemPublic};
 use ayize_stdlib::seal::KDF_MAX;
 use ayize_stdlib::secret::{self, Key, Secret};
 use std::rc::Rc;
@@ -40,14 +41,17 @@ fn sealing<'a>(what: &str, args: &'a [Value]) -> Result<(&'a Secret<32>, &'a [u8
     if !(2..=3).contains(&args.len()) {
         return Err(err(Code::E0581, format!("crypto.{what} expects 2 or 3 arguments, got {}", args.len())));
     }
-    let key = match &args[0] {
-        Value::Object { data, .. } => data.downcast_ref::<Key>(),
-        _ => None,
-    };
-    let Some(Key::Seal(key)) = key else {
+    let Some(Key::Seal(key)) = key_of(&args[0]) else {
         return Err(err(Code::E0531, format!("crypto.{what} expects a SealKey first, got {}", named(&args[0]))));
     };
     Ok((key, bytes_arg(what, &args[1])?, optional_bytes(what, args.get(2))?))
+}
+
+fn key_of(v: &Value) -> Option<&Key> {
+    match v {
+        Value::Object { data, .. } => data.downcast_ref(),
+        _ => None,
+    }
 }
 
 fn bytes_arg<'a>(what: &str, v: &'a Value) -> Result<&'a [u8], String> {
@@ -97,7 +101,9 @@ pub(crate) fn equal(args: &[Value]) -> Result<Value, String> {
         (Value::Bytes(a), Value::Bytes(b)) => Some(secret::equal(a, b)),
         (Value::Object { data: a, .. }, Value::Object { data: b, .. }) => {
             match (a.downcast_ref::<Key>(), b.downcast_ref::<Key>()) {
-                (Some(a), Some(b)) if a.type_name() == b.type_name() => Some(secret::equal(a.expose(), b.expose())),
+                (Some(a), Some(b)) if a.type_name() == b.type_name() => {
+                    a.secret().zip(b.secret()).map(|(a, b)| secret::equal(a.expose(), b.expose()))
+                }
                 _ => None,
             }
         }
@@ -117,10 +123,93 @@ fn named(v: &Value) -> &str {
     }
 }
 
+fn no_args(what: &str, args: &[Value]) -> Result<(), String> {
+    match args.len() {
+        0 => Ok(()),
+        n => Err(err(Code::E0581, format!("`{what}` takes no arguments, got {n}"))),
+    }
+}
+
+/// O único argumento de uma função, que tem de ser `bytes`.
+fn one_bytes<'a>(what: &str, args: &'a [Value]) -> Result<&'a [u8], String> {
+    match args {
+        [v] => bytes_arg(what, v),
+        _ => Err(err(Code::E0581, format!("crypto.{what} expects 1 argument, got {}", args.len()))),
+    }
+}
+
+fn pair(a: Value, b: Value) -> Value {
+    Value::Tuple(Rc::new(vec![a, b]))
+}
+
+/// `crypto.kem_keypair()`: `(pública, secreta)`.
+pub(crate) fn kem_keypair(args: &[Value]) -> Result<Value, String> {
+    no_args("crypto.kem_keypair", args)?;
+    Ok(result(kem::keypair().map(|(p, s)| pair(value(Key::KemPublic(p)), value(Key::KemSecret(s))))))
+}
+
+pub(crate) fn kem_public(args: &[Value]) -> Result<Value, String> {
+    Ok(result(KemPublic::from_slice(one_bytes("kem_public", args)?).map(|k| value(Key::KemPublic(k)))))
+}
+
+pub(crate) fn kem_secret(args: &[Value]) -> Result<Value, String> {
+    let b = one_bytes("kem_secret", args)?;
+    let key = Secret::from_slice(b).ok_or_else(|| format!("a KemSecret has 32 bytes, got {}", b.len()));
+    Ok(result(key.map(|k| value(Key::KemSecret(k)))))
+}
+
+/// `crypto.derive(shared, info, transcript)`: a chave de cifra que sai de um segredo combinado.
+pub(crate) fn derive(args: &[Value]) -> Result<Value, String> {
+    if !(2..=3).contains(&args.len()) {
+        return Err(err(Code::E0581, format!("crypto.derive expects 2 or 3 arguments, got {}", args.len())));
+    }
+    let (Some(Key::Shared(shared)), Value::Str(info)) = (key_of(&args[0]), &args[1]) else {
+        let (a, b) = (named(&args[0]), named(&args[1]));
+        return Err(err(Code::E0531, format!("crypto.derive expects a SharedSecret and a string, got {a} and {b}")));
+    };
+    kem::derive(shared, info, optional_bytes("derive", args.get(2))?)
+        .map(|k| value(Key::Seal(k)))
+        .map_err(|e| err(Code::E0562, format!("crypto.derive: {e}")))
+}
+
 pub(crate) fn key_method(k: &Key, name: &str, args: &[Value]) -> Result<Value, String> {
+    match k {
+        Key::Seal(s) | Key::Shared(s) => secret_method(k.type_name(), s, name, args),
+        Key::KemSecret(s) => kem_secret_method(s, name, args),
+        Key::KemPublic(p) => kem_public_method(p, name, args),
+    }
+}
+
+fn no_method(ty: &str, name: &str, known: &str) -> Result<Value, String> {
+    Err(err(Code::E0542, format!("{ty} has no method `{name}` (try {known})")))
+}
+
+fn secret_method(ty: &str, k: &Secret<32>, name: &str, args: &[Value]) -> Result<Value, String> {
     match name {
-        "export_secret" if args.is_empty() => Ok(crate::bytes::value(k.expose().to_vec())),
-        "export_secret" => Err(err(Code::E0581, format!("`export_secret` takes no arguments, got {}", args.len()))),
-        other => Err(err(Code::E0542, format!("{} has no method `{other}` (try export_secret)", k.type_name()))),
+        "export_secret" => no_args(name, args).map(|()| crate::bytes::value(k.expose().to_vec())),
+        _ => no_method(ty, name, "export_secret"),
+    }
+}
+
+fn kem_secret_method(k: &Secret<32>, name: &str, args: &[Value]) -> Result<Value, String> {
+    match name {
+        "decapsulate" => Ok(result(kem::decapsulate(k, one_bytes(name, args)?).map(|s| value(Key::Shared(s))))),
+        "export_secret" => secret_method("KemSecret", k, name, args),
+        _ => no_method("KemSecret", name, "decapsulate/export_secret"),
+    }
+}
+
+fn kem_public_method(k: &KemPublic, name: &str, args: &[Value]) -> Result<Value, String> {
+    match name {
+        "encapsulate" => {
+            no_args(name, args)?;
+            Ok(result(k.encapsulate().map(|(c, s)| pair(crate::bytes::value(c), value(Key::Shared(s))))))
+        }
+        "to_bytes" => no_args(name, args).map(|()| crate::bytes::value(k.to_bytes())),
+        "fingerprint" => {
+            no_args(name, args)?;
+            Ok(Value::Str(Rc::new(ayize_stdlib::hash::sha256_hex(&k.to_bytes()))))
+        }
+        _ => no_method("KemPublic", name, "encapsulate/to_bytes/fingerprint"),
     }
 }

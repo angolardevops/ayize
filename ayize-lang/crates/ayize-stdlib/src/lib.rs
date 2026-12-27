@@ -60,6 +60,7 @@ pub mod safetensors;
 pub mod scan;
 pub mod sample;
 pub mod sci;
+pub mod kem;
 pub mod seal;
 pub mod secret;
 #[cfg(feature = "sql")]

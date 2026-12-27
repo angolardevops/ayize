@@ -6667,8 +6667,7 @@ fn main() {
 
 <h2 id="crypto-chaves">Chaves secretas</h2>
 <p class="note"><strong>Experimental.</strong> Esta parte do <code>crypto</code> ainda não teve uma revisão externa, e pode
-mudar entre versões, incluindo o formato dos dados cifrados. As funções para combinar um segredo entre duas pessoas e
-para assinar ainda não existem.</p>
+mudar entre versões, incluindo o formato dos dados cifrados. As funções para assinar ainda não existem.</p>
 <p>Uma chave guardada em <code>bytes</code> vai parar a um log com um <code>print</code> esquecido. Uma
 <code>SealKey</code> mostra-se só pelo nome do tipo: no <code>print</code>, nas mensagens de erro, no
 <code>--trace</code> e no depurador. O <code>json</code>, o <code>yaml</code> e o <code>toml</code> recusam-na com
@@ -6748,7 +6747,52 @@ fn main() {
 <p>Um <code>info</code> vazio, ou um <code>n</code> fora de 1 a 8160, é o erro <code>E0562</code>.</p>
 <p class="note"><strong>Não é para passwords.</strong> O <code>kdf</code> é rápido, e uma password adivinha-se por
 tentativas. O segredo tem de ser aleatório.</p>
-<p>As funções de chaves, <code>equal</code>, <code>seal</code>, <code>open</code> e <code>kdf</code> correm no interpretador.</p>
+
+<h2 id="crypto-combinar">Combinar um segredo</h2>
+<p>Duas pessoas que só trocam mensagens à vista de todos podem ficar com o mesmo segredo. Uma envia a chave pública;
+a outra devolve uma <strong>cápsula</strong>, que só a secreta abre.</p>
+<table>
+  <tr><th>Função</th><th>Descrição</th></tr>
+  <tr><td><code>crypto.kem_keypair() -&gt; Result&lt;(KemPublic, KemSecret)&gt;</code></td><td>um par novo</td></tr>
+  <tr><td><code>public.encapsulate() -&gt; Result&lt;(bytes, SharedSecret)&gt;</code></td><td>a cápsula, de 1120 bytes, e o segredo que ela leva</td></tr>
+  <tr><td><code>secret.decapsulate(capsule: bytes) -&gt; Result&lt;SharedSecret&gt;</code></td><td>o mesmo segredo, do outro lado</td></tr>
+  <tr><td><code>crypto.derive(shared, info: string, transcript?: bytes) -&gt; SealKey</code></td><td>uma chave de cifra a partir do segredo; o <code>info</code> não pode ser vazio (<code>E0562</code>)</td></tr>
+  <tr><td><code>public.to_bytes()</code> · <code>crypto.kem_public(b) -&gt; Result&lt;KemPublic&gt;</code></td><td>a pública em 1216 bytes, para a enviar, e de volta</td></tr>
+  <tr><td><code>secret.export_secret()</code> · <code>crypto.kem_secret(b) -&gt; Result&lt;KemSecret&gt;</code></td><td>a secreta em 32 bytes, para a guardar, e de volta</td></tr>
+  <tr><td><code>public.fingerprint() -&gt; string</code></td><td>o SHA-256 em hexadecimal, para duas pessoas confirmarem a chave por outro meio</td></tr>
+</table>
+<pre><code>import crypto
+
+fn main() {
+    let (public, secret) = crypto.kem_keypair()?       // Ana, who sends `public` to Bob
+
+    let bob = crypto.kem_public(public.to_bytes())?    // Bob, who sends `capsule` back
+    let (capsule, bob_shared) = bob.encapsulate()?
+
+    let ana_shared = secret.decapsulate(capsule)?      // Ana again
+    print(crypto.equal(ana_shared, bob_shared))        // =&gt; true
+
+    // Each side derives one key per direction, tied to what both saw.
+    let seen = public.to_bytes() + capsule
+    let bob_key = crypto.derive(bob_shared, "chat v1 bob to ana", transcript: seen)
+    let ana_key = crypto.derive(ana_shared, "chat v1 bob to ana", transcript: seen)
+    print(crypto.open(ana_key, crypto.seal(bob_key, b"hello")?)?)    // =&gt; b"hello"
+}</code></pre>
+<p>O algoritmo é o X-Wing, que junta o X25519 e o ML-KEM-768. Quem grave a conversa hoje e tenha um computador
+quântico mais tarde quebra o primeiro, mas não o segundo. O X-Wing ainda é um rascunho do IETF, e a implementação
+do ML-KEM não teve uma auditoria independente.</p>
+<p class="note"><strong>Não diz quem está do outro lado.</strong> Quem estiver a meio da ligação pode trocar a chave
+pública pela sua. Confirma o <code>fingerprint</code> por outro meio, como uma chamada.</p>
+<p>Uma cápsula alterada, com o tamanho certo, <strong>não é um erro</strong>: dá outro segredo, e nota-se no primeiro
+<code>open</code>. Uma cápsula de outro tamanho é <code>Err</code>.</p>
+<p>O <code>transcript</code> são os bytes que os dois lados viram, como a chave pública e a cápsula. Se alguém os
+alterou, as chaves saem diferentes. A chave é o HKDF-SHA256 do segredo, com o SHA-256 do <code>transcript</code> como
+<code>salt</code>.</p>
+<p>Uma <code>KemSecret</code> e um <code>SharedSecret</code> seguem as regras da <code>SealKey</code>: não se mostram,
+não se serializam e comparam-se com <code>crypto.equal</code>. Duas <code>KemPublic</code> comparam-se com
+<code>==</code>.</p>
+<p>As funções de chaves, <code>equal</code>, <code>seal</code>, <code>open</code>, <code>kdf</code> e as desta secção correm
+no interpretador.</p>
 </section>
 
 <section class="page" id="hash">

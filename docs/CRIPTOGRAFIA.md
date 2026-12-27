@@ -16,6 +16,12 @@ da base [RustSec](https://rustsec.org/advisories/) e as notas da versão nova.
 | `chacha20` | 0.10.2 | a cifra do anterior | MIT ou Apache-2.0 |
 | `poly1305` | 0.9.1 | a etiqueta do mesmo | Apache-2.0 ou MIT |
 | `hkdf` | 0.13.0 | `crypto.kdf` | MIT ou Apache-2.0 |
+| `x-wing` | 0.1.1 | combinar um segredo (`KemPublic`, `KemSecret`) | Apache-2.0 ou MIT |
+| `ml-kem` | 0.3.8 | o ML-KEM-768 do anterior | Apache-2.0 ou MIT |
+| `x25519-dalek` | 3.0.0 | o X25519 do mesmo | BSD-3-Clause |
+| `curve25519-dalek` | 5.1.1 | a curva do anterior | BSD-3-Clause |
+| `sha3` | 0.12.0 | SHA3-256, dentro do `x-wing` | MIT ou Apache-2.0 |
+| `shake` | 0.1.0 | SHAKE256, dentro do `x-wing` | MIT ou Apache-2.0 |
 | `pbkdf2` | 0.13.0 | autenticação SCRAM do PostgreSQL | MIT ou Apache-2.0 |
 | `sha1` | 0.11.0 | só compatibilidade | MIT ou Apache-2.0 |
 | `md-5` | 0.11.0 | só compatibilidade | MIT ou Apache-2.0 |
@@ -23,11 +29,21 @@ da base [RustSec](https://rustsec.org/advisories/) e as notas da versão nova.
 | `subtle` | 2.6.1 | comparar em tempo constante | BSD-3-Clause |
 | `zeroize` | 1.9.2 | apagar as chaves da memória | Apache-2.0 ou MIT |
 
-O `chacha20poly1305` declara no README uma auditoria da NCC Group, sem falhas significativas. Os outros não
-declaram nenhuma no README da versão usada. As licenças vêm do `Cargo.toml`
-de cada um.
+O `chacha20poly1305` declara no README uma auditoria da NCC Group, sem falhas significativas. **O `x-wing` e o
+`ml-kem` dizem que nunca foram auditados.** Os outros não declaram nenhuma no README da versão usada. As licenças vêm do
+`Cargo.toml` de cada um.
 
 Consultei a base RustSec a 2026-12-27: nenhum aviso abrange estas versões.
+
+## O X-Wing
+
+O X-Wing ainda é um rascunho do IETF (o 11), e o formato pode mudar. É híbrido: se o ML-KEM falhar, o segredo
+continua protegido pelo X25519. Isso não cobre um erro de memória ou uma fuga por tempo na implementação.
+
+O rascunho não diz o que fazer com um ponto X25519 de ordem baixa, que só aparece numa cápsula feita de propósito.
+A Ayize aceita-o e segue, e a libsodium 1.0.23 recusa-o.
+
+## Os testes
 
 Os vectores de teste estão em `ayize-lang/crates/ayize-stdlib/tests/vectors/`.
 

@@ -7,6 +7,7 @@
 //! **O que o apagar não cobre:** os `bytes` que alguém exportou, uma página que o sistema passou para disco,
 //! nem um *core dump*.
 
+use crate::kem::KemPublic;
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
@@ -56,22 +57,37 @@ impl<const N: usize> Secret<N> {
         Self::fill(|b| if data.len() == N { b.copy_from_slice(data); Ok(()) } else { Err(()) }).ok()
     }
 
+    pub(crate) fn copy_of(data: &[u8; N]) -> Self {
+        let ok: Result<Self, std::convert::Infallible> = Self::fill(|b| {
+            b.copy_from_slice(data);
+            Ok(())
+        });
+        match ok {
+            Ok(s) => s,
+            Err(never) => match never {},
+        }
+    }
+
     /// O conteúdo. Cada chamada é um sítio onde o segredo pode escapar.
     pub fn expose(&self) -> &[u8; N] {
         &self.0 .0
     }
 }
 
-/// Uma chave secreta de qualquer dos tipos da linguagem.
+/// Uma chave do `crypto`, de qualquer dos tipos da linguagem.
 #[derive(Clone, Debug)]
 pub enum Key {
     Seal(Secret<32>),
+    KemSecret(Secret<32>),
+    Shared(Secret<32>),
+    KemPublic(KemPublic),
 }
 
-/// A mesma chave, na mesma memória: nunca olha para o conteúdo, que se compara com [`equal`].
+/// Duas públicas são iguais se tiverem o mesmo conteúdo. Duas secretas nunca são: comparam-se com [`equal`], e
+/// aqui o tempo diria onde diferem.
 impl PartialEq for Key {
     fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self.expose(), other.expose())
+        matches!((self, other), (Key::KemPublic(a), Key::KemPublic(b)) if a == b)
     }
 }
 
@@ -80,12 +96,17 @@ impl Key {
     pub fn type_name(&self) -> &'static str {
         match self {
             Key::Seal(_) => "SealKey",
+            Key::KemSecret(_) => "KemSecret",
+            Key::Shared(_) => "SharedSecret",
+            Key::KemPublic(_) => "KemPublic",
         }
     }
 
-    pub fn expose(&self) -> &[u8] {
+    /// O conteúdo, se for secreta.
+    pub fn secret(&self) -> Option<&Secret<32>> {
         match self {
-            Key::Seal(k) => k.expose(),
+            Key::Seal(k) | Key::KemSecret(k) | Key::Shared(k) => Some(k),
+            Key::KemPublic(_) => None,
         }
     }
 }

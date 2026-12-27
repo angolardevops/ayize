@@ -3,6 +3,7 @@
 use crate::env::Env;
 use ayize_parser::num::NumKind;
 use ayize_parser::ast::Block;
+use ayize_stdlib::secret::Key;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -762,6 +763,10 @@ impl PartialEq for Value {
                 let (a, b) = (a.borrow(), b.borrow());
                 a.len() == b.len() && a.iter().all(|x| b.contains(x))
             }),
+            // Só as chaves públicas do `crypto`; os outros objectos nunca são iguais.
+            (Object { data: a, .. }, Object { data: b, .. }) => {
+                a.downcast_ref::<Key>().is_some_and(|a| b.downcast_ref::<Key>() == Some(a))
+            }
             _ => false, // closures e nativas nunca são iguais
         }
     }

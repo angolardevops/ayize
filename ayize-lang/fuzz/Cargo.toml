@@ -115,3 +115,10 @@ path = "fuzz_targets/seal.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "kem"
+path = "fuzz_targets/kem.rs"
+test = false
+doc = false
+bench = false

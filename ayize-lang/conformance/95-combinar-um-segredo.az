@@ -1,0 +1,45 @@
+// Combinar um segredo com o X-Wing e derivar as chaves (AEP-0063, §3 e §4).
+import crypto
+import bytes
+
+// Do outro lado só chega a pública, em bytes.
+fn answer(public: bytes) -> Result<(bytes, bytes), string> {
+    let (capsule, shared) = crypto.kem_public(public)?.encapsulate()?
+    let k = crypto.derive(shared, "bob to ana", transcript: public + capsule)
+    return Ok((capsule, crypto.seal(k, b"hello")?))
+}
+
+fn bob(public: bytes, out: chan<(bytes, bytes)>) {
+    out <- answer(public).unwrap_or((b"", b""))
+}
+
+fn main() {
+    let (public, secret) = crypto.kem_keypair()?
+    print(public, secret, public.to_bytes().len(), public.fingerprint().len())
+
+    let c = chan(1)
+    spawn bob(public.to_bytes(), c)
+    let (capsule, sealed) = <-c
+    let shared = secret.decapsulate(capsule)?
+    let k = crypto.derive(shared, "bob to ana", transcript: public.to_bytes() + capsule)
+    print(capsule.len(), shared, k, crypto.open(k, sealed))
+
+    // Outro `info`, ou outra conversa, dá outra chave.
+    print(crypto.open(crypto.derive(shared, "ana to bob", transcript: public.to_bytes() + capsule), sealed))
+    print(crypto.open(crypto.derive(shared, "bob to ana"), sealed))
+
+    // Uma cápsula alterada dá outro segredo, e nota-se ao abrir. O tamanho errado é logo um erro.
+    let bad = capsule[0..1119] + bytes.from([capsule[1119] ^ 1])
+    print(crypto.equal(secret.decapsulate(bad)?, shared))
+    print(secret.decapsulate(b"short"))
+
+    // A secreta guarda-se e volta; a pública compara-se com `==`.
+    let again = crypto.kem_secret(secret.export_secret())?
+    print(crypto.equal(again, secret), crypto.equal(again.decapsulate(capsule)?, shared))
+    let (other, _) = crypto.kem_keypair()?
+    print(crypto.kem_public(public.to_bytes())? == public, public == other, public != other, [public] == [public])
+
+    print(crypto.kem_public(b"short"))
+    print(crypto.kem_secret(b"short"))
+    print(crypto.kem_public(bytes.from([255 for _ in 0..1216])))
+}

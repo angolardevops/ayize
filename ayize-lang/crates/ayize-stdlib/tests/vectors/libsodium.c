@@ -1,6 +1,8 @@
 /* Escreve libsodium.txt, com a libsodium 1.0.23. Só serve para refazer o ficheiro: os testes não a usam.
  *   cc libsodium.c -lsodium -o gen && ./gen > libsodium.txt
- *   ./gen open CHAVE SELADO AAD    (em hexadecimal) abre o que a Ayize selou */
+ *   ./gen kem > libsodium-kem.txt
+ *   ./gen open CHAVE SELADO AAD    (em hexadecimal) abre o que a Ayize selou
+ *   ./gen enc PUBLICA              combina um segredo com uma chave da Ayize */
 #include <sodium.h>
 #include <stdio.h>
 #include <string.h>
@@ -35,6 +37,28 @@ int main(int argc, char **argv) {
     /* Sempre os mesmos bytes, para o ficheiro se poder refazer e comparar. */
     unsigned char seed[randombytes_SEEDBYTES] = "ayize: libsodium test vectors";
     static unsigned char pool[8192];
+    if (argc == 2 && strcmp(argv[1], "kem") == 0) {
+        static unsigned char pk[crypto_kem_xwing_PUBLICKEYBYTES], sk[32], ct[crypto_kem_xwing_CIPHERTEXTBYTES], ss[32];
+        printf("# libsodium %s\n# secreta aleatorio publica capsula segredo\n", sodium_version_string());
+        for (int i = 0; i < 20; i++) {
+            seed[31] = (unsigned char)(200 + i);
+            randombytes_buf_deterministic(pool, sizeof pool, seed);
+            if (crypto_kem_xwing_seed_keypair(pk, sk, pool) != 0) return 3;
+            if (crypto_kem_xwing_enc_deterministic(ct, ss, pk, pool + 100) != 0) return 3;
+            for (int j = 0; j < 32; j++) printf("%02x", sk[j]);
+            hex(pool + 100, 64), hex(pk, sizeof pk), hex(ct, sizeof ct), hex(ss, sizeof ss);
+            putchar('\n');
+        }
+        return 0;
+    }
+    if (argc == 3 && strcmp(argv[1], "enc") == 0) {
+        /* Combina um segredo com a publica dada: escreve a capsula e o segredo. */
+        static unsigned char pk[crypto_kem_xwing_PUBLICKEYBYTES], ct[crypto_kem_xwing_CIPHERTEXTBYTES], ss[32];
+        if (unhex(pk, sizeof pk, argv[2]) != sizeof pk || crypto_kem_xwing_enc(ct, ss, pk) != 0) return 1;
+        hex(ct, sizeof ct), hex(ss, sizeof ss);
+        putchar('\n');
+        return 0;
+    }
     printf("# libsodium %s\n# seal chave aad mensagem nonce||cifra||etiqueta\n# kdf segredo info salt saida\n",
            sodium_version_string());
     for (int i = 0; i < 40; i++) {
