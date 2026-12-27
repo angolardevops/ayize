@@ -105,7 +105,11 @@ fn main() {
     print(vector(four) == before)
     fails(fn() => c.load(p))
     fails(fn() => l.load(p))
-    fails(fn() => g.load("/tmp/az_conf94_missing.safetensors"))
+    // O resto da mensagem é do sistema operativo, e muda de um para outro.
+    match g.load("/tmp/az_conf94_missing.safetensors") {
+        Ok(_) => print("ok"),
+        Err(e) => print(e.split("': ")[0]),
+    }
 
     // `save_tensors`: um `Var` grava o valor; os formatos mais pequenos arredondam, e não transbordam.
     let t = linalg.matrix(1, 3, [0.1, 1.0, -2.5])?
