@@ -54,6 +54,15 @@ jobs:
           name: runtime-${{ matrix.triple }}
           path: ayize-lang/dist/${{ matrix.triple }}
           retention-days: 3
+      # As bibliotecas do `build --native --target`: o AOT ainda não gera código para Windows.
+      - if: ${{ !contains(matrix.triple, 'windows') }}
+        run: tools/release/build-native-libs.sh ${{ matrix.triple }} dist/native/${{ matrix.triple }}
+      - uses: actions/upload-artifact@v4
+        if: ${{ !contains(matrix.triple, 'windows') }}
+        with:
+          name: native-${{ matrix.triple }}
+          path: ayize-lang/dist/native
+          retention-days: 3
 
   sign:
     name: sign and publish
@@ -71,6 +80,11 @@ jobs:
           pattern: runtime-*
           merge-multiple: true
           path: ayize-lang/dist
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          merge-multiple: true
+          path: ayize-lang/dist/native
       - name: Sign
         env:
           AYIZE_TOOLCHAIN_KEY: ${{ secrets.AYIZE_TOOLCHAIN_KEY }}
@@ -79,7 +93,7 @@ jobs:
           [ "$TAG" = "v$VERSION" ] || { echo "the tag is $TAG and the code is $VERSION" >&2; exit 1; }
           [ -n "$AYIZE_TOOLCHAIN_KEY" ] || { echo "the AYIZE_TOOLCHAIN_KEY secret is not set" >&2; exit 1; }
           (umask 077 && printf '%s\n' "$AYIZE_TOOLCHAIN_KEY" > "$RUNNER_TEMP/key.pem")
-          for f in dist/*-*; do
+          for f in dist/*-* dist/native/*; do
             python3 tools/release/pack-runtime.py "$VERSION" "$(basename "$f")" "$f" "$RUNNER_TEMP/key.pem" dist/package
           done
           rm "$RUNNER_TEMP/key.pem"

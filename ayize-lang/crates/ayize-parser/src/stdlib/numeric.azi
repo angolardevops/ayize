@@ -22,6 +22,9 @@ fn hypot(x: float, y: float) -> float
 fn floor(x: float) -> int
 fn ceil(x: float) -> int
 fn round(x: float) -> int
+// Com casas decimais (0 a 22): um float; um int fica como está.
+fn round(x: int, digits: int) -> int
+fn round(x: float, digits: int) -> float
 // `abs` é a única que aceita os números de tamanho fixo.
 fn abs(x: int) -> int
 fn abs(x: float) -> float
