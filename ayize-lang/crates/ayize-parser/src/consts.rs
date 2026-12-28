@@ -613,7 +613,7 @@ impl Subst<'_> {
                 self.expr(model)?;
                 config.iter_mut().try_for_each(|(_, e)| self.expr(e))
             }
-            Expr::Infer { model, input } | Expr::Embed { model, input } => {
+            Expr::Infer { model, input, .. } | Expr::Embed { model, input } => {
                 self.expr(model)?;
                 self.expr(input)
             }

@@ -354,6 +354,8 @@ Funções nativas, I/O e formatos:
 | `E0622` | um teste demorou mais do que o `--timeout` do `ayize test` | vê em que espera (um ciclo sem fim, um canal, a rede), ou aumenta o limite |
 | `E0623` | uma função `@pure` que altera um valor, tem um efeito, usa uma função ou um método que não é puro, ou de que não se sabe o tipo | segue a dica: faz um valor novo, passa o efeito para o `main`, marca a outra função, ou escreve o tipo |
 | `E0629` | `const` inválido: o valor não é constante (uma lista, uma chamada), o nome volta a ligar-se num `let`, parâmetro ou `for`, depende de si próprio, ou é um `float` num padrão de `match` | usa um literal ou uma conta de literais e outras `const`; dá outro nome à variável local; num `match` com `float`, compara com `==` |
+| `E0630` | um `infer` sobre um modelo que tem `predict` e `generate`: não se sabe qual chamar | chama o método, ou declara o tipo do modelo: `m: Predictor` ou `m: Generator` |
+| `E0631` | o `train`, o `predict`, o `generate` ou o `embed` de um modelo devolveu um `Err` sem código | a mensagem é a do modelo; para tratar o erro, chama o método ou usa `task.guard` |
 | `E0600`–`E0606` | erros de imagem PPM (cabeçalho/dimensões/maxval/dados truncados) | usa um P6 binário de 8 bits válido |
 | `E0590`–`E0599` | erros de compilação de regex (carácter inesperado, `(`/`[` desequilibrado, `\` final, backreferences não suportadas, …) | corrige o padrão |
 | `E0588` | regex: o orçamento de passos esgotou-se (um padrão que volta a percorrer o texto vezes sem conta) | simplifica o padrão, ou aplica-o a textos mais curtos |

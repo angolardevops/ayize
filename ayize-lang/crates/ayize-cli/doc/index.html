@@ -4624,8 +4624,9 @@ print(r.loss)</code></pre>
 example.az: 2 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
 
 <h2 id="ai-native-infer-inferencia-nativa-on"><span class="t-ai">infer</span> — inferência nativa (<code>... on ...</code>)</h2>
-<p>O runtime despacha para <code>.predict()</code> (Classifier) ou, na sua ausência, para
-<code>.generate()</code> (Generator) consoante o tipo do modelo — sem cast manual. Para geradores,
+<p>Chama o <code>predict</code> de um classificador e o <code>generate</code> de um gerador. Um modelo com os
+dois é ambíguo (<code>E0630</code>), a não ser que o tipo declarado só prometa um, como em
+<code>fn f(m: Predictor)</code>. Para geradores,
 <code>infer</code> usa defaults determinísticos: <code>max_tokens=64</code>, <code>temperature=0.0</code>
 (greedy), <code>seed=0</code>; para controlo fino, chama <code>.generate(...)</code> diretamente.
 O input são sempre <em>ids de tokens</em> (usa <code>tok.encode(...)</code> para texto). Funciona em
@@ -4679,8 +4680,8 @@ os fundir nos pesos base, e por isso <code>gpt.full()</code> num modelo com LoRA
 <code>Gpt</code> e no classificador (onde a cabeça também treina), mas não no <code>Llama</code>.</p>
 
 <h2 id="ai-native-embed-extracao-de-embeddings-on"><span class="t-ai">embed</span> — extração de embeddings (<code>... on ...</code>)</h2>
-<p>Despacha para <code>.embed()</code> ou, na sua ausência, <code>.features()</code> (as
-features do <strong>último token</strong> — a escolha certa para modelos causais). Tal como
+<p>Chama o <code>embed</code> do modelo. Num <code>Gpt</code> são as <code>features</code> do
+<strong>último token</strong>, a escolha certa para modelos causais. Tal como
 <code>infer</code>, o input são ids de tokens.</p>
 <pre><code>import gpt
 import tokenizer
@@ -4698,6 +4699,78 @@ fn main() {
     let vecs = docs.map(fn(d) =&gt; embed emb on tok.encode(d))
     print(vecs.len())    // =&gt; 2
 }</code></pre>
+
+<h2 id="ai-native-modelo-proprio">Um modelo teu: os contratos</h2>
+<p><code>train</code>, <code>infer</code> e <code>embed</code> aceitam qualquer valor com os métodos certos, e não só os modelos da biblioteca. Cada contrato diz o que um modelo sabe fazer, e um modelo cumpre só os que lhe servem. Estão sempre visíveis, sem <code>import</code>.</p>
+<table>
+  <tr><th>Contrato</th><th>Métodos</th><th>Usa-se com</th></tr>
+  <tr><td><code>Trainable</code></td><td><code>train(self, data, config)</code></td><td><code>train m { … }</code></td></tr>
+  <tr><td><code>Predictor</code></td><td><code>predict(self, input)</code></td><td><code>infer m on x</code></td></tr>
+  <tr><td><code>Generator</code></td><td><code>generate(self, prompt, max_tokens, temperature, seed)</code></td><td><code>infer m on ids</code></td></tr>
+  <tr><td><code>Embedder</code></td><td><code>embed(self, input)</code></td><td><code>embed m on x</code></td></tr>
+  <tr><td><code>Persistent</code></td><td><code>save(self, path)</code>, <code>load(self, path)</code>, <code>config(self)</code></td><td>chamada directa</td></tr>
+</table>
+<p>Basta ter os métodos, com esse número de parâmetros. Escrever <code>impl Predictor for M</code> é opcional, e faz o <code>ayize check</code> confirmá-lo. Uma regressão linear, inteira:</p>
+<pre data-doc="corre"><code>import linalg
+import nn
+
+struct Linear { inputs: int, w: Var, b: Var }
+
+fn new(inputs: int, seed: int) -&gt; Result&lt;Linear, string&gt; {
+    return Ok(Linear {
+        inputs: inputs,
+        w: nn.param(linalg.randn(inputs, 1, seed)),
+        b: nn.param(linalg.matrix(1, 1, [0.0])?),
+    })
+}
+
+impl Linear {
+    fn forward(self, rows: list&lt;list&lt;float&gt;&gt;) -&gt; Result&lt;Var, string&gt; {
+        let x = linalg.matrix(rows.len(), self.inputs, rows.flatten())?
+        return Ok(nn.add_bias(nn.matmul(nn.param(x), self.w), self.b))
+    }
+
+    fn predict(self, input: list&lt;float&gt;) -&gt; Result&lt;float, string&gt; {
+        return Ok(self.forward([input])?.value().to_list()[0])
+    }
+
+    fn train(self, data: list&lt;(list&lt;float&gt;, float)&gt;, config: TrainConfig) -&gt; Result&lt;TrainResult, string&gt; {
+        // every step uses all the data, so one epoch is one step
+        let steps = if config.steps != nil { config.steps } else { config.epochs }
+        let rate = if config.lr != nil { config.lr } else { 0.1 }
+        let y = linalg.matrix(data.len(), 1, data.map(fn(d) =&gt; d[1]))?
+        let opt = nn.adam(nn.params(self), rate)
+        let losses = []
+        for _ in 0..steps {
+            opt.zero_grad()
+            let loss = nn.mse(self.forward(data.map(fn(d) =&gt; d[0]))?, y)
+            nn.backward(loss)
+            opt.step()
+            losses.push(loss.value().to_list()[0])
+        }
+        return Ok(TrainResult {
+            loss: losses.last(), first_loss: losses[0], final_loss: losses.last(),
+            steps: steps, epochs: steps,
+        })
+    }
+}
+
+fn main() {
+    let m = new(1, 7)?
+    let r = train m { data: [([1.0], 3.0), ([2.0], 5.0), ([3.0], 7.0)], steps: 400 }
+    print(r.final_loss &lt; 0.001)
+    print("${infer m on [10.0]:.1f}")   // the data follow y = 2x + 1
+}</code></pre>
+<pre class="out"><code class="text">true
+21.0</code></pre>
+<p>O bloco <code>train</code> confere as opções antes de chamar o modelo, e passa-lhas num <code>TrainConfig</code>:</p>
+<ul>
+<li><code>steps</code> e <code>epochs</code>: vem um dos dois, e o outro é <code>nil</code>;</li>
+<li><code>lr</code>: <code>nil</code> se não foi escrito, e o modelo escolhe;</li>
+<li><code>seed</code>: 1234 se não foi escrita;</li>
+<li><code>val</code>: os dados de validação, ou <code>nil</code>.</li>
+</ul>
+<p>O modelo devolve o valor ou um <code>Result</code>, como preferir. Quem usa <code>train</code>, <code>infer</code> ou <code>embed</code> recebe logo o valor, e um <code>Err</code> pára o programa com a mensagem do modelo (<code>E0631</code>, se ela não trouxer um código). Para o tratar, chama o método, ou usa <a href="#task-guard"><code>task.guard</code></a>. Por isso, trocar um modelo por outro só muda o <code>import</code> e o construtor. <code>from:</code> e <code>method:</code> são só dos modelos da biblioteca.</p>
 
 <h2 id="ai-native-named-arguments-aep-0026">Named arguments (AEP-0026)</h2>
 <p>Qualquer chamada de função, método ou construtor aceita <code>label: value</code> em vez de posição
@@ -4863,7 +4936,7 @@ struct Sample {
 }
 
 // Behaviour only — a structural interface
-contract Trainable {
+contract Learner {
     fn train(self, dataset) -&gt; string
     fn predict(self, input) -&gt; int
 }
@@ -4874,7 +4947,7 @@ struct GPTClassifier {
     num_classes: int
 }
 
-impl Trainable for GPTClassifier {
+impl Learner for GPTClassifier {
     fn train(self, dataset) -&gt; string { return "trained on ${dataset}" }
     fn predict(self, _input) -&gt; int { return 1 }
 }
@@ -4912,7 +4985,7 @@ corre-o no interpretador.</li>
 
 <h2 id="model-decl">model — configuração AI declarativa</h2>
 <p><code>model</code> cria um struct de configuração acessível por nome (os campos lêem-se
-com <code>Name.field</code>). <strong>Hoje é só isso</strong>: não gera <code>train</code>/<code>predict</code>/<code>save</code>/<code>load</code> — para treinar e inferir usa a API AI-native da stdlib (<code>gpt.model(...)</code>, <code>train</code>, <code>infer</code>). O <code>model</code> <em>não</em> está deprecado.</p>
+com <code>Name.field</code>). <strong>Hoje é só isso</strong>: não gera <code>train</code>/<code>predict</code>/<code>save</code>/<code>load</code> — para treinar e inferir usa um modelo da biblioteca (<code>gpt.model(...)</code>) ou <a href="#ai-native-modelo-proprio">escreve o teu</a>, num <code>struct</code>. O <code>model</code> <em>não</em> está deprecado.</p>
 <pre><code>model GPT {
     vocab_size:  50000
     hidden_size: 4096
@@ -10135,6 +10208,8 @@ selecção dos mais comuns:</p>
   <tr id="E0624"><td><code>E0624</code></td><td>padrão que pode não casar num <code>let</code>, parâmetro, <code>for</code> ou compreensão: usa <code>match</code></td></tr>
   <tr id="E0625"><td><code>E0625</code></td><td>nomes de um padrão: repetidos, ou diferentes (nome ou tipo) entre as alternativas de <code>|</code></td></tr>
   <tr id="E0629"><td><code>E0629</code></td><td><code>const</code> inválido: o valor não é constante (uma lista, uma chamada), o nome volta a ligar-se num <code>let</code>, parâmetro ou <code>for</code>, depende de si próprio, ou é um <code>float</code> num padrão de <code>match</code> (ver <a href="#const">Constantes</a>)</td></tr>
+  <tr id="E0630"><td><code>E0630</code></td><td>um <code>infer</code> sobre um modelo que tem <code>predict</code> e <code>generate</code>: não se sabe qual chamar. Chama o método, ou declara o tipo do modelo: <code>m: Predictor</code> ou <code>m: Generator</code></td></tr>
+  <tr id="E0631"><td><code>E0631</code></td><td>o <code>train</code>, o <code>predict</code>, o <code>generate</code> ou o <code>embed</code> de um modelo devolveu um <code>Err</code> sem código. A mensagem é a do modelo; para tratar o erro, chama o método ou usa <code>task.guard</code></td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>aviso: <code>type</code> de registo deprecado; <code>ayize fix</code> reescreve-o em <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>aviso: <code>graph</code>, <code>dataset</code> ou <code>checkpoint</code>, <a href="#keywords-deprecated">deprecados</a></td></tr>
   <tr id="W0024"><td><code>W0024</code></td><td>aviso: um <code>let mut</code> com tipo conhecido é reatribuído com outro tipo conhecido (<code>let mut x = 0</code> e depois <code>x = "s"</code>); declara <code>let mut x: dyn</code> se for de propósito</td></tr>

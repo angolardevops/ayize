@@ -32,14 +32,108 @@ pub(crate) fn is_named(args: &[Value]) -> bool {
     matches!(args.last(), Some(Value::KwArgs(_)))
 }
 
+/// Os passos ou as épocas, e só um deles.
+fn budget_of(kw: &Named, ctx: &str) -> Result<Budget, String> {
+    match (count(kw, "epochs", ctx)?, count(kw, "steps", ctx)?) {
+        (Some(_), Some(_)) => Err(fail(Code::E0581, ctx)(table::BOTH_BUDGETS.into())),
+        (Some(n), None) => Ok(Budget::Epochs(n)),
+        (None, Some(n)) => Ok(Budget::Steps(n)),
+        (None, None) => Err(fail(Code::E0533, ctx)(table::MISSING_BUDGET.into())),
+    }
+}
+
+/// A taxa, se vier escrita.
+fn lr_of(kw: &Named, ctx: &str) -> Result<Option<f64>, String> {
+    let lr = float(kw, "lr", ctx)?;
+    lr.map_or(Ok(()), table::check_lr)
+        .map_err(fail(Code::E0534, ctx))?;
+    Ok(lr)
+}
+
+fn seed_of(kw: &Named, ctx: &str) -> Result<u64, String> {
+    kw.get("seed").map_or(Ok(DEFAULT_SEED), |v| seed(v, ctx))
+}
+
+/// O E0581 de uma opção que não existe.
+fn known_keys(kw: &Named, ctx: &str) -> Result<(), String> {
+    match kw
+        .keys()
+        .filter(|k| !table::KEYS.contains(&k.as_str()))
+        .min()
+    {
+        Some(k) => Err(fail(Code::E0581, ctx)(table::unknown_key(k))),
+        None => Ok(()),
+    }
+}
+
+/// Os `data` e o `TrainConfig` de um `train` sobre um modelo que não é da biblioteca (AEP-0069). A forma
+/// dos dados é com o modelo, que é quem a conhece.
+pub(crate) fn own_model(config: &Value, ctx: &str) -> Result<(Value, Value), String> {
+    let (_, mut kw) = extract_kwargs(std::slice::from_ref(config));
+    known_keys(&kw, ctx)?;
+    if let Some(k) = ["from", "method"].into_iter().find(|k| kw.contains_key(*k)) {
+        return Err(fail(Code::E0534, ctx)(table::only_builtin(k)));
+    }
+    let data = kw
+        .remove("data")
+        .ok_or_else(|| fail(Code::E0533, ctx)(table::MISSING_DATA.into()))?;
+    let fields = config_fields(&kw, ctx)?;
+    Ok((data, make_struct("TrainConfig", fields)))
+}
+
+fn config_fields(kw: &Named, ctx: &str) -> Result<Vec<(&'static str, Value)>, String> {
+    let (epochs, steps) = match budget_of(kw, ctx)? {
+        Budget::Epochs(n) => (Value::Int(n as i64), Value::Nil),
+        Budget::Steps(n) => (Value::Nil, Value::Int(n as i64)),
+    };
+    Ok(vec![
+        ("steps", steps),
+        ("epochs", epochs),
+        ("lr", lr_of(kw, ctx)?.map_or(Value::Nil, Value::Float)),
+        ("seed", Value::Int(seed_of(kw, ctx)? as i64)),
+        ("val", kw.get("val").cloned().unwrap_or(Value::Nil)),
+    ])
+}
+
+/// Os campos de um `TrainConfig` ou de um `TrainResult` escrito num programa: verificados, e com os que
+/// faltam no seu valor por omissão. Um `TrainConfig` segue as regras do bloco `train`.
+pub(crate) fn library_struct(name: &str, mut fields: Named) -> Result<Named, String> {
+    let mut written: Vec<&str> = fields.keys().map(String::as_str).collect();
+    // O mapa não tem ordem: com dois campos errados, a mensagem tem de ser sempre a mesma.
+    written.sort_unstable();
+    ayize_parser::model::check_literal(name, written.into_iter(), false)
+        .map_err(|m| err(Code::E0556, m))?;
+    if name == "TrainConfig" {
+        fields.retain(|k, v| k == "seed" || !matches!(v, Value::Nil));
+        return Ok(config_fields(&fields, name)?
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect());
+    }
+    let types = ayize_parser::stdlib::stdlib()
+        .types
+        .get(name)
+        .map(|g| &g.lets);
+    for (field, c) in types.into_iter().flatten() {
+        let check = crate::typing::NameCtx::empty().resolve(&c.ty);
+        let v = fields.entry(field.clone()).or_insert(Value::Nil);
+        if !check.matches(v) {
+            let (want, got) = (check.describe(), crate::typing::explain_mismatch(&check, v));
+            return Err(err(
+                Code::E0556,
+                format!("field `{name}.{field}` expects {want}, got {got}"),
+            ));
+        }
+    }
+    Ok(fields)
+}
+
 /// Treina `m` com a configuração de `args`. `ctx` é o nome para as mensagens (`gpt.train`).
 ///
 /// Os argumentos sem nome, se os houver, são os da forma posicional: `(data, steps, lr)`.
 pub(crate) fn train(m: Learner, args: &[Value], ctx: &str) -> Result<Value, String> {
     let (pos, mut kw) = extract_kwargs(args);
-    if let Some(k) = kw.keys().filter(|k| !table::KEYS.contains(&k.as_str())).min() {
-        return Err(fail(Code::E0581, ctx)(table::unknown_key(k)));
-    }
+    known_keys(&kw, ctx)?;
     if pos.len() > 3 {
         return Err(fail(Code::E0533, ctx)(format!("takes at most 3 positional arguments (data, steps, lr), got {}", pos.len())));
     }
@@ -53,18 +147,9 @@ pub(crate) fn train(m: Learner, args: &[Value], ctx: &str) -> Result<Value, Stri
     let data = kw.get("data").ok_or_else(|| fail(Code::E0533, ctx)(table::MISSING_DATA.into()))?;
     let data = examples(data, model, "data", ctx)?;
     let val = kw.get("val").map(|v| examples(v, model, "val", ctx)).transpose()?;
-    let budget = match (count(&kw, "epochs", ctx)?, count(&kw, "steps", ctx)?) {
-        (Some(_), Some(_)) => return Err(fail(Code::E0581, ctx)(table::BOTH_BUDGETS.into())),
-        (Some(n), None) => Budget::Epochs(n),
-        (None, Some(n)) => Budget::Steps(n),
-        (None, None) => return Err(fail(Code::E0533, ctx)(table::MISSING_BUDGET.into())),
-    };
-    let lr = float(&kw, "lr", ctx)?.unwrap_or(if model == Model::Classifier { 0.02 } else { 0.01 });
-    table::check_lr(lr).map_err(fail(Code::E0534, ctx))?;
-    let seed = match kw.get("seed") {
-        Some(v) => seed(v, ctx)?,
-        None => DEFAULT_SEED,
-    };
+    let budget = budget_of(&kw, ctx)?;
+    let lr = lr_of(&kw, ctx)?.unwrap_or(if model == Model::Classifier { 0.02 } else { 0.01 });
+    let seed = seed_of(&kw, ctx)?;
     let method = kw.get("method").map(|v| method_of(v, ctx)).transpose()?;
     let from = kw.get("from").map(|v| from_of(v, model, ctx)).transpose()?;
 

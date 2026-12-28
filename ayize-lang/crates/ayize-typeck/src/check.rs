@@ -332,6 +332,10 @@ impl TypeEnv {
     pub fn is_native(&self, name: &str) -> bool {
         (STDLIB_OBJECTS.contains(&name) || STDLIB_STRUCTS.contains(&name)) && !self.is_declared(name)
     }
+    /// `true` se `name` é um struct da biblioteca que se escreve num programa, e ele não o tapa.
+    pub fn is_library_struct(&self, name: &str) -> bool {
+        ayize_parser::model::literal_fields(name).is_some() && !self.is_declared(name)
+    }
     /// As assinaturas da função global `name`, se nada no programa a esconde.
     pub fn builtin(&self, name: &str) -> Option<&'static [Sig]> {
         if self.locals.contains(name) || self.is_declared(name) || self.modules.contains_key(name) {
@@ -888,6 +892,33 @@ fn op_symbol(op: &BinOp) -> &'static str {
 }
 
 impl Infer {
+    /// `train`, `infer` e `embed` sobre um `struct` do programa: tem de ter o método (E0543), e só um dos
+    /// do `infer` (E0630). É a regra da execução, com o mesmo texto. De outro tipo não se diz nada aqui.
+    fn can(
+        &mut self,
+        model: &Expr,
+        word: &str,
+        candidates: &[ayize_parser::model::Verb],
+        by: Option<ayize_parser::model::Verb>,
+        env: &TypeEnv,
+    ) -> Result<(), TypeError> {
+        let t = self.check_expr(model, env)?;
+        let t = self.zonk(&t);
+        let Ty::Named(name) = &t else { return Ok(()) };
+        // Um contrato, ou um parâmetro de tipo, não diz tudo o que o valor tem.
+        if !env.nominal.contains(name) || env.open.contains(name) {
+            return Ok(());
+        }
+        let Some((_, info)) = env.struct_of(&t) else {
+            return Ok(());
+        };
+        let arity =
+            |v: ayize_parser::model::Verb| info.methods.get(v.method()).map(|m| m.params.len());
+        ayize_parser::model::choose(word, name, candidates, by, arity)
+            .map(drop)
+            .map_err(|(code, msg)| TypeError::Coded { code, msg })
+    }
+
     /// Verifica um `let nome [: tipo] = valor`. Se houver anotação, unifica-a com o
     /// tipo do valor — é aqui que `let t: int = nil` é rejeitado (Optional≠Int).
     pub fn check_let(
@@ -1616,6 +1647,32 @@ impl Infer {
                     return Err(coded(format!("struct `{name}` literal is missing field(s): {}", missing.join(", "))));
                 }
                 Ok(t)
+            }
+
+            // Um `TrainConfig` ou um `TrainResult` escrito no programa (AEP-0069).
+            Expr::StructLit { name, base, fields } if env.is_library_struct(name) => {
+                let coded = |msg| TypeError::Coded { code: "E0556", msg };
+                if let Some(b) = base {
+                    self.check_expr(b, env)?;
+                }
+                for (_, v) in fields {
+                    self.check_expr(v, env)?;
+                }
+                let written = fields.iter().map(|(f, _)| f.as_str());
+                ayize_parser::model::check_literal(name, written, base.is_some()).map_err(coded)?;
+                Ok(Ty::Dyn)
+            }
+            Expr::Train { model, .. } => {
+                self.can(model, "train", ayize_parser::model::TRAIN, None, env)?;
+                Ok(Ty::Dyn)
+            }
+            Expr::Infer { model, by, .. } => {
+                self.can(model, "infer", ayize_parser::model::INFER, *by, env)?;
+                Ok(Ty::Dyn)
+            }
+            Expr::Embed { model, .. } => {
+                self.can(model, "embed", ayize_parser::model::EMBED, None, env)?;
+                Ok(Ty::Dyn)
             }
 
             Expr::List(xs) => {
