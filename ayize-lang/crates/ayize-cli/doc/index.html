@@ -4680,7 +4680,7 @@ os fundir nos pesos base, e por isso <code>gpt.full()</code> num modelo com LoRA
 <code>Gpt</code> e no classificador (onde a cabeça também treina), mas não no <code>Llama</code>.</p>
 
 <h2 id="ai-native-embed-extracao-de-embeddings-on"><span class="t-ai">embed</span> — extração de embeddings (<code>... on ...</code>)</h2>
-<p>Chama o <code>embed</code> do modelo. Num <code>Gpt</code> são as <code>features</code> do
+<p>Chama o <code>embed</code> do modelo. Num <code>Gpt</code> ou num <code>Llama</code>, é o vector do
 <strong>último token</strong>, a escolha certa para modelos causais. Tal como
 <code>infer</code>, o input são ids de tokens.</p>
 <pre><code>import gpt
@@ -4708,7 +4708,7 @@ fn main() {
   <tr><td><code>Predictor</code></td><td><code>predict(self, input)</code></td><td><code>infer m on x</code></td></tr>
   <tr><td><code>Generator</code></td><td><code>generate(self, prompt, max_tokens, temperature, seed)</code></td><td><code>infer m on ids</code></td></tr>
   <tr><td><code>Embedder</code></td><td><code>embed(self, input)</code></td><td><code>embed m on x</code></td></tr>
-  <tr><td><code>Persistent</code></td><td><code>save(self, path)</code>, <code>load(self, path)</code>, <code>config(self)</code></td><td>chamada directa</td></tr>
+  <tr><td><code>Persistent</code></td><td><code>save(self, path)</code>, <code>load(self, path)</code>, <code>config(self)</code></td><td>chamada directa; os pesos gravam-se com <a href="#checkpoint-modelo-proprio"><code>checkpoint.save_tensors</code></a></td></tr>
 </table>
 <p>Basta ter os métodos, com esse número de parâmetros. Escrever <code>impl Predictor for M</code> é opcional, e faz o <code>ayize check</code> confirmá-lo. Uma regressão linear, inteira:</p>
 <pre data-doc="corre"><code>import linalg
@@ -4787,7 +4787,7 @@ fn main() {
     print(a.n_layers(), b.n_layers())                       // =&gt; 2 2
 
     // mixed: positional first, named after
-    print(b.generator().generate([0, 1], max_tokens: 1, temperature: 0.0).length)
+    print(b.generator().generate([0, 1], max_tokens: 1, temperature: 0.0).len())
 }</code></pre>
 <p>Os nomeados ligam-se pelo nome do parâmetro (em funções Ayize) ou são recolhidos num map
 acessível via <code>extract_kwargs</code> (em funções nativas da stdlib) — garantindo
@@ -4890,7 +4890,7 @@ fn main() {
 
     // 4. generate
     let out = m.generate(tok.encode("ayize "), max_tokens: 12, temperature: 0.0)
-    print("generated = ${tok.decode(out.tokens)}")
+    print("generated = ${tok.decode(out)}")
 }</code></pre>
 <h2 id="llm-1-tokenizar">1 · Tokenizar</h2>
 <p><code>tokenizer.char</code> faz de cada carácter um token. <code>encode</code> dá os ids e
@@ -5743,26 +5743,29 @@ O parâmetro <code>layers:</code> cria realmente N blocos (antes era sempre 1).<
 <h3 id="gpt-metodos-de-gpt">Métodos de <code>Gpt</code></h3>
 <table>
   <tr><th>Método</th><th>Assinatura</th><th>Descrição</th></tr>
-  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:?, …) → TrainResult</code></td><td>as chaves de <a href="#ai-native-chaves"><code>train g { … }</code></a>. A forma posicional, <code>train(ids, steps, lr)</code>, treina o próximo token sobre as janelas de <a href="#data-loader"><code>data.loader(ids, seq_len: block_size)</code></a>, uma por passo, e devolve um mapa <code>{first, last}</code></td></tr>
+  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:?, …) → TrainResult</code></td><td>as chaves de <a href="#ai-native-chaves"><code>train g { … }</code></a>. Também aceita <code>(data, config)</code>, com um <code>TrainConfig</code></td></tr>
   <tr><td><code>finetune</code></td><td><code>(data:, …) → TrainResult</code></td><td>o mesmo que <code>train</code> com nomes</td></tr>
   <tr><td><code>finetune_instructions</code></td><td><code>(pairs, steps, lr) → map</code></td><td>instruction-tuning (loss mascarada). Cada par tem de caber no contexto, <code>prompt + response &lt;= block_size + 1</code> tokens; um que não cabe é <code>E0534</code></td></tr>
-  <tr><td><code>generate</code></td><td><code>(prompt: list[int], max_tokens: int, temperature:?, seed:?) → GenerationResult</code></td><td><code>.tokens, .length</code>; sem nomes, <code>generate(ids, n, temperature, seed)</code> devolve só a lista de ids</td></tr>
+  <tr><td><code>generate</code></td><td><code>(prompt: list[int], max_tokens: int, temperature:?, seed:?) → list[int]</code></td><td><strong>Os ids</strong>, a começar pelos do prompt. <code>temperature</code> vale 1.0 por omissão (0.0 escolhe sempre o mais provável) e <code>seed</code> vale 0</td></tr>
   <tr><td><code>generate_text</code></td><td><code>(prompt: str, max_tokens: int, temperature:?, seed:?) → string</code></td><td>só o texto gerado, sem o prompt</td></tr>
-  <tr><td><code>features</code></td><td><code>(ids: list[int]) → list[float]</code></td><td>vector de embedding do último token</td></tr>
+  <tr><td><code>embed</code></td><td><code>(ids: list[int]) → list[float]</code></td><td>o vector do último token. É o que <code>embed g on ids</code> chama</td></tr>
   <tr><td><code>chat</code></td><td><code>(system:?) → ChatSession</code></td><td>sessão conversacional com histórico</td></tr>
   <tr><td><code>classifier</code></td><td><code>(num_classes:) → Classifier</code></td><td>cabeça de classificação</td></tr>
   <tr><td><code>generator</code> / <code>embedder</code></td><td><code>() → Gpt</code></td><td>copia o modelo com pesos (para geração/embedding)</td></tr>
   <tr><td><code>lora</code></td><td><code>(rank, alpha:?, seed:?) → bool</code></td><td>ativa LoRA em todos os N blocos. Com LoRA já activo, a mesma configuração mantém os adaptadores; outra é <code>E0534</code></td></tr>
-  <tr><td><code>save</code> / <code>load</code></td><td><code>(path) → nil</code></td><td>checkpoint safetensors</td></tr>
+  <tr><td><code>save</code> / <code>load</code></td><td><code>(path: string) → Result&lt;()&gt;</code></td><td>os pesos em safetensors, com a arquitectura. <code>load</code> recusa um ficheiro de outra (<code>E0562</code>) sem mexer no modelo</td></tr>
+  <tr><td><code>config</code></td><td><code>() → map[string, int]</code></td><td>os argumentos do construtor, sem a <code>seed</code></td></tr>
   <tr><td><code>n_layers</code> / <code>layers</code></td><td><code>() → int</code></td><td>número de blocos transformer</td></tr>
   <tr><td><code>vocab</code> / <code>heads</code> / <code>block_size</code> / <code>embedding_dim</code></td><td><code>() → int</code></td><td>parâmetros de arquitectura</td></tr>
 </table>
 <h3 id="gpt-metodos-de-classifier">Métodos de <code>Classifier</code></h3>
 <table>
   <tr><th>Método</th><th>Assinatura</th><th>Descrição</th></tr>
-  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:?, …) → TrainResult</code></td><td>as chaves de <a href="#ai-native-chaves"><code>train clf { … }</code></a>; <code>data</code> é uma lista de <code>(ids, label)</code> ou um Dataset</td></tr>
-  <tr><td><code>finetune</code></td><td><code>(examples, steps, lr) → map</code></td><td>API posicional (compat.) → <code>{first,last,accuracy}</code>. Com nomes é o mesmo que <code>train</code></td></tr>
+  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:?, …) → TrainResult</code></td><td>as chaves de <a href="#ai-native-chaves"><code>train clf { … }</code></a>; <code>data</code> é uma lista de <code>(ids, label)</code> ou um Dataset. Também aceita <code>(data, config)</code></td></tr>
+  <tr><td><code>finetune</code></td><td><code>(data:, …) → TrainResult</code></td><td>o mesmo que <code>train</code> com nomes</td></tr>
   <tr><td><code>predict</code></td><td><code>(ids: list[int]) → int</code></td><td>classe predita</td></tr>
+  <tr><td><code>save</code> / <code>load</code></td><td><code>(path: string) → Result&lt;()&gt;</code></td><td>como no <code>Gpt</code>. O LoRA do ficheiro, se o houver, fica activo</td></tr>
+  <tr><td><code>config</code></td><td><code>() → map[string, int]</code></td><td>os argumentos do construtor, sem a <code>seed</code></td></tr>
 </table>
 <h3 id="gpt-exemplo-transformer-multi-camada-v0-3">Exemplo — transformer multi-camada (v0.3)</h3>
 <pre><code>import gpt
@@ -5803,7 +5806,7 @@ fn main() {
     print("training: loss ${r.loss}")
 
     let out = m.generate(tok.encode("ayize "), max_tokens: 16, temperature: 0.0)
-    print("generated: ${tok.decode(out.tokens)}")
+    print("generated: ${tok.decode(out)}")
 }</code></pre>
 <p class="note">As mesmas operações expressam-se de forma AI-native: <code>train clf { data: ds,
 epochs: 400, lr: 0.02 }</code> em vez de <code>clf.train(...)</code>, e
@@ -5821,8 +5824,17 @@ epochs: 400, lr: 0.02 }</code> em vez de <code>clf.train(...)</code>, e
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>llama.new(vocab, d, block_size, hidden, n_heads, n_kv_heads, n_layers, seed)</code></td><td>constrói um Llama (<code>n_kv_heads ≤ n_heads</code>)</td></tr>
 </table>
-<p><code>Llama</code>: <code>train(ids, steps, lr)</code> (com as janelas do <code>gpt</code>), <code>generate(prompt, n_new, temp, seed)</code>,
-<code>save(path)</code>/<code>load(path)</code>, <code>load_hf(path)</code> (checkpoint HuggingFace real).</p>
+<h3 id="llama-metodos">Métodos de <code>Llama</code></h3>
+<table>
+  <tr><th>Método</th><th>Assinatura</th><th>Descrição</th></tr>
+  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:?, …) → TrainResult</code></td><td>o mesmo treino do <a href="#gpt">gpt</a>, sem LoRA</td></tr>
+  <tr><td><code>generate</code></td><td><code>(prompt: list[int], max_tokens: int, temperature:?, seed:?) → list[int]</code></td><td><strong>Os ids</strong>, a começar pelos do prompt. <code>temperature</code> vale 1.0 por omissão (0.0 escolhe sempre o mais provável) e <code>seed</code> vale 0</td></tr>
+  <tr><td><code>embed</code></td><td><code>(ids: list[int]) → list[float]</code></td><td>o vector do último token. É o que <code>embed m on ids</code> chama</td></tr>
+  <tr><td><code>save</code> / <code>load</code></td><td><code>(path: string) → Result&lt;()&gt;</code></td><td>os pesos em safetensors, com a arquitectura. <code>load</code> recusa um ficheiro de outra (<code>E0562</code>) sem mexer no modelo</td></tr>
+  <tr><td><code>load_hf</code></td><td><code>(path: string) → Result&lt;()&gt;</code></td><td>lê um modelo Llama do HuggingFace</td></tr>
+  <tr><td><code>config</code></td><td><code>() → map[string, int]</code></td><td>os argumentos do construtor, sem a <code>seed</code></td></tr>
+  <tr><td><code>block_size</code> / <code>vocab</code></td><td><code>() → int</code></td><td>o tamanho do contexto e do vocabulário</td></tr>
+</table>
 <pre><code>import llama
 import tokenizer
 fn main() {
@@ -5830,8 +5842,8 @@ fn main() {
     let ids = tok.encode("ayize trains llms.")
     // vocab, d, block, hidden, n_heads, n_kv_heads, n_layers, seed
     let m = llama.new(tok.vocab_size(), 32, ids.len(), 64, 4, 2, 2, 7)
-    let r = m.train(ids, 100, 0.02)
-    print("loss ${r["first"]} → ${r["last"]}")
+    let r = train m { data: ids, steps: 100, lr: 0.02 }
+    print("loss ${r.first_loss} → ${r.final_loss}")
 }</code></pre>
 </section>
 
@@ -6279,6 +6291,8 @@ fn main() {
   <tr><td><code>checkpoint.save</code></td><td><code>(model, path: string) -&gt; Result&lt;nil&gt;</code></td><td>grava o modelo (safetensors), com os adaptadores LoRA se estiverem activos</td></tr>
   <tr><td><code>checkpoint.load</code></td><td><code>(model, path: string) -&gt; Result&lt;nil&gt;</code></td><td>restaura os pesos; um ficheiro com adaptadores exige <code>.lora(rank)</code> antes</td></tr>
   <tr><td><code>checkpoint.info</code></td><td><code>(path: string) -&gt; Result&lt;CheckpointInfo&gt;</code></td><td>metadados: <code>bytes</code>, <code>path</code> e o número de <code>tensors</code></td></tr>
+  <tr><td><code>checkpoint.save_tensors</code></td><td><code>(path, tensors, meta:?, dtype:?) -&gt; Result&lt;()&gt;</code></td><td>grava um mapa de <code>Tensor</code> ou <code>Var</code>, como o <code>nn.state(m)</code>, e textos em <code>meta</code></td></tr>
+  <tr><td><code>checkpoint.load_tensors</code></td><td><code>(path) -&gt; Result&lt;(map[string, Tensor], map[string, string])&gt;</code></td><td>lê os tensores e os textos, pela ordem do ficheiro</td></tr>
 </table>
 <pre><code>import checkpoint
 import gpt
@@ -6290,6 +6304,40 @@ fn main() {
     print(info)                        // CheckpointInfo { bytes: …, path: …, tensors: 22 }
     checkpoint.load(m, "model.safetensors")?    // restores into a new model
 }</code></pre>
+<h3 id="checkpoint-modelo-proprio">Gravar um modelo teu</h3>
+<p><code>checkpoint.save</code> e <code>checkpoint.load</code> são só do <code>Gpt</code>. Um modelo escrito em
+<code>struct</code> grava os parâmetros com <code>save_tensors</code>:</p>
+<pre data-doc="corre"><code>import checkpoint
+import linalg
+import nn
+
+struct Scale { w: Var }
+
+impl Persistent for Scale {
+    fn config(self) -&gt; map&lt;string, dyn&gt; { return {"kind": "scale"} }
+    fn save(self, path: string) -&gt; Result&lt;(), string&gt; {
+        return checkpoint.save_tensors(path, nn.state(self), {"note": "first run"})
+    }
+    fn load(self, path: string) -&gt; Result&lt;(), string&gt; {
+        let (tensors, _) = checkpoint.load_tensors(path)?
+        return nn.load_params(self, tensors)
+    }
+}
+
+fn main() {
+    let a = Scale { w: nn.param(linalg.randn(1, 2, 1)) }
+    let b = Scale { w: nn.param(linalg.randn(1, 2, 2)) }
+    a.save("/tmp/scale.safetensors")?
+    b.load("/tmp/scale.safetensors")?
+    print(a.w.value().to_list() == b.w.value().to_list())
+    print(checkpoint.load_tensors("/tmp/scale.safetensors")?[1])
+}</code></pre>
+<pre class="out"><code class="text">true
+{note: first run}</code></pre>
+<p>O formato é safetensors: só tem números e texto, por isso ler um ficheiro não executa código. O
+<code>dtype</code> é <code>"f64"</code> por omissão, e não perde nada. <code>"f32"</code>, <code>"bf16"</code> e
+<code>"f16"</code> servem para exportar: arredondam, e um valor que não caiba é <code>E0562</code>. Ler aceita os
+quatro. De um <code>Var</code> grava-se o valor, sem o gradiente.</p>
 </section>
 
 <section class="page" id="gguf">
@@ -6587,7 +6635,7 @@ tokens faltam).</p>
   <tr><td><code>len()</code> · <code>examples()</code></td><td>lotes por época / exemplos (janelas) por época</td></tr>
   <tr><td><code>seq_len()</code> · <code>batch_size()</code></td><td>as opções com que foi criado</td></tr>
 </table>
-<p>A forma posicional <code>g.train(ids, steps, lr)</code> do <a href="#gpt">GPT</a> treina com as janelas de
+<p><code>train g { data: ids, … }</code>, com um <a href="#gpt">GPT</a>, treina com as janelas de
 <code>data.loader(ids, seq_len: g.block_size)</code>, uma por passo e por ordem, por isso aprende
 o corpus todo e não só o fim.</p>
 <h3 id="data-metodos-de-dataset">Métodos de <code>Dataset</code></h3>

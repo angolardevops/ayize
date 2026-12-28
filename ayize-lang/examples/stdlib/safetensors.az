@@ -8,7 +8,7 @@ fn main() {
     let tok = tokenizer.char("dados")
     let ids = tok.encode("dados")
     let m = gpt.new(tok.vocab_size(), 16, ids.len(), 32, 2, 3)
-    m.train(ids, 80, 0.02)
+    train m { data: ids, steps: 80, lr: 0.02 }
 
     m.save("/tmp/pesos.safetensors")?              // escreve em safetensors (Result — I/O)
     let m2 = gpt.new(tok.vocab_size(), 16, ids.len(), 32, 2, 1)
