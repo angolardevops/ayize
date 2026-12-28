@@ -118,6 +118,15 @@ named fn finetune(data: Dataset | list<dyn>, steps?: int, lr?: float, *, epochs?
 named fn train(data: Dataset | list<dyn>, steps?: int, lr?: float, *, epochs?: int, from?: Classifier, method?: LoRAConfig | FullConfig, seed?: int, val?: Dataset | list<dyn>) -> TrainResult
 fn predict(ids: list<int>) -> int
 
+// As opções de um treino, já verificadas, como o bloco `train` as passa ao modelo (AEP-0069). Só um de
+// `steps` e `epochs` vem preenchido.
+type TrainConfig
+let steps: ?int
+let epochs: ?int
+let lr: ?float
+let seed: int
+let val: dyn
+
 type TrainResult
 // `accuracy` só existe no treino de um `Classifier`, e as `val_` com `val:`.
 let accuracy: ?float

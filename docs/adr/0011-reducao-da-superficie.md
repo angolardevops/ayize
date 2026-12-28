@@ -60,7 +60,11 @@ O dono do projecto aceitou **a fusão do `finetune` no `train`**, e só ela:
 A especificação está no [AEP-0053](../aep/AEP-0053.md) (aceite a 2026-12-25), que fixa a semântica de cada chave e
 o código do aviso: o `W0023` indicado acima já é usado por `[workspace]` no `Ayize.toml`.
 
-Continuam **propostos**: o resto do S3 (`embed` e o despacho do `infer`), S1, S2, S4 e S5.
+O despacho do `infer` ficou decidido no [AEP-0069](../aep/AEP-0069.md) (aceite a 2026-12-27): pelo contrato, com
+erro de ambiguidade. O `embed` **fica**, ao contrário do que o S3 propunha: um `Gpt` gera texto e dá embeddings, e
+`infer` seria sempre ambíguo nele.
+
+Continuam **propostos**: S1, S2, S4 e S5.
 
 ## Alternativas rejeitadas
 

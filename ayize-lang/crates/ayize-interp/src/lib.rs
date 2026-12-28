@@ -27,6 +27,7 @@ pub(crate) mod fp;
 pub(crate) mod http_reactor;
 pub(crate) mod http_serve;
 pub(crate) mod router;
+mod model;
 pub mod modules;
 pub mod parallel;
 mod optim;
@@ -418,7 +419,8 @@ fn parse_named(src: &str, file: &str) -> Result<ayize_parser::ast::Program, Stri
 
 /// Define os `import`s, funções e métodos de um `prog` num environment. `base`, se
 /// presente, é a directoria para resolver imports de **ficheiros `.az` do utilizador**
-/// (não-stdlib); `visited` deteta importações circulares.
+/// (não-stdlib); `visited` são os módulos que se estão a carregar, do primeiro ao actual, e
+/// deteta importações circulares.
 /// Corre `f` no contexto em que o programa de `lz` foi carregado (o módulo e o ficheiro):
 /// o que construir um nome no primeiro uso precisa para dar o mesmo que a construção
 /// imediata. Os nomes de tipo (`lz.names()`) só se calculam dentro deste contexto.
@@ -527,7 +529,7 @@ fn decl_type_info(d: Decl, impls: &ImplIndex, tctx: &typing::NameCtx, env: &Env)
         .map(|f| (f.name.clone(), f.ty.as_ref().map(|t| ctx.resolve(t)).unwrap_or(typing::Check::Any)))
         .collect();
     let all = || inline.iter().chain(impls.of(name).iter().flat_map(|blk| blk.plain_methods()));
-    let methods = all().map(|m| m.name.clone()).collect();
+    let methods = all().map(|m| (m.name.clone(), m.params.len().saturating_sub(1))).collect();
     let pure = all().filter(|m| impls.prog.is_pure(m)).map(|m| m.name.clone()).collect();
     typing::TypeInfo { bare: name.to_string(), env: env.clone(), fields, methods, pure, properties: property_names(impls, name), shapes }
 }
@@ -628,7 +630,7 @@ pub(crate) fn define_program_into(
     prog: &ayize_parser::ast::Program,
     env: &Env,
     base: Option<&Path>,
-    visited: &mut HashSet<PathBuf>,
+    visited: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
     // As constantes já são literais em todos os usos; no REPL, cada entrada é lida à parte,
     // e é por este nome que as linhas seguintes as encontram.
@@ -880,7 +882,7 @@ pub(crate) fn define_program_into(
             // Tipo de OUTRO módulo (`lib.P`): o registo de tipos sabe os seus campos/métodos.
             None => match typing::type_info(&name) {
                 Some(info) => {
-                    let mut methods: Vec<String> = info.methods.iter().cloned().collect();
+                    let mut methods: Vec<String> = info.methods.keys().cloned().collect();
                     methods.sort();
                     let fields = info.fields.iter().map(|(f, _)| f.clone()).collect();
                     Ok(type_info_value(&name, fields, methods, info.properties.clone()))
@@ -995,16 +997,14 @@ fn resolve_from_module_path_env(name: &str) -> Option<PathBuf> {
 fn load_user_module(
     name: &str,
     base: &Path,
-    visited: &mut HashSet<PathBuf>,
+    visited: &mut Vec<PathBuf>,
 ) -> Result<(Value, Env), String> {
     // Já lido nesta corrida (a `main`, ou outra tarefa): nem se procura nem se lê o ficheiro.
     let cache = conc::module_cache();
     let cached = cache.as_ref().and_then(|c| c.get(base, name));
     let (canon, prog) = match cached {
         Some((canon, prog)) => {
-            if !visited.insert(canon.clone()) {
-                return Err(format!("{}: circular import of module `{name}`", Code::E0427.as_str()));
-            }
+            enter_module(name, &canon, visited)?;
             (canon, prog)
         }
         None => {
@@ -1026,7 +1026,7 @@ fn load_user_module(
     debug::with_loading_file(&canon, || {
         typing::with_module(name, || define_program_into(&prog, &menv, mod_base.as_deref(), visited))
     })?;
-    visited.remove(&canon); // permite diamantes (mesmo módulo via dois caminhos)
+    visited.pop(); // permite diamantes (mesmo módulo via dois caminhos)
 
     // expõe as funções de topo como itens do módulo.
     use std::collections::HashMap;
@@ -1095,19 +1095,47 @@ pub fn import_error(name: &str, base: &Path) -> Option<String> {
 }
 
 /// O ficheiro que o `import name` de um ficheiro da pasta `base` carrega, ou `None` se `name` é da biblioteca
-/// ou não existe.
+/// (mesmo que este binário não a traga) ou não existe.
 pub fn user_module_file(name: &str, base: &Path) -> Option<PathBuf> {
-    if modules::is_stdlib_module(name) {
+    if modules::is_stdlib_module(name) || modules::feature_gated_module(name).is_some() {
         return None;
     }
     resolve_module_file(name, base).and_then(|p| sources::canonicalize(&p).ok())
+}
+
+/// Um ficheiro como se escreve numa mensagem: a partir da pasta actual, se estiver lá dentro.
+pub fn shown_path(p: &Path) -> String {
+    let here = std::env::current_dir().and_then(|d| d.canonicalize()).ok();
+    here.and_then(|d| p.strip_prefix(d).ok()).unwrap_or(p).display().to_string()
+}
+
+/// A mensagem do E0427, a mesma a correr e no `ayize check`. `cycle` são os ficheiros do ciclo, por ordem:
+/// o último importa `name`, que é o primeiro.
+pub fn circular_import_msg(name: &str, cycle: &[String]) -> String {
+    match cycle {
+        [own] => format!("circular import of module `{name}`: `{own}` imports itself"),
+        _ => {
+            let path: Vec<&str> = cycle.iter().chain(cycle.first()).map(String::as_str).collect();
+            format!("circular import of module `{name}`: {}", path.join(" -> "))
+        }
+    }
+}
+
+/// Começa a carregar o módulo `name`, do ficheiro `canon`. Se já se estava a carregá-lo, é um ciclo.
+fn enter_module(name: &str, canon: &Path, visited: &mut Vec<PathBuf>) -> Result<(), String> {
+    if let Some(at) = visited.iter().position(|p| p == canon) {
+        let cycle: Vec<String> = visited[at..].iter().map(|p| shown_path(p)).collect();
+        return Err(format!("{}: {}", Code::E0427.as_str(), circular_import_msg(name, &cycle)));
+    }
+    visited.push(canon.to_path_buf());
+    Ok(())
 }
 
 /// Procura, lê e analisa o módulo `.az` `name` (visto de `base`), e marca-o em `visited`.
 fn read_user_module(
     name: &str,
     base: &Path,
-    visited: &mut HashSet<PathBuf>,
+    visited: &mut Vec<PathBuf>,
 ) -> Result<(PathBuf, ayize_parser::ast::Program), String> {
     let path = resolve_module_file(name, base)
         .ok_or_else(|| format!("{}: {}", Code::E0426.as_str(), missing_module_msg(name)))?;
@@ -1116,9 +1144,7 @@ fn read_user_module(
             path.display()
         )
     })?;
-    if !visited.insert(canon.clone()) {
-        return Err(format!("{}: circular import of module `{name}`", Code::E0427.as_str()));
-    }
+    enter_module(name, &canon, visited)?;
     let src = sources::read(&canon)
         .map_err(|e| format!("could not read `{}`: {e}", canon.display()))?;
     let prog = parse_named(&src, &path.display().to_string())?;
@@ -1161,7 +1187,7 @@ pub fn check_imports(src: &str, path: &Path) -> Result<(), String> {
 fn try_load_base(src: &str, base: Option<&Path>) -> Result<Env, String> {
     let prog = parse_src(src)?;
     let g = global();
-    let mut visited = HashSet::new();
+    let mut visited = Vec::new();
     define_program_into(&prog, &g, base, &mut visited)?;
     Ok(g)
 }
@@ -1266,7 +1292,7 @@ pub fn repl_eval(g: &Env, input: &str, base: Option<&Path>) -> Result<Option<Val
         format!("{ctx}\nLexError: {}", e.message())
     })?;
     let mut p = Parser::new(toks).with_src(input);
-    let mut visited = HashSet::new();
+    let mut visited = Vec::new();
     let mut last = None;
     while !p.at_end() {
         if p.at_decl() {

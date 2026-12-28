@@ -12,6 +12,7 @@ use std::collections::HashSet;
 pub fn check_type_names(prog: &Program) -> Vec<Diagnostic> {
     let mut known: HashSet<&str> = HashSet::new();
     known.extend([PRIMITIVES, STDLIB_OBJECTS, STDLIB_STRUCTS].concat());
+    known.extend(ayize_parser::model::CONTRACTS);
     known.extend(prog.types.iter().map(|t| t.name.as_str()));
     known.extend(prog.structs.iter().map(|t| t.name.as_str()));
     known.extend(prog.enums.iter().map(|t| t.name.as_str()));

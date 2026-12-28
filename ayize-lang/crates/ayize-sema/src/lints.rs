@@ -1056,7 +1056,7 @@ pub(crate) fn walk_subexprs<'a>(e: &'a Expr, f: &mut dyn FnMut(&'a Expr)) {
             f(model);
             for (_, e) in config { f(e); }
         }
-        Expr::Infer { model, input } | Expr::Embed { model, input } => {
+        Expr::Infer { model, input, .. } | Expr::Embed { model, input } => {
             f(model);
             f(input);
         }

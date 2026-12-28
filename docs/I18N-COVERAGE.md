@@ -7,5 +7,5 @@ A origem é o português. Uma tradução está atrasada quando a página origina
 ## en
 
 - Traduzidas: 128 de 128
-- Atrasadas: nenhuma
+- Atrasadas: `ai-native`
 - Por traduzir: nenhuma

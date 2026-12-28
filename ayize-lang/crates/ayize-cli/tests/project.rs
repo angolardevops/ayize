@@ -293,6 +293,34 @@ fn um_import_que_nao_existe_e_erro_no_check_e_no_lint() {
     d.fails("app", &["check"], &["E0426", "`serve` was removed", "http.serve"]);
 }
 
+/// `tests/calc.az` com `import calc`: o ficheiro ao lado ganha a `src/calc.az`, e é ele próprio.
+#[test]
+fn um_ficheiro_que_se_importa_a_si_proprio_e_e0427_em_todos_os_comandos() {
+    let d = Dir::new("ciclo_proprio");
+    d.write("app/Ayize.toml", &app("", ""));
+    d.write("app/src/main.az", MAIN);
+    d.write("app/src/calc.az", "fn dobro(x) {\n    return x + x\n}\n");
+    let test = "import calc\n\nfn test_dobro() {\n    assert(calc.dobro(3) == 6)\n}\n";
+    d.write("app/tests/calc.az", test);
+    let msg = "circular import of module `calc`: `tests/calc.az` imports itself";
+    let hint = "hint: a module next to the file is found first";
+    d.fails("app", &["check"], &["File \"tests/calc.az\", line 1", "^^^^^^^^^^^", &format!("[E0427] error: {msg}"), hint, "3 files: 1 error(s)"]);
+    d.fails("app", &["lint"], &[&format!("tests/calc.az:1: [E0427] error: {msg}")]);
+    d.fails("app", &["test"], &["E0427", msg]);
+    d.fails("app", &["run", "tests/calc.az"], &["[E0427]", msg, hint]);
+    for cmd in ["check", "lint"] {
+        d.fails("app", &[cmd, "--format", "json"], &[
+            &format!("\"file\":\"tests/calc.az\",\"severity\":\"error\",\"code\":\"E0427\",\"message\":\"{msg}\",\"line\":1,\"column\":1,\"end_line\":1,\"end_column\":12,\"hint\":\"a module"),
+            "\"ok\":false,\"files\":3,\"errors\":1",
+        ]);
+    }
+    // A sugestão resolve.
+    std::fs::remove_file(d.0.join("app/tests/calc.az")).unwrap();
+    d.write("app/tests/calc_test.az", test);
+    d.ok("app", &["check"]);
+    d.ok("app", &["test"]);
+}
+
 #[test]
 fn fmt_reescreve_o_projecto_e_deixa_intacto_o_que_nao_passa_no_parser() {
     let d = com_erros("fmt");

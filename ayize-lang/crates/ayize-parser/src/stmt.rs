@@ -805,10 +805,14 @@ impl Parser {
         Ok(prog)
     }
 
-    /// As constantes dobram-se em literais, menos para o formatter, que reimprime os nomes.
+    /// As constantes dobram-se em literais, menos para o formatter, que reimprime os nomes. Cada `infer` fica
+    /// com o método que o tipo declarado do modelo manda.
     fn fold_consts(&self, prog: &mut Program) -> Result<(), ParseError> {
         if self.spelling.is_none() {
             crate::consts::fold(prog)?;
+        }
+        if self.saw_infer {
+            crate::model::resolve_infer(prog);
         }
         Ok(())
     }
