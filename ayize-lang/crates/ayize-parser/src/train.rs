@@ -123,6 +123,10 @@ pub const BOTH_BUDGETS: &str = "`epochs` and `steps` are both given: keep only o
 /// E0531.
 pub const FROM_IS_A_PATH: &str =
     "`from` takes a model, not a path: load it first, `from: gpt.load(path, ...)?`";
+/// E0533: a forma antiga, `m.train(ids, steps, lr)`, ou outra com argumentos a mais.
+pub const POSITIONAL: &str = "takes `(data, config)`, with a TrainConfig, or named options: write \
+    `train m { data: ..., steps: ..., lr: ... }`";
+
 /// E0534: `from` e `method` num modelo que não é da biblioteca.
 pub fn only_builtin(key: &str) -> String {
     let instead = match key {

@@ -27,11 +27,6 @@ fn model_of(m: &Learner) -> Model {
     }
 }
 
-/// `true` se a chamada traz nomes: é a forma que devolve um `TrainResult`.
-pub(crate) fn is_named(args: &[Value]) -> bool {
-    matches!(args.last(), Some(Value::KwArgs(_)))
-}
-
 /// Os passos ou as épocas, e só um deles.
 fn budget_of(kw: &Named, ctx: &str) -> Result<Budget, String> {
     match (count(kw, "epochs", ctx)?, count(kw, "steps", ctx)?) {
@@ -130,17 +125,27 @@ pub(crate) fn library_struct(name: &str, mut fields: Named) -> Result<Named, Str
 
 /// Treina `m` com a configuração de `args`. `ctx` é o nome para as mensagens (`gpt.train`).
 ///
-/// Os argumentos sem nome, se os houver, são os da forma posicional: `(data, steps, lr)`.
+/// Por posição, são os do contrato (AEP-0069): `(data, config)`, com um `TrainConfig`.
 pub(crate) fn train(m: Learner, args: &[Value], ctx: &str) -> Result<Value, String> {
     let (pos, mut kw) = extract_kwargs(args);
     known_keys(&kw, ctx)?;
-    if pos.len() > 3 {
-        return Err(fail(Code::E0533, ctx)(format!("takes at most 3 positional arguments (data, steps, lr), got {}", pos.len())));
-    }
-    for (key, v) in ["data", "steps", "lr"].into_iter().zip(pos) {
+    let (data, config) = match pos {
+        [] => (None, None),
+        [data] => (Some(data), None),
+        [data, Value::Struct { type_name: tn, fields }] if tn.as_str() == "TrainConfig" => (Some(data), Some(fields.borrow())),
+        _ => return Err(fail(Code::E0533, ctx)(table::POSITIONAL.into())),
+    };
+    // Um campo a `nil` é uma opção que não foi escrita.
+    let config = config.iter().flat_map(|c| c.iter()).filter(|(_, v)| !matches!(v, Value::Nil));
+    let given = data.map(|d| ("data", d)).into_iter().chain(config.map(|(k, v)| (k.as_str(), v)));
+    let mut twice: Vec<&str> = Vec::new();
+    for (key, v) in given {
         if kw.insert(key.to_string(), v.clone()).is_some() {
-            return Err(fail(Code::E0581, ctx)(format!("`{key}` is given twice: keep only one")));
+            twice.push(key);
         }
+    }
+    if let Some(key) = twice.into_iter().min() {
+        return Err(fail(Code::E0581, ctx)(format!("`{key}` is given twice: keep only one")));
     }
 
     let model = model_of(&m);

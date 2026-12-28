@@ -20,7 +20,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 | `bpe` | 0/1 | **sem exemplo executado:** `bpe.from_file` |
 | `bytes` | 2/4 | **sem exemplo executado:** `bytes.from`, `bytes.read` |
 | `chat` | 0/1 | **por documentar:** `chat.render` |
-| `checkpoint` | 3/3 |  |
+| `checkpoint` | 5/5 |  |
 | `collections` | 2/2 |  |
 | `complex` | 3/6 | **por documentar:** `complex.dft`, `complex.idft`<br>**sem exemplo executado:** `complex.i` |
 | `context` | 2/3 | **sem exemplo executado:** `context.with_signal` |

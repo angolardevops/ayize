@@ -945,11 +945,23 @@ impl Llama {
     }
 
     pub fn forward(&self, ids: &[usize]) -> Var {
+        self.head.forward(&self.hidden_states(ids))
+    }
+
+    /// `[seq, d]`: a representação de cada token, antes da cabeça de vocabulário.
+    fn hidden_states(&self, ids: &[usize]) -> Var {
         let mut x = self.tok.forward(ids);
         for layer in &self.layers {
             x = layer.forward(&x, self.n_heads, self.n_kv_heads, self.head_dim, self.rope_base);
         }
-        self.head.forward(&self.rmsf.forward(&x))
+        self.rmsf.forward(&x)
+    }
+
+    /// O vector do ÚLTIMO token, como o [`Gpt::features`]: só os últimos `block_size` ids contam.
+    pub fn features(&self, ids: &[usize]) -> Vec<f64> {
+        let ids = &ids[ids.len().saturating_sub(self.block_size)..];
+        let v = self.hidden_states(ids).value();
+        v.data[v.data.len().saturating_sub(self.d)..].to_vec()
     }
 
     pub fn params(&self) -> Vec<Var> {
@@ -1082,6 +1094,39 @@ impl Classifier {
     /// Logits de classe por posição: `[seq, num_classes]`.
     fn class_logits(&self, ids: &[usize], training: bool, rng: &mut Rng) -> Var {
         self.head.forward(&self.body.features_impl(ids, training, rng))
+    }
+
+    /// O modelo-base por baixo da cabeça de classes.
+    pub fn body(&self) -> &Gpt {
+        &self.body
+    }
+
+    /// Os pesos com nome: os do modelo-base, e `cls` para a cabeça de classes (`head` é a de vocabulário).
+    /// Os adaptadores LoRA estão à parte, em `body().lora_state()`.
+    pub fn state(&self) -> Vec<(String, crate::linalg::Tensor)> {
+        let mut s = self.body.state();
+        s.extend(self.head.state("cls"));
+        s
+    }
+
+    /// Carrega um [`Classifier::state`] já conferido. Um LoRA que venha no mapa fica activo, com o `rank` e o
+    /// `alpha` dele; sem LoRA no mapa, o modelo fica sem LoRA. Com um `Err`, nada mudou.
+    pub fn load_state(&self, map: &std::collections::HashMap<String, crate::linalg::Tensor>) -> Result<(), String> {
+        let b = &self.body;
+        // Monta-se numa cópia: um adaptador em falta não deixa o modelo a meio.
+        let new = Gpt::new(b.vocab, b.d, b.block_size, b.hidden(), b.heads, b.n_layers, &mut Rng::new(0));
+        new.load_state(map);
+        if map.keys().any(|k| k.starts_with("lora.")) {
+            let rank = match map.get("lora.head.a").map(|t| t.shape.as_slice()) {
+                Some([_, rank]) if *rank > 0 => *rank,
+                _ => return Err("the file has LoRA adapters, but no valid `lora.head.a`".to_string()),
+            };
+            new.enable_lora(rank, rank as f64, &mut Rng::new(0));
+            new.load_lora_state(map)?;
+        }
+        self.body.copy_weights(&new)?;
+        self.head.load_state(map, "cls");
+        Ok(())
     }
 
     /// O tamanho do vocabulário do backbone — para validação de ids na ponte.

@@ -9,7 +9,7 @@ fn main() {
 
     // treina um modelo e grava os pesos
     let m = gpt.new(3, 16, 9, 32, 2, 5)
-    m.train(seq, 200, 0.02)
+    train m { data: seq, steps: 200, lr: 0.02 }
     m.save("/tmp/ayize_model.safetensors")?
     print("pesos gravados")
 
