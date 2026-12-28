@@ -5870,7 +5870,10 @@ fn main() {
   <tr><td><code>nn.named_params</code></td><td><code>(model) -&gt; list[(string, Var)]</code></td><td>o mesmo, com o caminho de cada um (<code>blocos.0.q</code>)</td></tr>
   <tr><td><code>nn.state</code></td><td><code>(model) -&gt; map[string, Tensor]</code></td><td>uma cópia do valor de cada parâmetro, pelo nome</td></tr>
   <tr><td><code>nn.load_params</code></td><td><code>(model, tensors: map[string, Tensor], strict: bool = true) -&gt; Result[nil, string]</code></td><td>põe os valores no modelo; um nome em falta, uma forma diferente ou (com <code>strict</code>) um nome a mais é <code>Err</code>, e nada muda</td></tr>
-  <tr><td><code>nn.sgd</code> / <code>nn.adam</code></td><td><code>(params: list[Var], lr: float) -&gt; Sgd/Adam</code></td><td>otimizadores</td></tr>
+  <tr><td><code>nn.sgd</code></td><td><code>(params: list[Var], lr: float, momentum: float = 0.0, weight_decay: float = 0.0) -&gt; Sgd</code></td><td>descida do gradiente; o <code>weight_decay</code> é o acoplado (<code>g + λ·w</code>). Ver <a href="#nn-optim">optimizadores</a></td></tr>
+  <tr><td><code>nn.adam</code></td><td><code>(params: list[Var], lr: float, betas: (float, float) = (0.9, 0.999), eps: float = 1e-8) -&gt; Adam</code></td><td>Adam (Kingma e Ba)</td></tr>
+  <tr><td><code>nn.adamw</code></td><td><code>(params: list[Var], lr: float, betas = (0.9, 0.999), eps = 1e-8, weight_decay: float = 0.01) -&gt; AdamW</code></td><td>AdamW: o <em>weight decay</em> desacoplado (Loshchilov e Hutter), <code>w ← w − lr·(m̂/(√v̂+ε) + λ·w)</code>. É o optimizador dos transformers</td></tr>
+  <tr><td><code>nn.clip_grad_norm</code></td><td><code>(params: list[Var], max_norm: float) -&gt; Result[float, string]</code></td><td>corta a norma L2 de todos os gradientes juntos a <code>max_norm</code>; <code>Ok</code> com a norma de antes, ou <code>Err</code> sem tocar nos gradientes se ela não for finita</td></tr>
   <tr><td><code>nn.embedding</code></td><td><code>(table: Var, ids: list[int]) -&gt; Var</code></td><td><code>[len(ids), d]</code>, a linha <code>i</code> é <code>table[ids[i]]</code>; ids repetidos somam o gradiente</td></tr>
   <tr><td><code>nn.layernorm</code></td><td><code>(x: Var, gamma: Var, beta: Var, eps: float = 1e-5) -&gt; Var</code></td><td>normaliza cada linha; <code>gamma</code>/<code>beta</code> com forma <code>[d]</code> ou <code>[1, d]</code></td></tr>
   <tr><td><code>nn.attention</code></td><td><code>(q, k, v: Var, causal: bool = true, scale: float? = nil) -&gt; Var</code></td><td><code>softmax(q kᵀ · scale) v</code>, <code>scale</code> omisso é <code>1/√d</code>; com <code>causal</code>, a posição <code>i</code> só vê <code>j ≤ i</code></td></tr>
@@ -6010,6 +6013,42 @@ os gradientes do modelo — um erro codificado e propagado, não um pânico nem 
     nn.backward(loss)
     opt.step()
 }</code></pre>
+<h3 id="nn-optim">Optimizadores: a taxa, o estado e o <em>clipping</em></h3>
+<p>Os três optimizadores têm os mesmos métodos: <code>step()</code>, <code>zero_grad()</code>,
+<code>lr()</code>, <code>set_lr(x)</code> (para um <em>schedule</em>: muda a taxa entre passos),
+<code>steps()</code> (quantos passos deu), <code>state()</code> e <code>load_state(s)</code>.</p>
+<p><code>state()</code> é um <code>map&lt;string, Tensor&gt;</code> com tudo o que o passo seguinte lê:
+<code>t</code> (o número de passos, num tensor <code>[1]</code>), <code>m.&lt;i&gt;</code> e <code>v.&lt;i&gt;</code>
+no Adam e no AdamW, <code>buf.&lt;i&gt;</code> no SGD com momento, com <code>i</code> pela ordem dos
+parâmetros. Dá-lo a <code>load_state</code> de um optimizador novo, sobre parâmetros com os mesmos
+valores, continua o treino como se não tivesse parado: os pesos saem iguais bit a bit. Uma chave em
+falta, uma forma diferente ou uma chave que não é deste optimizador é <code>E0562</code>, e o estado
+fica como estava.</p>
+<p><code>nn.clip_grad_norm</code> corre entre o <code>backward</code> e o <code>step</code>. Um gradiente
+NaN ou infinito dá <code>Err</code> e não mexe em nada: decides tu se saltas o passo, em vez de o NaN
+passar para os pesos.</p>
+<pre><code>import linalg
+import nn
+
+fn main() {
+    let w = nn.param(linalg.matrix(1, 2, [3.0, 4.0])?)
+    let opt = nn.adamw([w], 0.01, weight_decay: 0.1)
+    opt.zero_grad()
+    nn.backward(nn.mse(w, linalg.zeros([1, 2])))
+    match nn.clip_grad_norm([w], 1.0) {
+        Ok(norm) => {
+            print(norm)   // => 5.0
+            opt.step()
+        }
+        Err(e) => print("step skipped: ${e}"),
+    }
+    print(opt.steps(), opt.state().keys())   // => 1 [t, m.0, v.0]
+    opt.set_lr(opt.lr() / 2.0)
+    print(opt.lr())   // => 0.005
+}</code></pre>
+<p>Um <code>lr</code> que não seja maior do que 0, um <code>beta</code> fora de <code>[0, 1)</code>, uma lista
+vazia ou o mesmo <code>Var</code> duas vezes na lista são <code>E0562</code> no construtor. Seriam erros
+que não falham no primeiro passo e estragam o treino devagar.</p>
 </section>
 
 <section class="page" id="linalg">

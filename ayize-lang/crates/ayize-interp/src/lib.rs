@@ -30,6 +30,7 @@ pub(crate) mod router;
 mod model;
 pub mod modules;
 pub mod parallel;
+mod optim;
 mod params;
 mod pprof;
 pub mod profile;

@@ -234,8 +234,12 @@ fn cross_entropy(logits: Var, targets: list<int>) -> Var
 fn seq_logprob(logits: Var, targets: list<int>) -> Var
 fn dpo_loss(policy_chosen: Var, policy_rejected: Var, ref_chosen: float, ref_rejected: float, beta: float) -> Var
 fn backward(loss: Var)
-fn sgd(params: list<Var>, lr: float) -> Sgd
-fn adam(params: list<Var>, lr: float) -> Adam
+// AEP-0045 §3: o weight_decay do sgd é o acoplado (g + λ·w); o do adamw é o desacoplado.
+named fn sgd(params: list<Var>, lr: float, *, momentum?: float, weight_decay?: float) -> Sgd
+named fn adam(params: list<Var>, lr: float, *, betas?: (float, float), eps?: float) -> Adam
+named fn adamw(params: list<Var>, lr: float, *, betas?: (float, float), eps?: float, weight_decay?: float) -> AdamW
+// AEP-0045 §4: Ok(norma antes do corte); Err, sem tocar nos gradientes, se não for finita.
+fn clip_grad_norm(params: list<Var>, max_norm: float) -> Result<float, string>
 // AEP-0046 §2: os Var de um modelo escrito como struct, pela ordem da declaração dos campos.
 fn params(model: dyn) -> list<Var>
 fn named_params(model: dyn) -> list<(string, Var)>
@@ -258,10 +262,32 @@ fn dtype() -> string
 @impure type Sgd
 fn step()
 fn zero_grad()
+fn lr() -> float
+fn set_lr(x: float)
+fn steps() -> int
+// t, m.<i> e v.<i> (Adam, AdamW), buf.<i> (Sgd com momento): para gravar e retomar.
+fn state() -> map<string, Tensor>
+fn load_state(state: map<string, Tensor>)
 
 @impure type Adam
 fn step()
 fn zero_grad()
+fn lr() -> float
+fn set_lr(x: float)
+fn steps() -> int
+// t, m.<i> e v.<i> (Adam, AdamW), buf.<i> (Sgd com momento): para gravar e retomar.
+fn state() -> map<string, Tensor>
+fn load_state(state: map<string, Tensor>)
+
+@impure type AdamW
+fn step()
+fn zero_grad()
+fn lr() -> float
+fn set_lr(x: float)
+fn steps() -> int
+// t, m.<i> e v.<i> (Adam, AdamW), buf.<i> (Sgd com momento): para gravar e retomar.
+fn state() -> map<string, Tensor>
+fn load_state(state: map<string, Tensor>)
 
 @impure module kvcache
 fn KvAttention(wq: Tensor, wk: Tensor, wv: Tensor) -> KvAttention

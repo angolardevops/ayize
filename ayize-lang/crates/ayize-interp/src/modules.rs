@@ -545,8 +545,11 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("seq_logprob", heavy_nn::nn_seq_logprob),
                 ("dpo_loss", heavy_nn::nn_dpo_loss),
                 ("backward", nn_backward),
-                ("sgd", nn_sgd),
-                ("adam", nn_adam),
+                ("sgd", crate::optim::nn_sgd),
+                ("adam", crate::optim::nn_adam),
+                // AEP-0045 F2: AdamW, estado gravável e clipping
+                ("adamw", crate::optim::nn_adamw),
+                ("clip_grad_norm", crate::optim::nn_clip_grad_norm),
                 // AEP-0045 F1: as camadas de um transformer, que já existiam no autograd
                 ("embedding", heavy_nn::nn_embedding),
                 ("layernorm", heavy_nn::nn_layernorm),
@@ -690,10 +693,10 @@ fn call_method_inner(
             .downcast_ref::<ayize_stdlib::linalg::Tensor>()
             .map(|t| tensor_method(t, method, args)),
         "Var" => data.downcast_ref::<ayize_stdlib::autograd::Var>().map(|v| var_method(v, method, args)),
-        "Sgd" => data.downcast_ref::<ayize_stdlib::optim::Sgd>().map(|o| sgd_method(o, method, args)),
-        "Adam" => data
+        "Sgd" => data.downcast_ref::<ayize_stdlib::optim::Sgd>().map(|o| crate::optim::sgd_method(o, method, args)),
+        "Adam" | "AdamW" => data
             .downcast_ref::<std::cell::RefCell<ayize_stdlib::optim::Adam>>()
-            .map(|cell| adam_method(cell, method, args)),
+            .map(|cell| crate::optim::adam_method(cell, type_name, method, args)),
         "CharTokenizer" => data
             .downcast_ref::<ayize_stdlib::tokenizer::CharTokenizer>()
             .map(|t| char_tok_method(t, method, args)),
@@ -9747,37 +9750,6 @@ fn nn_backward(args: &[Value]) -> Result<Value, String> {
     gpu_fault_check()?;
     Ok(Value::Nil)
 }
-/// Extrai uma lista de parâmetros `Var` do primeiro argumento (para os optimizers).
-fn arg_param_list(args: &[Value], what: &str) -> Result<Vec<Var>, String> {
-    match args.first() {
-        Some(Value::List(xs)) => {
-            let mut p = Vec::new();
-            for item in xs.borrow().iter() {
-                match item {
-                    Value::Object { data, .. } if data.downcast_ref::<Var>().is_some() => {
-                        p.push(data.downcast_ref::<Var>().unwrap().clone());
-                    }
-                    _ => return Err(format!("{}: {what} params must be a list of Var", Code::E0531.as_str())),
-                }
-            }
-            Ok(p)
-        }
-        _ => Err(format!("{}: {what} expects a list of params", Code::E0533.as_str())),
-    }
-}
-
-fn nn_sgd(args: &[Value]) -> Result<Value, String> {
-    let params = arg_param_list(args, "sgd")?;
-    let lr = as_float(args, 1, "sgd")?;
-    Ok(obj("Sgd", ayize_stdlib::optim::Sgd::new(params, lr)))
-}
-
-fn nn_adam(args: &[Value]) -> Result<Value, String> {
-    let params = arg_param_list(args, "adam")?;
-    let lr = as_float(args, 1, "adam")?;
-    Ok(obj("Adam", std::cell::RefCell::new(ayize_stdlib::optim::Adam::new(params, lr))))
-}
-
 /// O `k` de `tril`/`triu` (a diagonal; omisso, 0).
 fn tri_k(args: &[Value], what: &str) -> Result<i64, String> {
     match args {
@@ -9906,42 +9878,6 @@ fn var_method(v: &Var, method: &str, _args: &[Value]) -> Result<Value, String> {
         "dtype" => Ok(Value::Str(Rc::new("f64".to_string()))),
         other => Err(crate::codes::err(Code::E0542,
             format!("Var has no method `{other}` (try value/grad/shape/to_list/zero_grad/set_value/numel/tril/triu/dtype)"))),
-    }
-}
-
-fn sgd_method(o: &ayize_stdlib::optim::Sgd, method: &str, _args: &[Value]) -> Result<Value, String> {
-    match method {
-        "step" => {
-            // O(parâmetros): fora do token do escalonador num modelo grande (`conc::heavy`).
-            crate::conc::heavy(o.numel(), || o.step());
-            Ok(Value::Nil)
-        }
-        "zero_grad" => {
-            o.zero_grad();
-            Ok(Value::Nil)
-        }
-        _ => Err(format!("Sgd has no method `{method}`")),
-    }
-}
-
-fn adam_method(
-    cell: &std::cell::RefCell<ayize_stdlib::optim::Adam>,
-    method: &str,
-    _args: &[Value],
-) -> Result<Value, String> {
-    match method {
-        "step" => {
-            // Adam tem estado mutável (momentos). Num modelo grande o step é O(parâmetros):
-            // fora do token do escalonador acima do limiar (`conc::heavy`).
-            let work = cell.borrow().numel();
-            crate::conc::heavy(work, || cell.borrow_mut().step());
-            Ok(Value::Nil)
-        }
-        "zero_grad" => {
-            cell.borrow().zero_grad();
-            Ok(Value::Nil)
-        }
-        _ => Err(format!("Adam has no method `{method}`")),
     }
 }
 

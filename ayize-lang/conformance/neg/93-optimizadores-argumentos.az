@@ -1,0 +1,11 @@
+// nn.sgd/adam/adamw: as opções têm nome e tipo; o `check` recusa um nome errado ou um tipo errado.
+import linalg
+import nn
+fn main() {
+    let w = nn.param(linalg.ones([2, 2]))
+    print(nn.adamw([w], 0.1, wd: 0.01))
+    print(nn.adam([w], 0.1, weight_decay: 0.01))
+    print(nn.adamw([w], 0.1, betas: 0.9))
+    print(nn.sgd([w], 0.1, momentum: true))
+    print(nn.clip_grad_norm([w], "1.0"))
+}
