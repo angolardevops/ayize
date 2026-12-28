@@ -638,7 +638,7 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
             collect_names_expr(model, names);
             for (_, e) in config { collect_names_expr(e, names); }
         }
-        Expr::Infer { model, input } | Expr::Embed { model, input } => {
+        Expr::Infer { model, input, .. } | Expr::Embed { model, input } => {
             collect_names_expr(model, names);
             collect_names_expr(input, names);
         }
@@ -1140,7 +1140,7 @@ fn assigns_expr<'a>(e: &'a Expr, acc: &mut Assigns<'a>) {
                 assigns_expr(e, acc);
             }
         }
-        Expr::Infer { model, input } | Expr::Embed { model, input } => {
+        Expr::Infer { model, input, .. } | Expr::Embed { model, input } => {
             assigns_expr(model, acc);
             assigns_expr(input, acc);
         }

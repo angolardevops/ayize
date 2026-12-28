@@ -9,9 +9,12 @@ mod consts;
 
 /// Dobra as constantes de um programa lido sem passar pelo `parse_program` (o REPL lê item a item).
 pub fn fold_consts(prog: &mut ast::Program) -> Result<(), ParseError> {
-    consts::fold(prog)
+    consts::fold(prog)?;
+    model::resolve_infer(prog);
+    Ok(())
 }
 pub mod fmtspec;
+pub mod model;
 pub mod name;
 pub mod num;
 pub mod pattern;
@@ -71,6 +74,8 @@ pub struct Parser {
     spelling: Option<Arc<str>>,
     /// Tipos declarados neste ficheiro com o nome de um alias (`struct byte`): ganham ao alias.
     shadowed: Vec<String>,
+    /// Leu um `infer`: só então vale a pena procurar o tipo declarado do modelo.
+    saw_infer: bool,
 }
 
 impl Parser {
@@ -87,6 +92,7 @@ impl Parser {
         Self {
             spelling: None,
             shadowed,
+            saw_infer: false,
             toks,
             pos: 0,
             no_struct_literal: false,

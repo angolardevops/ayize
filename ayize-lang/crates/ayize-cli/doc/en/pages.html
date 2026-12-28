@@ -2387,7 +2387,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="16"></pre>
 <p>The same seed gives the same sequence. That is what lets you repeat an experiment and get the same result.</p>
 </section>
-<section class="page" id="ai-native" data-src="0374390277bc010e">
+<section class="page" id="ai-native" data-src="fdfdbe0560e2af0f">
 <p class="eyebrow">AI in the language</p>
 <h1>AI-native expressions</h1>
 <p class="lead"><code>train</code>, <code>infer</code> and <code>embed</code> are part of the grammar.</p>
@@ -2449,7 +2449,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 <pre data-n="3"></pre>
 <h2 id="ai-native-infer-inferencia-nativa-on"><span class="t-ai">infer</span> — native inference (<code>... on ...</code>)</h2>
-<p>The runtime dispatches to <code>.predict()</code> (Classifier) or, if there is none, to <code>.generate()</code> (Generator), according to the type of the model, with no manual cast. For generators, <code>infer</code> uses deterministic defaults: <code>max_tokens=64</code>, <code>temperature=0.0</code> (greedy), <code>seed=0</code>. For finer control, call <code>.generate(...)</code> directly. The input is always <em>token ids</em> (use <code>tok.encode(...)</code> for text). It works in <code>map</code> and in <code>|&gt;</code> pipelines.</p>
+<p>It calls the <code>predict</code> of a classifier and the <code>generate</code> of a generator. A model with both is ambiguous (<code>E0630</code>), unless the declared type promises only one of them, as in <code>fn f(m: Predictor)</code>. For generators, <code>infer</code> uses deterministic defaults: <code>max_tokens=64</code>, <code>temperature=0.0</code> (greedy), <code>seed=0</code>. For finer control, call <code>.generate(...)</code> directly. The input is always <em>token ids</em> (use <code>tok.encode(...)</code> for text). It works in <code>map</code> and in <code>|&gt;</code> pipelines.</p>
 <pre data-n="4"></pre>
 <p>A complete NLP pipeline: tokenize → infer → decode, all with <code>infer</code> and <code>|&gt;</code>:</p>
 <pre data-n="5"></pre>
@@ -2460,22 +2460,44 @@ task B:             reads 10                writes 11</code></pre>
 <p>To start from a file, load it first, where a read failure is handled with <code>?</code>: <code>let base = gpt.load(path, …)?</code>.</p>
 <p>A second <code>train</code> on a model with LoRA keeps training the adapters. There is no way yet to merge them into the base weights, so <code>gpt.full()</code> on a model with LoRA is an error. LoRA exists in <code>Gpt</code> and in the classifier (where the head is trained too), but not in <code>Llama</code>.</p>
 <h2 id="ai-native-embed-extracao-de-embeddings-on"><span class="t-ai">embed</span> — extracting embeddings (<code>... on ...</code>)</h2>
-<p>It dispatches to <code>.embed()</code> or, if there is none, to <code>.features()</code> (the features of the <strong>last token</strong>, the right choice for causal models). As with <code>infer</code>, the input is token ids.</p>
+<p>It calls the <code>embed</code> of the model. For a <code>Gpt</code>, that is the <code>features</code> of the <strong>last token</strong>, the right choice for causal models. As with <code>infer</code>, the input is token ids.</p>
 <pre data-n="8"></pre>
+<h2 id="ai-native-modelo-proprio">A model of your own: the contracts</h2>
+<p><code>train</code>, <code>infer</code> and <code>embed</code> accept any value with the right methods, not only the models of the library. Each contract says one thing a model can do, and a model satisfies only the ones that suit it. They are always visible, with no <code>import</code>.</p>
+<table>
+  <tr><th>Contract</th><th>Methods</th><th>Used with</th></tr>
+  <tr><td><code>Trainable</code></td><td><code>train(self, data, config)</code></td><td><code>train m { … }</code></td></tr>
+  <tr><td><code>Predictor</code></td><td><code>predict(self, input)</code></td><td><code>infer m on x</code></td></tr>
+  <tr><td><code>Generator</code></td><td><code>generate(self, prompt, max_tokens, temperature, seed)</code></td><td><code>infer m on ids</code></td></tr>
+  <tr><td><code>Embedder</code></td><td><code>embed(self, input)</code></td><td><code>embed m on x</code></td></tr>
+  <tr><td><code>Persistent</code></td><td><code>save(self, path)</code>, <code>load(self, path)</code>, <code>config(self)</code></td><td>a direct call</td></tr>
+</table>
+<p>Having the methods, with that number of parameters, is enough. Writing <code>impl Predictor for M</code> is optional, and makes <code>ayize check</code> confirm it. A whole linear regression:</p>
+<pre data-n="9"></pre>
+<pre data-n="10"></pre>
+<p>The <code>train</code> block checks the options before it calls the model, and passes them in a <code>TrainConfig</code>:</p>
+<ul>
+<li><code>steps</code> and <code>epochs</code>: one of them is set, and the other is <code>nil</code>;</li>
+<li><code>lr</code>: <code>nil</code> if it was not written, and the model chooses;</li>
+<li><code>seed</code>: 1234 if it was not written;</li>
+<li><code>val</code>: the validation data, or <code>nil</code>.</li>
+</ul>
+<p>The model returns the value or a <code>Result</code>, as it prefers. Whoever uses <code>train</code>, <code>infer</code> or <code>embed</code> gets the value straight away, and an <code>Err</code> stops the program with the message of the model (<code>E0631</code>, if it carries no code). To handle it, call the method, or use <a href="#task-guard"><code>task.guard</code></a>. That is why swapping one model for another only changes the <code>import</code> and the constructor. <code>from:</code> and <code>method:</code> are only for the models of the library.</p>
+
 <h2 id="ai-native-named-arguments-aep-0026">Named arguments (AEP-0026)</h2>
 <p>Any call to a function, method or constructor accepts <code>label: value</code> instead of a position, and reads like a declarative configuration. You can mix positional arguments (first) and named ones.</p>
-<pre data-n="9"></pre>
+<pre data-n="11"></pre>
 <p>Named arguments are bound by the name of the parameter (in Ayize functions) or collected into a map available through <code>extract_kwargs</code> (in native functions of the standard library), so the existing positional API keeps working in full. They work in any function or method call; to build types and structs, use the literal <code>Name { field: value }</code>.</p>
-<pre data-n="10"></pre>
+<pre data-n="12"></pre>
 <h2 id="ai-native-cabecas-de-tarefa-e-o-dataset-semantico">Task heads and the semantic dataset</h2>
 <p>The base model and the task head are separate, so the same backbone can be reused:</p>
-<pre data-n="11"></pre>
+<pre data-n="13"></pre>
 <p><code>data.dataset([...])</code> and <code>data.example(input:, label:)</code> are semantic abstractions over lists: they say that the data is for supervised training. <code>data.example(input: v, label: l)</code> is equivalent to the tuple <code>(v, l)</code>.</p>
 <p class="note">The AI-native forms are typed sugar over the existing method API (<code>clf.train(...)</code>, <code>clf.predict(...)</code>). Calling the methods directly still works, unchanged.</p>
 <h2 id="ai-native-exemplo-completo-ponta-a-ponta">Complete example, end to end</h2>
 <p>Semantic dataset → model with named arguments → classification head → <code>train</code> → <code>infer</code> in batch. It runs exactly as written:</p>
-<pre data-n="12"></pre>
-<pre data-n="13"></pre>
+<pre data-n="14"></pre>
+<pre data-n="15"></pre>
 <p class="note">In short: <code class="t-ai">train model { ... }</code> takes a configuration block and returns a <code>TrainResult</code>; <code class="t-ai">infer model on input</code> and <code class="t-ai">embed model on input</code> use the word <code class="t-ai">on</code> to connect the model to the input and return the prediction or the vector. The runtime picks the right method (<code>.predict</code>/<code>.generate</code>/<code>.embed</code>) from the type of the head.</p>
 </section>
 
@@ -2506,7 +2528,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>Use <a href="#metrics"><code>metrics</code></a> to evaluate, <a href="#ai-native-ajuste-fino"><code>train</code> with <code>from:</code></a> to adapt and <a href="#checkpoint"><code>checkpoint</code></a>/<code>gpt.save</code> to persist. Modern architectures (RMSNorm + RoPE + SwiGLU) are in the <code>llama</code> module, with the same training and generation surface as <code>gpt</code> (AEP-0012).</p>
 </section>
 
-<section class="page" id="v03" data-src="ada8cfa530110470">
+<section class="page" id="v03" data-src="d7c7d17952f2c172">
 <p class="eyebrow">AI in the language</p>
 <h1>Declarations and annotations</h1>
 <p class="lead"><code>struct</code> and <code>impl</code>, <code>model</code>, the <code>@annotations</code>, and the forms that will leave the language.</p>
@@ -2526,7 +2548,7 @@ task B:             reads 10                writes 11</code></pre>
 <li>Neither <code>ayize build --native</code> nor <code>--jit</code> compiles them: the first refuses the program, the second runs it in the interpreter.</li>
 </ul>
 <h2 id="model-decl">model — declarative AI configuration</h2>
-<p><code>model</code> creates a configuration struct that you reach by name (the fields are read with <code>Name.field</code>). <strong>Today that is all it does</strong>: it does not generate <code>train</code>/<code>predict</code>/<code>save</code>/<code>load</code>. To train and infer, use the AI-native API of the standard library (<code>gpt.model(...)</code>, <code>train</code>, <code>infer</code>). <code>model</code> is <em>not</em> deprecated.</p>
+<p><code>model</code> creates a configuration struct that you reach by name (the fields are read with <code>Name.field</code>). <strong>Today that is all it does</strong>: it does not generate <code>train</code>/<code>predict</code>/<code>save</code>/<code>load</code>. To train and infer, use a model of the library (<code>gpt.model(...)</code>) or <a href="#ai-native-modelo-proprio">write your own</a>, in a <code>struct</code>. <code>model</code> is <em>not</em> deprecated.</p>
 <pre data-n="4"></pre>
 <h2 id="graph-decl">graph — <span class="dep">deprecated</span> (v0.4 → removed in v0.5)</h2>
 <div class="note warn">
@@ -4559,7 +4581,7 @@ corpus and not only its end.</p>
 <p class="note">Note: <code>model</code> is <strong>not</strong> deprecated. It stays as a configuration struct that you reach by name (the way to give it real AI semantics is left for later).</p>
 </section>
 
-<section class="page" id="error-codes" data-src="f94ed8b314fb246f">
+<section class="page" id="error-codes" data-src="a1f37d9d44bffd22">
 <p class="eyebrow">Reference</p>
 <h1>Error codes</h1>
 <p class="lead">Each error has a code, and the message points at the cause. This is a selection of the most common ones.</p>
@@ -4619,6 +4641,8 @@ corpus and not only its end.</p>
   <tr id="E0624"><td><code>E0624</code></td><td>a pattern that may not match in a <code>let</code>, parameter, <code>for</code> or comprehension: use <code>match</code></td></tr>
   <tr id="E0625"><td><code>E0625</code></td><td>the names of a pattern: repeated, or different (name or type) between the alternatives of <code>|</code></td></tr>
   <tr id="E0629"><td><code>E0629</code></td><td>invalid <code>const</code>: the value is not constant (a list, a call), the name is bound again in a <code>let</code>, parameter or <code>for</code>, it depends on itself, or it is a <code>float</code> in a <code>match</code> pattern (see <a href="#const">Constants</a>)</td></tr>
+  <tr id="E0630"><td><code>E0630</code></td><td>an <code>infer</code> on a model that has both <code>predict</code> and <code>generate</code>: which one to call is not known. Call the method, or declare the type of the model: <code>m: Predictor</code> or <code>m: Generator</code></td></tr>
+  <tr id="E0631"><td><code>E0631</code></td><td>the <code>train</code>, <code>predict</code>, <code>generate</code> or <code>embed</code> of a model returned an <code>Err</code> with no code. The message is the one of the model; to handle the error, call the method or use <code>task.guard</code></td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>warning: record <code>type</code> is deprecated; <code>ayize fix</code> rewrites it into <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>warning: <code>graph</code>, <code>dataset</code> or <code>checkpoint</code>, <a href="#keywords-deprecated">deprecated</a></td></tr>
   <tr id="W0024"><td><code>W0024</code></td><td>warning: a <code>let mut</code> with a known type is reassigned with another known type (<code>let mut x = 0</code> and then <code>x = "s"</code>); declare <code>let mut x: dyn</code> if it is on purpose</td></tr>

@@ -77,14 +77,58 @@ pub(crate) enum Check {
     Struct(Arc<str>),
     /// Qualquer struct cujo tipo tenha TODOS os métodos do contrato (estrutural, como
     /// as interfaces de Go — um `impl Area for R` declarado também o garante).
-    /// Cada método, e se o contrato o declara `@pure`.
-    Contract { name: Arc<str>, methods: Arc<Vec<(String, bool)>> },
+    /// Um tipo da biblioteca também o cumpre, pelas suas assinaturas (AEP-0069).
+    Contract { name: Arc<str>, methods: Arc<Vec<Wanted>> },
     /// Valor de um `enum` declarado (pelo nome do enum).
     Enum(Arc<str>),
     /// `?T`: `nil` ou `T`.
     Optional(Box<Check>),
     /// Parâmetro de tipo com vários bounds (`T: A + B`): o valor casa TODOS.
     AllOf(Arc<Vec<Check>>),
+}
+
+/// Um método que um contrato exige.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Wanted {
+    pub name: String,
+    /// O número de argumentos, sem o `self`.
+    pub args: usize,
+    pub pure: bool,
+}
+
+impl Wanted {
+    /// Porque é que `v` não tem este método. `None` se o tem.
+    fn missing_in(&self, v: &Value) -> Option<String> {
+        let m = &self.name;
+        let (found, pure) = match v {
+            Value::Struct { type_name, .. } => match type_info(type_name) {
+                Some(info) => (info.methods.get(m).copied(), info.pure.contains(m)),
+                None => (None, false),
+            },
+            Value::Object { type_name, .. } => {
+                let effect = || {
+                    ayize_parser::stdlib::stdlib()
+                        .types
+                        .get(type_name.as_str())?
+                        .effect(m)
+                };
+                (
+                    native_arity(type_name, m, self.args),
+                    effect() == Some(ayize_parser::stdlib::Effect::Pure),
+                )
+            }
+            _ => (None, false),
+        };
+        match found {
+            None => Some(format!("which has no method `{m}`")),
+            Some(n) if n != self.args => Some(format!(
+                "whose method `{m}` takes {n} argument(s), not {}",
+                self.args
+            )),
+            Some(_) if self.pure && !pure => Some(format!("whose method `{m}` is not `@pure`")),
+            Some(_) => None,
+        }
+    }
 }
 
 impl Check {
@@ -193,13 +237,10 @@ impl Check {
             }
             Check::Object(k) => matches!(v, Value::Object { type_name, .. } if type_name.as_str() == &**k),
             Check::Struct(q) => matches!(v, Value::Struct { type_name, .. } if type_name.as_str() == &**q),
-            Check::Contract { methods, .. } => match v {
-                Value::Struct { type_name, .. } => match type_info(type_name) {
-                    Some(info) => methods.iter().all(|(m, pure)| info.methods.contains(m) && (!pure || info.pure.contains(m))),
-                    None => false,
-                },
-                _ => false,
-            },
+            Check::Contract { methods, .. } => {
+                matches!(v, Value::Struct { .. } | Value::Object { .. })
+                    && methods.iter().all(|m| m.missing_in(v).is_none())
+            }
             Check::Enum(n) => matches!(v, Value::Enum { enum_name, .. } if enum_name.as_str() == &**n),
             Check::Optional(c) => matches!(v, Value::Nil) || c.matches(v),
             Check::AllOf(cs) => cs.iter().all(|c| c.matches(v)),
@@ -251,13 +292,9 @@ pub(crate) fn explain_mismatch(c: &Check, v: &Value) -> String {
             Some(c) => explain_mismatch(c, v),
             None => describe_value(v),
         },
-        (Check::Contract { methods, .. }, Value::Struct { type_name, .. }) => {
-            let info = type_info(type_name);
-            let marked = info.and_then(|i| {
-                methods.iter().find(|(m, pure)| *pure && i.methods.contains(m) && !i.pure.contains(m)).map(|(m, _)| m.clone())
-            });
-            match marked {
-                Some(m) => format!("{}, whose method `{m}` is not `@pure`", describe_value(v)),
+        (Check::Contract { methods, .. }, Value::Struct { .. } | Value::Object { .. }) => {
+            match methods.iter().find_map(|m| m.missing_in(v)) {
+                Some(why) => format!("{}, {why}", describe_value(v)),
                 None => describe_value(v),
             }
         }
@@ -293,6 +330,7 @@ pub(crate) fn explain_mismatch(c: &Check, v: &Value) -> String {
 }
 
 pub(crate) use ayize_parser::builtin_types::{STDLIB_OBJECTS, STDLIB_STRUCTS};
+use ayize_parser::model::native_arity;
 
 /// Descrição curta de um valor para as mensagens (`string`, `struct P`, `enum Forma`).
 pub(crate) fn describe_value(v: &Value) -> String {
@@ -302,6 +340,26 @@ pub(crate) fn describe_value(v: &Value) -> String {
         Value::Object { type_name, .. } => type_name.to_string(),
         other => type_name(other).to_string(),
     }
+}
+
+fn contract_check(c: &ayize_parser::ast::Contract, all_pure: bool) -> Check {
+    let wanted = |m: &ayize_parser::ast::MethodSig| Wanted {
+        name: m.name.clone(),
+        args: m.params.len().saturating_sub(1),
+        pure: m.pure || all_pure,
+    };
+    Check::Contract {
+        name: Arc::from(c.name.as_str()),
+        methods: Arc::new(c.methods.iter().map(wanted).collect()),
+    }
+}
+
+/// A verificação de um contrato builtin (`Predictor`).
+fn builtin_contract(name: &str) -> Check {
+    let found = ayize_parser::model::contracts()
+        .iter()
+        .find(|c| c.name == name);
+    found.map_or(Check::Any, |c| contract_check(c, false))
 }
 
 /// Resolve nomes de tipo no contexto de UM módulo (os seus structs/types/contratos/enums).
@@ -323,15 +381,7 @@ impl NameCtx {
             names.insert(e.name.clone(), Check::Enum(Arc::from(e.name.as_str())));
         }
         for c in &prog.contracts {
-            names.insert(
-                c.name.clone(),
-                Check::Contract {
-                    name: Arc::from(c.name.as_str()),
-                    methods: Arc::new(
-                        c.methods.iter().map(|m| (m.name.clone(), m.pure || prog.file_pure.is_some())).collect(),
-                    ),
-                },
-            );
+            names.insert(c.name.clone(), contract_check(c, prog.file_pure.is_some()));
         }
         NameCtx { names }
     }
@@ -414,6 +464,9 @@ impl NameCtx {
                     None if other == "bytes" => Check::Bytes,
                     None if STDLIB_OBJECTS.contains(&other) => Check::Object(Arc::from(other)),
                     None if STDLIB_STRUCTS.contains(&other) => Check::Struct(Arc::from(other)),
+                    None if ayize_parser::model::CONTRACTS.contains(&other) => {
+                        builtin_contract(other)
+                    }
                     None => NumKind::from_name(other).map_or(Check::Any, Check::Num),
                 },
             },
@@ -455,8 +508,8 @@ impl NameCtx {
             let mut bounds: Vec<Check> = tp
                 .bounds
                 .iter()
-                .filter_map(|b| match self.names.get(b) {
-                    Some(c @ Check::Contract { .. }) => Some(c.clone()),
+                .filter_map(|b| match self.resolve(&Type::Named(b.clone())) {
+                    c @ Check::Contract { .. } => Some(c),
                     _ => None,
                 })
                 .collect();
@@ -519,8 +572,8 @@ pub(crate) struct TypeInfo {
     pub env: Env,
     /// Campos declarados (por ordem), com a verificação do tipo de cada um.
     pub fields: Vec<(String, Check)>,
-    /// Só os métodos normais (sem os getters/setters de propriedades).
-    pub methods: HashSet<String>,
+    /// Só os métodos normais (sem os getters/setters de propriedades), com o número de argumentos sem o `self`.
+    pub methods: HashMap<String, usize>,
     /// Os que prometem ser puros: um contrato pode exigi-lo (AEP-0058).
     pub pure: HashSet<String>,
     /// Os nomes das propriedades (`@property`), pela ordem de declaração.
@@ -902,7 +955,7 @@ fn walk_expr<'a>(e: &'a Expr, out: &mut Annotated<'a>) {
             w(model);
             config.iter().for_each(|(_, x)| w(x));
         }
-        Expr::Infer { model, input } | Expr::Embed { model, input } => {
+        Expr::Infer { model, input, .. } | Expr::Embed { model, input } => {
             w(model);
             w(input);
         }

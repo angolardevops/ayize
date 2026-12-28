@@ -785,7 +785,7 @@ impl Resolver {
                 self.resolve_expr(model);
                 for (_, e) in config { self.resolve_expr(e); }
             }
-            Expr::Infer { model, input } | Expr::Embed { model, input } => {
+            Expr::Infer { model, input, .. } | Expr::Embed { model, input } => {
                 self.resolve_expr(model);
                 self.resolve_expr(input);
             }

@@ -187,7 +187,7 @@ impl Checker<'_> {
             Expr::MultiIndex { base, items } => {
                 self.all(std::iter::once(&**base).chain(items.iter().flat_map(|s| s.exprs())))
             }
-            Expr::Infer { model, input } | Expr::Embed { model, input } => self.all([&**model, &**input]),
+            Expr::Infer { model, input, .. } | Expr::Embed { model, input } => self.all([&**model, &**input]),
             Expr::List(xs) | Expr::SetLit(xs) | Expr::Tuple(xs) => self.all(xs),
             Expr::Map(pairs) => pairs.iter().for_each(|(k, v)| self.all([k, v])),
             Expr::StructLit { base, fields, .. } => {

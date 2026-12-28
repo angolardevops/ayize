@@ -123,6 +123,15 @@ pub const BOTH_BUDGETS: &str = "`epochs` and `steps` are both given: keep only o
 /// E0531.
 pub const FROM_IS_A_PATH: &str =
     "`from` takes a model, not a path: load it first, `from: gpt.load(path, ...)?`";
+/// E0534: `from` e `method` num modelo que não é da biblioteca.
+pub fn only_builtin(key: &str) -> String {
+    let instead = match key {
+        "from" => "to start from other weights, load them first with the model's `load`",
+        _ => "how it trains is up to its `train`",
+    };
+    format!("`{key}` is only for a Gpt, a Llama or a Classifier: {instead}")
+}
+
 /// E0534.
 pub const NO_LORA_IN_LLAMA: &str =
     "LoRA is not available for a Llama: use `method: gpt.full()`, or leave `method` out";

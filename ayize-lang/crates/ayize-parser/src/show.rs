@@ -148,7 +148,7 @@ fn at(e: &Expr, min: u8) -> String {
         Expr::If { cond, .. } => format!("if {} {{ … }}", expr(cond)),
         Expr::Match { scrutinee, .. } => format!("match {} {{ … }}", expr(scrutinee)),
         Expr::Train { model, .. } => format!("train {} {{ … }}", at(model, 18)),
-        Expr::Infer { model, input } => wrap(format!("infer {} on {}", at(model, 18), expr(input)), 0),
+        Expr::Infer { model, input, .. } => wrap(format!("infer {} on {}", at(model, 18), expr(input)), 0),
         Expr::Embed { model, input } => wrap(format!("embed {} on {}", at(model, 18), expr(input)), 0),
     }
 }
