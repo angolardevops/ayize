@@ -27,6 +27,7 @@ pub(crate) mod fp;
 pub(crate) mod http_reactor;
 pub(crate) mod http_serve;
 pub(crate) mod router;
+mod model;
 pub mod modules;
 pub mod parallel;
 mod params;
@@ -43,6 +44,7 @@ pub mod task_ctx;
 mod testrun;
 pub mod timing;
 mod train;
+mod weights;
 pub(crate) mod typing;
 pub(crate) mod typed_json;
 mod tensor_index;
@@ -527,7 +529,7 @@ fn decl_type_info(d: Decl, impls: &ImplIndex, tctx: &typing::NameCtx, env: &Env)
         .map(|f| (f.name.clone(), f.ty.as_ref().map(|t| ctx.resolve(t)).unwrap_or(typing::Check::Any)))
         .collect();
     let all = || inline.iter().chain(impls.of(name).iter().flat_map(|blk| blk.plain_methods()));
-    let methods = all().map(|m| m.name.clone()).collect();
+    let methods = all().map(|m| (m.name.clone(), m.params.len().saturating_sub(1))).collect();
     let pure = all().filter(|m| impls.prog.is_pure(m)).map(|m| m.name.clone()).collect();
     typing::TypeInfo { bare: name.to_string(), env: env.clone(), fields, methods, pure, properties: property_names(impls, name), shapes }
 }
@@ -880,7 +882,7 @@ pub(crate) fn define_program_into(
             // Tipo de OUTRO módulo (`lib.P`): o registo de tipos sabe os seus campos/métodos.
             None => match typing::type_info(&name) {
                 Some(info) => {
-                    let mut methods: Vec<String> = info.methods.iter().cloned().collect();
+                    let mut methods: Vec<String> = info.methods.keys().cloned().collect();
                     methods.sort();
                     let fields = info.fields.iter().map(|(f, _)| f.clone()).collect();
                     Ok(type_info_value(&name, fields, methods, info.properties.clone()))
@@ -2660,7 +2662,7 @@ mod tests {
                    fn vigia(go, feito) { let n = <- go  feito <- n + 1 } \
                    fn main() { let go = chan(1)  let feito = chan(1)  spawn vigia(go, feito) \
                      let g = gpt.new(8, 8, 8, 16, 2, 7) \
-                     go <- 1  let _t = g.train([1, 2, 3, 4, 1, 2, 3, 4], 2, 0.1) \
+                     go <- 1  let _t = train g { data: [1, 2, 3, 4, 1, 2, 3, 4], steps: 2, lr: 0.1 } \
                      let mut r = -1 \
                      select { case v = <- feito: { r = v } default: { r = 0 } } \
                      return r }";

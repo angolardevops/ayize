@@ -5,6 +5,34 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Stdlib — os modelos cumprem o contrato, e gravam-se (AEP-0069, 2/3)
+
+- `Gpt`, `Llama` e `Classifier` têm as mesmas formas: `train(data, config)`, `generate(prompt, max_tokens, …)`,
+  `embed(ids)`, `save`, `load` e `config()`. O `Classifier` passa a gravar-se, e o `Llama` a dar embeddings.
+- O ficheiro leva a arquitectura. `load` recusa o de outro modelo ou de outro tamanho, também quando só muda o
+  número de cabeças, que antes dava respostas erradas sem avisar.
+- `checkpoint.save_tensors` e `checkpoint.load_tensors` gravam e lêem os pesos de um modelo escrito em Ayize, em
+  `f64`, `f32`, `bf16` ou `f16`.
+- **Muda:** saem `m.train(ids, steps, lr)` e `clf.finetune(examples, steps, lr)` (usa `train m { … }`),
+  `g.features` (é `g.embed`) e o `GenerationResult`: `generate` devolve sempre os ids. Um prompt vazio pára com
+  `E0534`.
+
+### Language — contrato de modelo (AEP-0069, 1/3)
+
+- `train`, `infer` e `embed` aceitam qualquer modelo, também um `struct` do programa ou de um pacote. Os
+  contratos `Trainable`, `Predictor`, `Generator`, `Embedder` e `Persistent` existem sem `import`, e o modelo
+  recebe as opções do `train` num `TrainConfig` já verificado.
+- `infer` escolhe o método pelo contrato. Com `predict` e `generate` no mesmo modelo dá `E0630`, a não ser que
+  o tipo declarado o resolva (`m: Predictor`).
+- Um `Err` devolvido pelo modelo pára o `train`, o `infer` ou o `embed`, com a mensagem dele (`E0631` se não
+  trouxer código).
+- Um tipo da biblioteca passa a cumprir um contrato, também os do programa (`fn f(m: Predictor)` com um
+  `Classifier`).
+- `ayize fmt` mantém os parênteses de `(infer m on x) == y`. Tirava-os, e o programa passava a fazer outra
+  conta.
+- **Muda:** a correr, um contrato também confere o número de parâmetros de cada método. Um `TrainResult`
+  escrito num programa precisa de `loss`, `first_loss`, `final_loss`, `steps` e `epochs`.
+
 ### Tooling — `ayize ci` e extensões (AEP-0068)
 
 - `ayize ci` corre `fmt --check`, `lint` e `test` com `--locked`, sempre os três, e mostra o detalhe do que falhou.

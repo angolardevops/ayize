@@ -226,7 +226,7 @@ let model = gpt.new(v, 32, ids.len(), 64, 4, 7)
 | `heads` | número de cabeças de atenção |
 | `seed` | semente determinística (mesma seed → mesmos pesos iniciais) |
 
-`model.train(ids, steps, lr)` corre o training loop real (zero-grad → forward
+`train model { data: ids, steps: ..., lr: ... }` corre o training loop real (zero-grad → forward
 → cross-entropy → backward → passo de Adam) e devolve `{"first": f, "last": f}`:
 
 ```ayize
@@ -240,8 +240,8 @@ fn main() {
     let ids    = tok.encode(corpus)
 
     let m = gpt.new(tok.vocab_size(), 32, ids.len(), 64, 4, 7)
-    let r = m.train(ids, 200, 0.02)
-    print("treino: loss ${r["first"]} -> ${r["last"]}")
+    let r = train m { data: ids, steps: 200, lr: 0.02 }
+    print("treino: loss ${r.first_loss} -> ${r.final_loss}")
 
     let out = m.generate(tok.encode("ayize "), 16, 0.0, 0)
     print("gerado: ${tok.decode(out)}")
@@ -268,7 +268,7 @@ forma dá erro limpo, nunca corrupção silenciosa:
 ```ayize
 // Ficheiro: examples/stdlib/weights.az
 let m = gpt.new(3, 16, 9, 32, 2, 5)
-m.train(seq, 200, 0.02)
+train m { data: seq, steps: 200, lr: 0.02 }
 m.save("modelo.safetensors")
 
 let fresh = gpt.new(3, 16, 9, 32, 2, 999)   // pesos aleatórios diferentes
@@ -445,11 +445,11 @@ fn main() {
     // gpt.new(vocab, d, block_size, hidden, heads, seed)
     let m = gpt.new(tok.vocab_size(), 32, ids.len(), 64, 4, 7)
 
-    // m.train(ids, steps, lr) → {"first": f64, "last": f64}
-    let r = m.train(ids, 300, 0.02)
-    print("treino: loss ${r["first"]} → ${r["last"]}")
+    // train → TrainResult (first_loss, final_loss, ...)
+    let r = train m { data: ids, steps: 300, lr: 0.02 }
+    print("treino: loss ${r.first_loss} → ${r.final_loss}")
 
-    // m.generate(prompt_ids, n_novos, temperatura, seed)
+    // m.generate(prompt, max_tokens, temperature, seed)
     // temperatura = 0.0 → guloso (determinístico)
     // temperatura > 0   → amostrado (variado)
     let prompt = tok.encode("ayize ")
@@ -481,9 +481,9 @@ fn main() {
     )
     let gen = base.generator()
 
-    // treino: m.train(ids, steps, lr)
-    let r = gen.train(ids, 300, 0.02)
-    print("treino: loss ${r["first"]} → ${r["last"]}")
+    // treino
+    let r = train gen { data: ids, steps: 300, lr: 0.02 }
+    print("treino: loss ${r.first_loss} → ${r.final_loss}")
 
     // geração autoregressiva
     let prompt = tok.encode("ayize ")
@@ -534,8 +534,8 @@ fn main() {
         ([1, 3, 2], 1),
     ]
     // clf.finetune([(ids, label)], steps, lr) → {"accuracy": f64, "first": f64, "last": f64}
-    let r = clf.finetune(exemplos, 400, 0.02)
-    print("exatidão = ${r["accuracy"]}")
+    let r = train clf { data: exemplos, steps: 400, lr: 0.02 }
+    print("exatidão = ${r.accuracy}")
     print("predict([1, 2, 2]) = ${clf.predict([1, 2, 2])}")
     print("predict([0, 3, 2]) = ${clf.predict([0, 3, 2])}")
 }
@@ -742,7 +742,7 @@ fn servir(pedidos) {
 
 fn main() {
     let modelo = gpt.new(3, 16, 12, 32, 2, 7)
-    let _r = modelo.train([0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2], 150, 0.02)
+    let _r = train modelo { data: [0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2], steps: 150, lr: 0.02 }
 
     let pedidos = chan(16)
     spawn servir(pedidos)

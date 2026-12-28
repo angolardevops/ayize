@@ -285,6 +285,11 @@ pub(crate) fn rt(code: crate::codes::Code, msg: impl Into<String>) -> Control {
 /// enum `Code`), respeita-o; senão usa o genérico `E0531`. A validação garante que
 /// nenhum código fora da taxonomia escapa (um código inventado cai em E0531).
 pub(crate) fn native_err(m: String) -> Control {
+    native_err_or(m, Code::E0531)
+}
+
+/// O [`native_err`], com o código de uma mensagem que não traz nenhum.
+pub(crate) fn native_err_or(m: String, otherwise: Code) -> Control {
     if let Some((code, rest)) = m.split_once(": ") {
         if let Some(c) = crate::codes::Code::from_code(code) {
             return rt(c, rest);
@@ -297,7 +302,7 @@ pub(crate) fn native_err(m: String) -> Control {
             return rt(c, rest);
         }
     }
-    rt(crate::codes::Code::E0531, m)
+    rt(otherwise, m)
 }
 
 /// Resultado de avaliar uma expressão/bloco.
@@ -1047,6 +1052,12 @@ pub(crate) fn find_method(tn: &str, name: &str, env: &Env) -> Option<Value> {
     }
 }
 
+/// O método `name` de um tipo declarado, sem o env de quem chama.
+pub(crate) fn find_method_in(tn: &str, name: &str) -> Option<Value> {
+    let info = crate::typing::type_info(tn)?;
+    lookup(&info.env, &format!("{}#{name}", info.bare))
+}
+
 /// Corre um setter. Uma atribuição (`x.prop = v`) não tem onde pôr um valor de retorno,
 /// por isso um `Err(...)` devolvido pelo setter (ex.: validação) NÃO pode ser descartado
 /// em silêncio: vira um erro de runtime que o nomeia.
@@ -1090,7 +1101,7 @@ pub(crate) fn struct_name(name: &str, env: &Env) -> Rc<String> {
 pub(crate) fn make_struct<'a>(
     name: &str,
     written: impl Iterator<Item = &'a str>,
-    map: HashMap<String, Value>,
+    mut map: HashMap<String, Value>,
     env: &Env,
 ) -> EvalResult<Value> {
     // O nome do tipo resolve-se pelo proxy ligado no env do módulo (`P` → `lib.P`).
@@ -1117,6 +1128,8 @@ pub(crate) fn make_struct<'a>(
                 check_field(&qual, &info, fname, v)?;
             }
         }
+    } else if ayize_parser::model::literal_fields(&qual).is_some() {
+        map = crate::train::library_struct(&qual, map).map_err(native_err)?;
     }
     Ok(Value::Struct { type_name: qual, fields: Rc::new(RefCell::new(map)) })
 }
@@ -1138,6 +1151,10 @@ pub(crate) fn struct_from(name: &str, base: Value, new: Vec<(String, Value)>, en
     let len = fields.borrow().len();
     let fields = own::<_, (String, Value)>(fields, len);
     fields.borrow_mut().extend(new);
+    if crate::typing::type_info(&qual).is_none() && ayize_parser::model::literal_fields(&qual).is_some() {
+        let all = crate::train::library_struct(&qual, fields.take()).map_err(native_err)?;
+        *fields.borrow_mut() = all;
+    }
     Ok(Value::Struct { type_name: tn, fields })
 }
 
@@ -1176,58 +1193,6 @@ fn check_field_assign(tn: &str, field: &str, v: &Value) -> EvalResult<()> {
         }
     }
     Ok(())
-}
-
-// ── Expressões AI-nativas ──
-
-/// `train`. O bloco de config é um envelope de args NOMEADOS: vem em `KwArgs` (não `Map`), para que
-/// a ponte (`extract_kwargs`) o reconheça como tal.
-#[inline(never)]
-pub(crate) fn ai_train(recv: &Value, config: Value) -> EvalResult<Value> {
-    match recv {
-        Value::Object { type_name: tn, data } => {
-            crate::modules::call_method(tn, "train", data, &[config])
-                .ok_or_else(|| rt(Code::E0542, format!("`{tn}` has no method `train`")))?
-                .map_err(native_err)
-        }
-        other => Err(rt(Code::E0543, format!("cannot `train` on {}", type_name(other)))),
-    }
-}
-
-#[inline(never)]
-pub(crate) fn ai_infer(recv: &Value, inp: Value) -> EvalResult<Value> {
-    if let Value::Object { type_name: tn, data } = recv {
-        // `call_method_opt`: um tipo conhecido SEM o método devolve None (tenta o
-        // candidato seguinte); um método que existe e falha devolve Some(Err) e o
-        // erro propaga — sem isto o fallback predict→generate era código morto.
-        if let Some(r) = crate::modules::call_method_opt(tn, "predict", data, std::slice::from_ref(&inp)) {
-            return r.map_err(native_err);
-        }
-        // Defaults do `infer m on x` para geradores: max_tokens=64, temperature=0.0
-        // (greedy/determinístico), seed=0 — documentados em doc/index.html; para
-        // controlo fino usar `m.generate(...)` diretamente.
-        if let Some(r) = crate::modules::call_method_opt(tn, "generate", data,
-            &[inp, Value::Int(64), Value::Float(0.0), Value::Int(0)]) {
-            return r.map_err(native_err);
-        }
-        return Err(rt(Code::E0542, format!("`{tn}` supports neither predict nor generate")));
-    }
-    Err(rt(Code::E0543, format!("cannot `infer` on {}", type_name(recv))))
-}
-
-#[inline(never)]
-pub(crate) fn ai_embed(recv: &Value, inp: Value) -> EvalResult<Value> {
-    if let Value::Object { type_name: tn, data } = recv {
-        // Mesmo mecanismo de fallback do `infer`: embed→features (ver call_method_opt).
-        if let Some(r) = crate::modules::call_method_opt(tn, "embed", data, std::slice::from_ref(&inp)) {
-            return r.map_err(native_err);
-        }
-        if let Some(r) = crate::modules::call_method_opt(tn, "features", data, &[inp]) {
-            return r.map_err(native_err);
-        }
-        return Err(rt(Code::E0542, format!("`{tn}` has no embed or features method")));
-    }
-    Err(rt(Code::E0543, format!("cannot `embed` on {}", type_name(recv))))
 }
 
 /// Despacho PÚBLICO de um método built-in sobre um valor nativo (lista/conjunto/mapa/string/…)

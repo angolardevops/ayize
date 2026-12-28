@@ -1001,7 +1001,7 @@ fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
             walk_expr(model, bound, fa);
             for (_, e) in config { walk_expr(e, bound, fa); }
         }
-        Expr::Infer { model, input } | Expr::Embed { model, input } => {
+        Expr::Infer { model, input, .. } | Expr::Embed { model, input } => {
             walk_expr(model, bound, fa);
             walk_expr(input, bound, fa);
         }

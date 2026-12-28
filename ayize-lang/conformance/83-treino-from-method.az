@@ -9,7 +9,7 @@ fn main() {
     let pares = [([1, 2], [3, 4]), ([5, 6], [7, 0])]
     let base = gpt.new(8, 8, 8, 16, 2, 7)
     train base { data: ids, epochs: 30, lr: 0.05 }
-    let antes = base.features(ids)
+    let antes = base.embed(ids)
 
     // `from:` copia os pesos, e LoRA treina só os adaptadores: a origem não muda
     let m = gpt.new(8, 8, 8, 16, 2, 1)
@@ -25,8 +25,8 @@ fn main() {
     print(r.final_loss < r.first_loss)
     print(r.val_loss < r.first_loss)
     print((r.steps, r.epochs, r.accuracy, r.val_accuracy))
-    print(base.features(ids) == antes)
-    print(m.features(ids) == antes)
+    print(base.embed(ids) == antes)
+    print(m.embed(ids) == antes)
 
     // a mesma seed dá os mesmos pesos; outra seed, outro dropout
     let igual = gpt.new(8, 8, 8, 16, 2, 2)
@@ -34,8 +34,8 @@ fn main() {
     let lora = gpt.lora(rank: 2, alpha: 4, dropout: 0.1)
     train igual { from: base, method: lora, data: pares, epochs: 60, lr: 0.05, seed: 3 }
     train outro { from: base, method: lora, data: pares, epochs: 60, lr: 0.05, seed: 4 }
-    print(igual.features(ids) == m.features(ids))
-    print(outro.features(ids) == m.features(ids))
+    print(igual.embed(ids) == m.embed(ids))
+    print(outro.embed(ids) == m.embed(ids))
 
     // a mesma configuração continua os adaptadores; sem `method:` também
     let r2 = train m { method: lora, data: pares, steps: 5, lr: 0.01 }
@@ -49,14 +49,14 @@ fn main() {
     let ra = train a { data: longo, epochs: 3 }
     let rb = train b { data: longo, steps: 6, method: gpt.full() }
     print((ra.steps, ra.epochs, rb.steps, rb.epochs))
-    print(a.features(ids) == b.features(ids))
+    print(a.embed(ids) == b.embed(ids))
 
     // o método com nomes é o mesmo treino, e o `finetune` também
     let c = gpt.new(8, 8, 8, 16, 2, 7)
     let d = gpt.new(8, 8, 8, 16, 2, 7)
     c.train(data: longo, epochs: 3)
     finetune d { data: longo, epochs: 3 }
-    print(a.features(ids) == c.features(ids) && a.features(ids) == d.features(ids))
+    print(a.embed(ids) == c.embed(ids) && a.embed(ids) == d.embed(ids))
 
     // instruções num Llama, com um Dataset
     let ds = data.dataset([

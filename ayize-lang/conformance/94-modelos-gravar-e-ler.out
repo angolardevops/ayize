@@ -1,0 +1,33 @@
+false
+true true {vocab_size: 8, seq_len: 8, embedding_dim: 8, hidden_dim: 16, heads: 2, layers: 2}
+true 8 true {vocab: 8, d: 8, block_size: 8, hidden: 16, n_heads: 2, n_kv_heads: 1, n_layers: 2}
+[0, 1, 2] [0, 1, 2] {vocab_size: 8, seq_len: 8, embedding_dim: 8, hidden_dim: 16, heads: 2, layers: 1, num_classes: 3}
+true
+true {model: Classifier, config: {"vocab_size":8,"seq_len":8,"embedding_dim":8,"hidden_dim":16,"heads":2,"layers":1,"num_classes":3}}
+true
+true {config: {"inputs":2}}
+[w, b]
+nn.load_params: nothing was changed: `w` has shape [2, 1], but the model has [3, 1]
+E0562: '/tmp/az_conf94.safetensors' is a Gpt with another architecture: `heads` is 2 in the file and 4 in this model
+true
+E0562: '/tmp/az_conf94.safetensors' holds the weights of a Gpt, and this model is a Classifier
+E0562: '/tmp/az_conf94.safetensors' holds the weights of a Gpt, and this model is a Llama
+E0536: could not read '/tmp/az_conf94_missing.safetensors
+[b, a] {z: 1, k: é} true
+f64 [0.1, 1.0, -2.5]
+f32 [0.10000000149011612, 1.0, -2.5]
+bf16 [0.10009765625, 1.0, -2.5]
+f16 [0.0999755859375, 1.0, -2.5]
+E0562: `t` holds 70000, which does not fit in f16
+E0534: a tensor cannot be named `__metadata__`: the format reserves it
+[E0562] checkpoint.save_tensors: unknown dtype `i8` (expected f64, f32, bf16, f16)
+[E0531] checkpoint.save_tensors: `t` must be a Tensor or a Var, got list
+[0.0999755859375, 1.0, -2.5]
+true 5 true
+[E0533] gpt.train: takes `(data, config)`, with a TrainConfig, or named options: write `train m { data: ..., steps: ..., lr: ... }`
+[E0581] gpt.train: `seed` is given twice: keep only one
+true
+[1] 4
+[E0534] generate: prompt must have at least one token id
+[E0534] llama.generate: `max_tokens` must be >= 0, got -1
+[E0534] llama.embed: needs at least one token id

@@ -1,0 +1,26 @@
+true 400 nil
+true
+text TrainConfig { epochs: 3, lr: nil, seed: 1234, steps: nil, val: nil }
+1
+[1] TrainConfig { epochs: nil, lr: 1.0, seed: 5, steps: 2, val: [2] }
+predict 1 [64, 0.0, 0] [predict 1, predict 2] [1.0, 2.0]
+0.5
+[E0630] `infer` is ambiguous on `Both`: it has `predict` and `generate`. Call the method, or declare the type: `m: Predictor` or `m: Generator`
+[E0543] cannot `infer` on `Short`: its `predict` takes 0 argument(s), and the contract is `predict(input)`
+[E0543] cannot `infer` on `Probe`: it has no `predict(input)` or `generate(prompt, max_tokens, temperature, seed)`
+[E0543] cannot `infer` on integer
+[E0543] cannot `embed` on `Probe`: it has no `embed(input)`
+[E0543] cannot `train` on `Both`: it has no `train(data, config)`
+[E0554] `by_type`: parameter `m` expects contract Predictor, got struct Short, whose method `predict` takes 0 argument(s), not 1
+[E0554] `by_type`: parameter `m` expects contract Predictor, got struct Probe, which has no method `predict`
+[E0554] `by_type`: parameter `m` expects contract Predictor, got Gpt, which has no method `predict`
+[E0631] expected 1 input(s), got 2
+[E0534] train: `steps` must be > 0, got 0
+[E0534] train: `from` is only for a Gpt, a Llama or a Classifier: to start from other weights, load them first with the model's `load`
+[E0534] train: `method` is only for a Gpt, a Llama or a Classifier: how it trains is up to its `train`
+[E0534] generate: prompt must have at least one token id
+TrainConfig { epochs: nil, lr: nil, seed: 1, steps: 50, val: nil }
+TrainConfig { epochs: 2, lr: nil, seed: 1234, steps: nil, val: nil }
+[E0533] TrainConfig: missing `epochs` or `steps`: `epochs` counts passes over the data, `steps` counts optimizer steps
+[E0581] TrainConfig: `epochs` and `steps` are both given: keep only one
+[E0556] field `TrainResult.loss` expects float, got string

@@ -828,12 +828,13 @@ palavra ([AEP-0053](aep/AEP-0053.md)).
 ### `infer` — inferência nativa
 
 ```ayize
-// O runtime despacha para .predict() (Classifier),
-// .generate() (Generator) ou .embed() (Embedder)
-// consoante o tipo do modelo — sem cast manual.
+// `predict` num classificador, `generate` num gerador.
 let pred   = infer clf on [1, 2, 2]
-let tokens = infer gen on "Explain transformers"
+let tokens = infer gen on tok.encode("Explain transformers")
 ```
+
+Um modelo com `predict` e `generate` é ambíguo (`E0630`), a não ser que o tipo declarado só prometa um:
+`fn f(m: Predictor)`.
 
 Funciona em pipelines com `|>` e em closures:
 
@@ -847,9 +848,45 @@ texts |> fn(t) { tok.encode(t) } |> fn(ids) { infer clf on ids }
 ### `embed` — extração de embeddings
 
 ```ayize
-let vec = embed emb on "Ayize is AI-native"
-print(vec.shape())   // [16]  (dimensão do modelo)
+let vec = embed emb on tok.encode("Ayize is AI-native")
+print(vec.len())   // 16  (dimensão do modelo)
 ```
+
+### Um modelo teu
+
+`train`, `infer` e `embed` aceitam qualquer valor com os métodos certos
+([AEP-0069](aep/AEP-0069.md)). Os contratos existem sem `import`:
+
+| Contrato | Métodos |
+|---|---|
+| `Trainable` | `train(self, data, config)` |
+| `Predictor` | `predict(self, input)` |
+| `Generator` | `generate(self, prompt, max_tokens, temperature, seed)` |
+| `Embedder` | `embed(self, input)` |
+| `Persistent` | `save(self, path)`, `load(self, path)`, `config(self)` |
+
+```ayize
+struct Mean { value: list<float> }
+
+impl Mean {
+    fn train(self, data: list<float>, _config: TrainConfig) -> TrainResult {
+        self.value[0] = data.sum() / data.len()
+        return TrainResult { loss: 0.0, first_loss: 0.0, final_loss: 0.0, steps: 1, epochs: 1 }
+    }
+    fn predict(self, _input) -> float { return self.value[0] }
+}
+
+let m = Mean { value: [0.0] }
+train m { data: [1.0, 2.0, 6.0], epochs: 1 }
+print(infer m on nil)   // 3.0
+```
+
+O `config` é um `TrainConfig` já verificado: `steps` ou `epochs` (o outro é `nil`), `lr` (`nil` se não
+foi escrito), `seed` e `val`. Um método pode devolver o valor ou um `Result`; um `Err` pára o programa com
+a mensagem do modelo.
+
+Os modelos da biblioteca cumprem os mesmos contratos. Um modelo teu grava os pesos com
+`checkpoint.save_tensors(path, nn.state(self))` e lê-os com `checkpoint.load_tensors(path)?`.
 
 ### `TrainResult` — resultado tipado
 

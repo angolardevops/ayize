@@ -2,6 +2,7 @@
 //! Hugging Face. Fecha o eixo de interop — treinar na Ayize, gravar, recarregar e
 //! inferir (ou carregar pesos de modelos do ecossistema).
 
+use crate::codes::{err, Code};
 use crate::linalg::Tensor;
 use crate::safetensors::{self, TensorInfo};
 use std::collections::HashMap;
@@ -22,13 +23,61 @@ pub fn save_state(named: &[(String, Tensor)]) -> Vec<u8> {
     safetensors::save(&infos)
 }
 
+/// Os formatos de gravação: `f64` não perde nada, os outros são para exportar.
+pub const DTYPES: &[&str] = &["f64", "f32", "bf16", "f16"];
+
+/// Metadados de texto, pela ordem do ficheiro.
+pub type Metadata = Vec<(String, String)>;
+
+/// [`save_state`] com metadados e com o formato escolhido (um dos [`DTYPES`]). Um valor finito que não
+/// caiba no formato é E0562: gravá-lo como infinito estragava o modelo sem avisar.
+pub fn save_state_with(named: &[(String, Tensor)], meta: &Metadata, dtype: &str) -> Result<Vec<u8>, String> {
+    let encode = |x: f64| -> Option<Vec<u8>> {
+        Some(match dtype {
+            "f64" => x.to_le_bytes().to_vec(),
+            "f32" => {
+                let y = x as f32;
+                if y.is_infinite() && x.is_finite() {
+                    return None;
+                }
+                y.to_le_bytes().to_vec()
+            }
+            "bf16" => safetensors::f64_to_bf16(x)?.to_le_bytes().to_vec(),
+            _ => safetensors::f64_to_f16(x)?.to_le_bytes().to_vec(),
+        })
+    };
+    if !DTYPES.contains(&dtype) {
+        return Err(err(Code::E0562, format!("unknown dtype `{dtype}` (expected {})", DTYPES.join(", "))));
+    }
+    let mut infos = Vec::with_capacity(named.len());
+    for (name, t) in named {
+        if name == safetensors::METADATA {
+            return Err(err(Code::E0534, format!("a tensor cannot be named `{name}`: the format reserves it")));
+        }
+        let mut data = Vec::new();
+        for x in &t.data {
+            let bytes = encode(*x)
+                .ok_or_else(|| err(Code::E0562, format!("`{name}` holds {x}, which does not fit in {dtype}")))?;
+            data.extend(bytes);
+        }
+        infos.push(TensorInfo { name: name.clone(), dtype: dtype.to_uppercase(), shape: t.shape.clone(), data });
+    }
+    Ok(safetensors::save_with(&infos, meta))
+}
+
 /// Carrega um *state dict* de bytes safetensors: nome → `Tensor` (`f64`). Aceita os
 /// dtypes em que os modelos do ecossistema vêm: `F64` (pesos da Ayize, sem perda),
 /// `F32`, e — o que destrava carregar modelos Hugging Face reais — **`F16`** (IEEE
 /// half) e **`BF16`** (bfloat16). Todos são ampliados para `f64`.
 pub fn load_state(bytes: &[u8]) -> Result<HashMap<String, Tensor>, String> {
-    let infos = safetensors::load(bytes)?;
-    infos
+    Ok(load_state_with(bytes)?.0.into_iter().collect())
+}
+
+/// [`load_state`] pela ordem do ficheiro, com os metadados.
+#[allow(clippy::type_complexity)]
+pub fn load_state_with(bytes: &[u8]) -> Result<(Vec<(String, Tensor)>, Metadata), String> {
+    let (infos, meta) = safetensors::load_with(bytes)?;
+    let tensors = infos
         .into_iter()
         .map(|i| {
             let data = match i.dtype.as_str() {
@@ -44,7 +93,8 @@ pub fn load_state(bytes: &[u8]) -> Result<HashMap<String, Tensor>, String> {
             };
             Ok((i.name, Tensor { shape: i.shape, data }))
         })
-        .collect()
+        .collect::<Result<_, String>>()?;
+    Ok((tensors, meta))
 }
 
 /// Carrega um checkpoint **HuggingFace Llama** (safetensors) e mapeia-o para o *state

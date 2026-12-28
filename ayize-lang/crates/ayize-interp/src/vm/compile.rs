@@ -327,7 +327,7 @@ fn may_assign(e: &Expr) -> bool {
         Expr::Train { model, config, .. } => {
             may_assign(model) || config.iter().any(|(_, e)| may_assign(e))
         }
-        Expr::Infer { model, input } | Expr::Embed { model, input } => may_assign(model) || may_assign(input),
+        Expr::Infer { model, input, .. } | Expr::Embed { model, input } => may_assign(model) || may_assign(input),
         _ => false,
     }
 }
@@ -1047,12 +1047,16 @@ impl Gen {
                 self.emit(I::KwArgs { a: first, k: idx(self.c.kwargs.len() - 1)? })?;
                 I::Ai { what: Ai::Train, d, a }
             }
-            Expr::Infer { model, input } | Expr::Embed { model, input } => {
+            Expr::Infer { model, input, .. } | Expr::Embed { model, input } => {
+                let what = match e {
+                    Expr::Infer { by, .. } => Ai::Infer(*by),
+                    _ => Ai::Embed,
+                };
                 let a = self.temp()?;
                 self.into(model, a)?;
                 let b = self.temp()?;
                 self.into(input, b)?;
-                I::Ai { what: if matches!(e, Expr::Infer { .. }) { Ai::Infer } else { Ai::Embed }, d, a }
+                I::Ai { what, d, a }
             }
         };
         self.emit(i).map(drop)

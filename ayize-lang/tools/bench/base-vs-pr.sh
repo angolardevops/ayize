@@ -29,11 +29,14 @@ tmp=$(mktemp -d)
 trap 'git worktree remove --force "$tmp/base" 2>/dev/null || true; rm -rf "$tmp"' EXIT
 git worktree add --quiet --detach "$tmp/base" "$base"
 
-# O mesmo `target`: as dependências externas compilam uma vez só. O binário copia-se antes do segundo build.
-export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$PWD/target}
-build() { (cd "$1" && cargo build --release -p ayize-cli --no-default-features) && cp "$CARGO_TARGET_DIR/release/ayize" "$2"; }
-build "$tmp/base/ayize-lang" "$tmp/ayize-base"
-build . "$tmp/ayize-pr"
+# Um `target` para cada lado. O Cargo decide pela data dos ficheiros, e os da PR são mais antigos do que o
+# build da base: num `target` comum, os crates da base passavam por compilados e entravam no binário da PR.
+target=${CARGO_TARGET_DIR:-$PWD/target}
+build() { # <workspace> <target> <binário>
+  (cd "$1" && CARGO_TARGET_DIR=$2 cargo build --release -p ayize-cli --no-default-features) && cp "$2/release/ayize" "$3"
+}
+build "$tmp/base/ayize-lang" "$target/bench-base" "$tmp/ayize-base"
+build . "$target" "$tmp/ayize-pr"
 
 rm -f "$out/bench.json"
 status=0
