@@ -17,10 +17,22 @@ pub struct TensorInfo {
     pub data: Vec<u8>,
 }
 
+/// O nome que o formato reserva para os metadados: um tensor não o pode ter.
+pub const METADATA: &str = "__metadata__";
+
 /// Serializa tensores para o formato safetensors.
 pub fn save(tensors: &[TensorInfo]) -> Vec<u8> {
+    save_with(tensors, &[])
+}
+
+/// [`save`], com metadados de texto no `__metadata__`.
+pub fn save_with(tensors: &[TensorInfo], meta: &[(String, String)]) -> Vec<u8> {
     let mut data: Vec<u8> = Vec::new();
     let mut header: Vec<(String, Json)> = Vec::new();
+    if !meta.is_empty() {
+        let pairs = meta.iter().map(|(k, v)| (k.clone(), Json::Str(v.clone()))).collect();
+        header.push((METADATA.into(), Json::Object(pairs)));
+    }
 
     for t in tensors {
         let start = data.len();
@@ -50,6 +62,13 @@ pub fn save(tensors: &[TensorInfo]) -> Vec<u8> {
 
 /// Carrega tensores de bytes no formato safetensors.
 pub fn load(bytes: &[u8]) -> Result<Vec<TensorInfo>, String> {
+    load_with(bytes).map(|(tensors, _)| tensors)
+}
+
+/// Os tensores e os metadados, pela ordem do ficheiro. Só entram os metadados de texto, os únicos que o
+/// formato admite.
+#[allow(clippy::type_complexity)]
+pub fn load_with(bytes: &[u8]) -> Result<(Vec<TensorInfo>, Vec<(String, String)>), String> {
     if bytes.len() < 8 {
         return Err(err(Code::E0563, "safetensors file too short"));
     }
@@ -73,9 +92,16 @@ pub fn load(bytes: &[u8]) -> Result<Vec<TensorInfo>, String> {
     };
 
     let mut out = Vec::new();
+    let mut meta = Vec::new();
     for (name, info) in pairs {
-        if name == "__metadata__" {
-            continue; // metadados opcionais, não são tensores
+        if name == METADATA {
+            if let Json::Object(pairs) = info {
+                meta.extend(pairs.into_iter().filter_map(|(k, v)| match v {
+                    Json::Str(s) => Some((k, s)),
+                    _ => None,
+                }));
+            }
+            continue;
         }
         let dtype = match info.get("dtype") {
             Some(Json::Str(s)) => s.clone(),
@@ -132,7 +158,7 @@ pub fn load(bytes: &[u8]) -> Result<Vec<TensorInfo>, String> {
             data: data[start..end].to_vec(),
         });
     }
-    Ok(out)
+    Ok((out, meta))
 }
 
 /// Bytes por elemento de um dtype safetensors conhecido (`None` = desconhecido: o
@@ -189,6 +215,41 @@ pub fn f16_to_f32(h: u16) -> f32 {
     }
 }
 
+/// `f64` → **F16**, arredondado ao mais próximo (empate para o par). `None` se um valor finito não couber.
+pub fn f64_to_f16(x: f64) -> Option<u16> {
+    let sign = if x.is_sign_negative() { 0x8000 } else { 0 };
+    if x.is_nan() {
+        return Some(sign | 0x7e00);
+    }
+    if x.is_infinite() {
+        return Some(sign | 0x7c00);
+    }
+    let a = x.abs();
+    // O expoente do menor normal é -14: abaixo dele o passo é fixo (subnormais).
+    let exp = ((a.to_bits() >> 52) as i32 - 1023).max(-14);
+    // Uma potência de 2: a divisão é exacta, e só o `round` arredonda.
+    let steps = (a / 2f64.powi(exp - 10)).round_ties_even() as i64;
+    // Um subnormal tem menos de 1024 passos. O transporte para o expoente seguinte sai certo da soma.
+    let bits = (i64::from(exp + 14) << 10) + steps;
+    (bits < 0x7c00).then_some(sign | bits as u16)
+}
+
+/// `f64` → **BF16**, arredondado ao mais próximo (empate para o par). `None` se um valor finito não couber.
+pub fn f64_to_bf16(x: f64) -> Option<u16> {
+    let sign = if x.is_sign_negative() { 0x8000 } else { 0 };
+    if x.is_nan() {
+        return Some(sign | 0x7fc0);
+    }
+    if x.is_infinite() {
+        return Some(sign | 0x7f80);
+    }
+    let a = x.abs();
+    let exp = ((a.to_bits() >> 52) as i32 - 1023).max(-126);
+    let steps = (a / 2f64.powi(exp - 7)).round_ties_even() as i64;
+    let bits = (i64::from(exp + 126) << 7) + steps;
+    (bits < 0x7f80).then_some(sign | bits as u16)
+}
+
 /// Bytes little-endian de **F16** (IEEE half) → `f64` (amplia, sem perda).
 pub fn le_bytes_to_f16(b: &[u8]) -> Vec<f64> {
     b.chunks_exact(2).map(|c| f16_to_f32(u16::from_le_bytes([c[0], c[1]])) as f64).collect()
@@ -204,6 +265,45 @@ pub fn le_bytes_to_bf16(b: &[u8]) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Cada F16 e BF16 volta a si próprio, e o meio entre dois vizinhos vai para o par.
+    #[test]
+    fn f16_e_bf16_arredondam_ao_mais_proximo() {
+        let bf16 = |h: u16| f32::from_bits((h as u32) << 16) as f64;
+        for h in 0..0x7c00u16 {
+            let x = f16_to_f32(h) as f64;
+            assert_eq!(f64_to_f16(x), Some(h));
+            assert_eq!(f64_to_f16(-x), Some(h | 0x8000));
+            if h + 1 < 0x7c00 {
+                let half = (x + f16_to_f32(h + 1) as f64) / 2.0;
+                assert_eq!(f64_to_f16(half), Some(h + (h & 1)), "{h:#x}");
+                assert_eq!(f64_to_f16(half.next_up()), Some(h + 1), "{h:#x}");
+            }
+        }
+        for h in 0..0x7f80u16 {
+            assert_eq!(f64_to_bf16(bf16(h)), Some(h));
+            if h + 1 < 0x7f80 {
+                let half = (bf16(h) + bf16(h + 1)) / 2.0;
+                assert_eq!(f64_to_bf16(half), Some(h + (h & 1)), "{h:#x}");
+            }
+        }
+        // 65504 é o maior F16: 65519 ainda arredonda para ele, 65520 já não cabe.
+        assert_eq!(f64_to_f16(65519.0), Some(0x7bff));
+        assert_eq!(f64_to_f16(65520.0), None);
+        assert_eq!(f64_to_bf16(1e39), None);
+        assert_eq!(f64_to_f16(f64::INFINITY), Some(0x7c00));
+        assert!(f16_to_f32(f64_to_f16(f64::NAN).unwrap()).is_nan());
+        assert_eq!(f64_to_f16(1e-300), Some(0));
+    }
+
+    #[test]
+    fn os_metadados_voltam_pela_ordem() {
+        let meta = vec![("b".to_string(), "1".to_string()), ("a".to_string(), "\"x\"\n".to_string())];
+        let bytes = save_with(&[tensor("w", vec![1], &[1.0])], &meta);
+        let (tensors, got) = load_with(&bytes).unwrap();
+        assert_eq!((tensors.len(), got), (1, meta));
+        assert_eq!(load(&bytes).unwrap().len(), 1);
+    }
 
     fn tensor(name: &str, shape: Vec<usize>, vals: &[f32]) -> TensorInfo {
         TensorInfo {

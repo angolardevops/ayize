@@ -38,7 +38,7 @@ fn main() {
     //
     //   train clf { data: ds, epochs: 400, lr: 0.02 }
     //
-    // Não é `clf.train(data, 400, 0.02)` nem `sklearn.fit(X, y)`.
+    // Não é `clf.fit(data, 400, 0.02)` nem `sklearn.fit(X, y)`.
     // É um statement da linguagem, como `SELECT` em SQL.
     // Devolve um `TrainResult` tipado com campos .accuracy e .loss.
     let result = train clf {

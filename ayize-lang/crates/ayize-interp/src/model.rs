@@ -11,14 +11,6 @@ use crate::value::{display, type_name, Value};
 use ayize_parser::model::{self as table, native_arity, Verb};
 use ayize_parser::train::Model;
 
-/// O `Gpt` ainda chama `features` ao seu `embed`.
-fn native_method(ty: &str, v: Verb) -> &'static str {
-    match (ty, v) {
-        ("Gpt", Verb::Embed) => "features",
-        _ => v.method(),
-    }
-}
-
 /// O método que `word` chama em `recv`. Um valor que não é um modelo, ou a que falta o método, é E0543.
 fn choose(
     word: &str,
@@ -33,7 +25,7 @@ fn choose(
             table::choose(word, tn, candidates, declared, arity)
         }
         Value::Object { type_name: tn, .. } => {
-            let arity = |v: Verb| native_arity(tn, native_method(tn, v), v.args());
+            let arity = |v: Verb| native_arity(tn, v.method(), v.args());
             table::choose(word, tn, candidates, declared, arity)
         }
         other => Err(("E0543", format!("cannot `{word}` on {}", type_name(other)))),
@@ -49,9 +41,8 @@ fn run(recv: &Value, verb: Verb, args: Vec<Value>) -> EvalResult<Value> {
             type_name: tn,
             data,
         } => {
-            let method = native_method(tn, verb);
-            crate::modules::call_method(tn, method, data, &args)
-                .ok_or_else(|| rt(Code::E0542, format!("`{tn}` has no method `{method}`")))?
+            crate::modules::call_method(tn, verb.method(), data, &args)
+                .ok_or_else(|| rt(Code::E0542, format!("`{tn}` has no method `{}`", verb.method())))?
                 .map_err(native_err)?
         }
         Value::Struct { type_name: tn, .. } => {

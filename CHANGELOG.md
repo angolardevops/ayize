@@ -16,6 +16,18 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - **Quebra:** `to_equal` usa o `==` da linguagem (`1` é igual a `1.0`), e `to_match` recebe uma expressão regular.
   Para procurar um texto exacto há `to_contain`, que passa a procurar também em chaves de mapas, conjuntos e tuplos.
 
+### Stdlib — os modelos cumprem o contrato, e gravam-se (AEP-0069, 2/3)
+
+- `Gpt`, `Llama` e `Classifier` têm as mesmas formas: `train(data, config)`, `generate(prompt, max_tokens, …)`,
+  `embed(ids)`, `save`, `load` e `config()`. O `Classifier` passa a gravar-se, e o `Llama` a dar embeddings.
+- O ficheiro leva a arquitectura. `load` recusa o de outro modelo ou de outro tamanho, também quando só muda o
+  número de cabeças, que antes dava respostas erradas sem avisar.
+- `checkpoint.save_tensors` e `checkpoint.load_tensors` gravam e lêem os pesos de um modelo escrito em Ayize, em
+  `f64`, `f32`, `bf16` ou `f16`.
+- **Muda:** saem `m.train(ids, steps, lr)` e `clf.finetune(examples, steps, lr)` (usa `train m { … }`),
+  `g.features` (é `g.embed`) e o `GenerationResult`: `generate` devolve sempre os ids. Um prompt vazio pára com
+  `E0534`.
+
 ### Language — contrato de modelo (AEP-0069, 1/3)
 
 - `train`, `infer` e `embed` aceitam qualquer modelo, também um `struct` do programa ou de um pacote. Os

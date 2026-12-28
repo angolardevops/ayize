@@ -2387,7 +2387,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="16"></pre>
 <p>The same seed gives the same sequence. That is what lets you repeat an experiment and get the same result.</p>
 </section>
-<section class="page" id="ai-native" data-src="fdfdbe0560e2af0f">
+<section class="page" id="ai-native" data-src="f832f021e949941e">
 <p class="eyebrow">AI in the language</p>
 <h1>AI-native expressions</h1>
 <p class="lead"><code>train</code>, <code>infer</code> and <code>embed</code> are part of the grammar.</p>
@@ -2460,7 +2460,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>To start from a file, load it first, where a read failure is handled with <code>?</code>: <code>let base = gpt.load(path, …)?</code>.</p>
 <p>A second <code>train</code> on a model with LoRA keeps training the adapters. There is no way yet to merge them into the base weights, so <code>gpt.full()</code> on a model with LoRA is an error. LoRA exists in <code>Gpt</code> and in the classifier (where the head is trained too), but not in <code>Llama</code>.</p>
 <h2 id="ai-native-embed-extracao-de-embeddings-on"><span class="t-ai">embed</span> — extracting embeddings (<code>... on ...</code>)</h2>
-<p>It calls the <code>embed</code> of the model. For a <code>Gpt</code>, that is the <code>features</code> of the <strong>last token</strong>, the right choice for causal models. As with <code>infer</code>, the input is token ids.</p>
+<p>It calls the <code>embed</code> of the model. For a <code>Gpt</code> or a <code>Llama</code>, that is the vector of the <strong>last token</strong>, the right choice for causal models. As with <code>infer</code>, the input is token ids.</p>
 <pre data-n="8"></pre>
 <h2 id="ai-native-modelo-proprio">A model of your own: the contracts</h2>
 <p><code>train</code>, <code>infer</code> and <code>embed</code> accept any value with the right methods, not only the models of the library. Each contract says one thing a model can do, and a model satisfies only the ones that suit it. They are always visible, with no <code>import</code>.</p>
@@ -2470,7 +2470,7 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>Predictor</code></td><td><code>predict(self, input)</code></td><td><code>infer m on x</code></td></tr>
   <tr><td><code>Generator</code></td><td><code>generate(self, prompt, max_tokens, temperature, seed)</code></td><td><code>infer m on ids</code></td></tr>
   <tr><td><code>Embedder</code></td><td><code>embed(self, input)</code></td><td><code>embed m on x</code></td></tr>
-  <tr><td><code>Persistent</code></td><td><code>save(self, path)</code>, <code>load(self, path)</code>, <code>config(self)</code></td><td>a direct call</td></tr>
+  <tr><td><code>Persistent</code></td><td><code>save(self, path)</code>, <code>load(self, path)</code>, <code>config(self)</code></td><td>a direct call; the weights are saved with <a href="#checkpoint-modelo-proprio"><code>checkpoint.save_tensors</code></a></td></tr>
 </table>
 <p>Having the methods, with that number of parameters, is enough. Writing <code>impl Predictor for M</code> is optional, and makes <code>ayize check</code> confirm it. A whole linear regression:</p>
 <pre data-n="9"></pre>
@@ -2501,7 +2501,7 @@ task B:             reads 10                writes 11</code></pre>
 <p class="note">In short: <code class="t-ai">train model { ... }</code> takes a configuration block and returns a <code>TrainResult</code>; <code class="t-ai">infer model on input</code> and <code class="t-ai">embed model on input</code> use the word <code class="t-ai">on</code> to connect the model to the input and return the prediction or the vector. The runtime picks the right method (<code>.predict</code>/<code>.generate</code>/<code>.embed</code>) from the type of the head.</p>
 </section>
 
-<section class="page" id="llm" data-src="3ed64365e62cee1c">
+<section class="page" id="llm" data-src="5a90e611b99dda00">
 <p class="eyebrow">AI in the language</p>
 <h1>Building an LLM</h1>
 <p class="lead">The five stages of a language model, all from <code>.az</code>: text → tokenizer → training → generation → fine-tuning. Each piece has its real, <em>gradient-checked</em> implementation in the standard library.</p>
@@ -2948,7 +2948,7 @@ task B:             reads 10                writes 11</code></pre>
 </div>
 </section>
 
-<section class="page" id="gpt" data-src="f08e019320ae2e5e">
+<section class="page" id="gpt" data-src="9a923481f75942b0">
 <p class="eyebrow">Library · models and training</p>
 <h1>gpt</h1>
 <p class="lead">An N-block transformer, with training, generation, classification, embeddings and LoRA.</p>
@@ -2968,26 +2968,29 @@ task B:             reads 10                writes 11</code></pre>
 <h3 id="gpt-metodos-de-gpt">Methods of <code>Gpt</code></h3>
 <table>
   <tr><th>Method</th><th>Signature</th><th>Description</th></tr>
-  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:?, …) → TrainResult</code></td><td>the keys of <a href="#ai-native-chaves"><code>train g { … }</code></a>. The positional form, <code>train(ids, steps, lr)</code>, trains the next token on the windows of <a href="#data-loader"><code>data.loader(ids, seq_len: block_size)</code></a>, one per step, and returns a map <code>{first, last}</code></td></tr>
+  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:?, …) → TrainResult</code></td><td>the keys of <a href="#ai-native-chaves"><code>train g { … }</code></a>. It also takes <code>(data, config)</code>, with a <code>TrainConfig</code></td></tr>
   <tr><td><code>finetune</code></td><td><code>(data:, …) → TrainResult</code></td><td>the same as <code>train</code> with names</td></tr>
   <tr><td><code>finetune_instructions</code></td><td><code>(pairs, steps, lr) → map</code></td><td>instruction tuning (masked loss). Each pair has to fit in the context, <code>prompt + response &lt;= block_size + 1</code> tokens; one that does not fit is <code>E0534</code></td></tr>
-  <tr><td><code>generate</code></td><td><code>(prompt: list[int], max_tokens: int, temperature:?, seed:?) → GenerationResult</code></td><td><code>.tokens, .length</code>; without names, <code>generate(ids, n, temperature, seed)</code> returns only the list of ids</td></tr>
+  <tr><td><code>generate</code></td><td><code>(prompt: list[int], max_tokens: int, temperature:?, seed:?) → list[int]</code></td><td><strong>The ids</strong>, starting with those of the prompt. <code>temperature</code> defaults to 1.0 (0.0 always picks the most likely one) and <code>seed</code> to 0</td></tr>
   <tr><td><code>generate_text</code></td><td><code>(prompt: str, max_tokens: int, temperature:?, seed:?) → string</code></td><td>only the generated text, without the prompt</td></tr>
-  <tr><td><code>features</code></td><td><code>(ids: list[int]) → list[float]</code></td><td>embedding vector of the last token</td></tr>
+  <tr><td><code>embed</code></td><td><code>(ids: list[int]) → list[float]</code></td><td>the vector of the last token. It is what <code>embed g on ids</code> calls</td></tr>
   <tr><td><code>chat</code></td><td><code>(system:?) → ChatSession</code></td><td>conversation session with history</td></tr>
   <tr><td><code>classifier</code></td><td><code>(num_classes:) → Classifier</code></td><td>classification head</td></tr>
   <tr><td><code>generator</code> / <code>embedder</code></td><td><code>() → Gpt</code></td><td>copies the model with its weights (for generation/embedding)</td></tr>
   <tr><td><code>lora</code></td><td><code>(rank, alpha:?, seed:?) → bool</code></td><td>enables LoRA in all N blocks. With LoRA already active, the same configuration keeps the adapters; another one is <code>E0534</code></td></tr>
-  <tr><td><code>save</code> / <code>load</code></td><td><code>(path) → nil</code></td><td>safetensors checkpoint</td></tr>
+  <tr><td><code>save</code> / <code>load</code></td><td><code>(path: string) → Result&lt;()&gt;</code></td><td>the weights in safetensors, with the architecture. <code>load</code> refuses a file of another one (<code>E0562</code>) and leaves the model as it was</td></tr>
+  <tr><td><code>config</code></td><td><code>() → map[string, int]</code></td><td>the arguments of the constructor, without the <code>seed</code></td></tr>
   <tr><td><code>n_layers</code> / <code>layers</code></td><td><code>() → int</code></td><td>number of transformer blocks</td></tr>
   <tr><td><code>vocab</code> / <code>heads</code> / <code>block_size</code> / <code>embedding_dim</code></td><td><code>() → int</code></td><td>architecture parameters</td></tr>
 </table>
 <h3 id="gpt-metodos-de-classifier">Methods of <code>Classifier</code></h3>
 <table>
   <tr><th>Method</th><th>Signature</th><th>Description</th></tr>
-  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:?, …) → TrainResult</code></td><td>the keys of <a href="#ai-native-chaves"><code>train clf { … }</code></a>; <code>data</code> is a list of <code>(ids, label)</code> or a Dataset</td></tr>
-  <tr><td><code>finetune</code></td><td><code>(examples, steps, lr) → map</code></td><td>positional API (compat.) → <code>{first,last,accuracy}</code>. With names it is the same as <code>train</code></td></tr>
+  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:?, …) → TrainResult</code></td><td>the keys of <a href="#ai-native-chaves"><code>train clf { … }</code></a>; <code>data</code> is a list of <code>(ids, label)</code> or a Dataset. It also takes <code>(data, config)</code></td></tr>
+  <tr><td><code>finetune</code></td><td><code>(data:, …) → TrainResult</code></td><td>the same as <code>train</code> with names</td></tr>
   <tr><td><code>predict</code></td><td><code>(ids: list[int]) → int</code></td><td>predicted class</td></tr>
+  <tr><td><code>save</code> / <code>load</code></td><td><code>(path: string) → Result&lt;()&gt;</code></td><td>as in <code>Gpt</code>. The LoRA of the file, if there is one, becomes active</td></tr>
+  <tr><td><code>config</code></td><td><code>() → map[string, int]</code></td><td>the arguments of the constructor, without the <code>seed</code></td></tr>
 </table>
 <h3 id="gpt-exemplo-transformer-multi-camada-v0-3">Example — multi-layer transformer (v0.3)</h3>
 <pre data-n="1"></pre>
@@ -2996,7 +2999,7 @@ task B:             reads 10                writes 11</code></pre>
 <p class="note">The same operations can be written in AI-native form: <code>train clf { data: ds, epochs: 400, lr: 0.02 }</code> instead of <code>clf.train(...)</code>, and <code>infer clf on [1, 2, 2]</code> instead of <code>clf.predict(...)</code>. See <a href="#ai-native">AI-native expressions</a>.</p>
 </section>
 
-<section class="page" id="llama" data-src="f9231dbbc55ef099">
+<section class="page" id="llama" data-src="a34725cb9babf757">
 <p class="eyebrow">Library · models and training</p>
 <h1>llama</h1>
 <p class="lead">Modern architecture (Llama/Mistral): <strong>RMSNorm + RoPE + SwiGLU</strong>, GQA, N layers (AEP-0012). The same training and generation surface as <code>gpt</code>.</p>
@@ -3005,7 +3008,17 @@ task B:             reads 10                writes 11</code></pre>
   <tr><th>Function</th><th>Description</th></tr>
   <tr><td><code>llama.new(vocab, d, block_size, hidden, n_heads, n_kv_heads, n_layers, seed)</code></td><td>builds a Llama (<code>n_kv_heads ≤ n_heads</code>)</td></tr>
 </table>
-<p><code>Llama</code>: <code>train(ids, steps, lr)</code> (with the windows of <code>gpt</code>), <code>generate(prompt, n_new, temp, seed)</code>, <code>save(path)</code>/<code>load(path)</code>, <code>load_hf(path)</code> (a real HuggingFace checkpoint).</p>
+<h3 id="llama-metodos">Methods of <code>Llama</code></h3>
+<table>
+  <tr><th>Method</th><th>Signature</th><th>Description</th></tr>
+  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:?, …) → TrainResult</code></td><td>the same training as <a href="#gpt">gpt</a>, without LoRA</td></tr>
+  <tr><td><code>generate</code></td><td><code>(prompt: list[int], max_tokens: int, temperature:?, seed:?) → list[int]</code></td><td><strong>The ids</strong>, starting with those of the prompt. <code>temperature</code> defaults to 1.0 (0.0 always picks the most likely one) and <code>seed</code> to 0</td></tr>
+  <tr><td><code>embed</code></td><td><code>(ids: list[int]) → list[float]</code></td><td>the vector of the last token. It is what <code>embed m on ids</code> calls</td></tr>
+  <tr><td><code>save</code> / <code>load</code></td><td><code>(path: string) → Result&lt;()&gt;</code></td><td>the weights in safetensors, with the architecture. <code>load</code> refuses a file of another one (<code>E0562</code>) and leaves the model as it was</td></tr>
+  <tr><td><code>load_hf</code></td><td><code>(path: string) → Result&lt;()&gt;</code></td><td>reads a Llama model from HuggingFace</td></tr>
+  <tr><td><code>config</code></td><td><code>() → map[string, int]</code></td><td>the arguments of the constructor, without the <code>seed</code></td></tr>
+  <tr><td><code>block_size</code> / <code>vocab</code></td><td><code>() → int</code></td><td>the size of the context and of the vocabulary</td></tr>
+</table>
 <pre data-n="1"></pre>
 </section>
 
@@ -3221,7 +3234,7 @@ gradient as one backward of the batch mean. To train with a batch larger than fi
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="checkpoint" data-src="4f1b6830f397f3a2">
+<section class="page" id="checkpoint" data-src="8c30feccfcdf8f80">
 <p class="eyebrow">Library · models and training</p>
 <h1>checkpoint</h1>
 <p class="lead">Saves and restores the training state (weights + metadata) on disk.</p>
@@ -3231,8 +3244,15 @@ gradient as one backward of the batch mean. To train with a batch larger than fi
   <tr><td><code>checkpoint.save</code></td><td><code>(model, path: string) -&gt; Result&lt;nil&gt;</code></td><td>writes the model (safetensors), with the LoRA adapters if they are active</td></tr>
   <tr><td><code>checkpoint.load</code></td><td><code>(model, path: string) -&gt; Result&lt;nil&gt;</code></td><td>restores the weights; a file with adapters requires <code>.lora(rank)</code> first</td></tr>
   <tr><td><code>checkpoint.info</code></td><td><code>(path: string) -&gt; Result&lt;CheckpointInfo&gt;</code></td><td>metadata: <code>bytes</code>, <code>path</code> and the number of <code>tensors</code></td></tr>
+  <tr><td><code>checkpoint.save_tensors</code></td><td><code>(path, tensors, meta:?, dtype:?) -&gt; Result&lt;()&gt;</code></td><td>writes a map of <code>Tensor</code> or <code>Var</code>, such as <code>nn.state(m)</code>, and texts in <code>meta</code></td></tr>
+  <tr><td><code>checkpoint.load_tensors</code></td><td><code>(path) -&gt; Result&lt;(map[string, Tensor], map[string, string])&gt;</code></td><td>reads the tensors and the texts, in the order of the file</td></tr>
 </table>
 <pre data-n="1"></pre>
+<h3 id="checkpoint-modelo-proprio">Saving a model of your own</h3>
+<p><code>checkpoint.save</code> and <code>checkpoint.load</code> are only for a <code>Gpt</code>. A model written as a <code>struct</code> saves its parameters with <code>save_tensors</code>:</p>
+<pre data-n="2"></pre>
+<pre data-n="3"></pre>
+<p>The format is safetensors: it holds only numbers and text, so reading a file runs no code. The <code>dtype</code> is <code>"f64"</code> by default, and loses nothing. <code>"f32"</code>, <code>"bf16"</code> and <code>"f16"</code> are for exporting: they round, and a value that does not fit is <code>E0562</code>. Reading accepts all four. For a <code>Var</code>, the value is saved, without the gradient.</p>
 </section>
 
 <section class="page" id="gguf" data-src="ebf0cf094f5d8803">
@@ -3324,7 +3344,7 @@ gradient as one backward of the batch mean. To train with a batch larger than fi
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="data" data-src="c73632649d1329b8">
+<section class="page" id="data" data-src="afafdf24f7177add">
 <p class="eyebrow">Library · data</p>
 <h1>data</h1>
 <p class="lead">A semantic layer for training (<code>dataset</code>/<code>example</code>) and a columnar mini-<em>DataFrame</em> (<code>Frame</code>) for tabular data.</p>
@@ -3381,7 +3401,7 @@ missing).</p>
   <tr><td><code>len()</code> · <code>examples()</code></td><td>batches per epoch / examples (windows) per epoch</td></tr>
   <tr><td><code>seq_len()</code> · <code>batch_size()</code></td><td>the options it was created with</td></tr>
 </table>
-<p>The positional form <code>g.train(ids, steps, lr)</code> of the <a href="#gpt">GPT</a> trains on the windows
+<p><code>train g { data: ids, … }</code>, with a <a href="#gpt">GPT</a>, trains on the windows
 of <code>data.loader(ids, seq_len: g.block_size)</code>, one per step and in order, so it learns the whole
 corpus and not only its end.</p>
 <h3 id="data-metodos-de-dataset">Methods of <code>Dataset</code></h3>

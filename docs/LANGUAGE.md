@@ -885,6 +885,9 @@ O `config` é um `TrainConfig` já verificado: `steps` ou `epochs` (o outro é `
 foi escrito), `seed` e `val`. Um método pode devolver o valor ou um `Result`; um `Err` pára o programa com
 a mensagem do modelo.
 
+Os modelos da biblioteca cumprem os mesmos contratos. Um modelo teu grava os pesos com
+`checkpoint.save_tensors(path, nn.state(self))` e lê-os com `checkpoint.load_tensors(path)?`.
+
 ### `TrainResult` — resultado tipado
 
 `train` devolve um struct `TrainResult`, sempre com os mesmos campos. O que não se aplica é `nil`:

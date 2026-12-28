@@ -121,7 +121,7 @@ fn main() {
     print("loss final = ${r.loss}")            // loss final = 0.00006878...
 
     let out = model.generate(tok.encode("ayize "), max_tokens: 20, temperature: 0.0)
-    print("gerado = ${tok.decode(out.tokens)}")   // gerado = ayize treina llms. ayize t
+    print("gerado = ${tok.decode(out)}")   // gerado = ayize treina llms. ayize t
 }</code></pre>
         </div>
         <div class="callout note">

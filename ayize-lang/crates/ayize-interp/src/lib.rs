@@ -45,6 +45,7 @@ pub mod task_ctx;
 mod testrun;
 pub mod timing;
 mod train;
+mod weights;
 pub(crate) mod typing;
 pub(crate) mod typed_json;
 mod tensor_index;
@@ -2664,7 +2665,7 @@ mod tests {
                    fn vigia(go, feito) { let n = <- go  feito <- n + 1 } \
                    fn main() { let go = chan(1)  let feito = chan(1)  spawn vigia(go, feito) \
                      let g = gpt.new(8, 8, 8, 16, 2, 7) \
-                     go <- 1  let _t = g.train([1, 2, 3, 4, 1, 2, 3, 4], 2, 0.1) \
+                     go <- 1  let _t = train g { data: [1, 2, 3, 4, 1, 2, 3, 4], steps: 2, lr: 0.1 } \
                      let mut r = -1 \
                      select { case v = <- feito: { r = v } default: { r = 0 } } \
                      return r }";
