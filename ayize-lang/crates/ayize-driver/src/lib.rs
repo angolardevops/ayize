@@ -74,8 +74,8 @@ pub fn analyse_program(path: &std::path::Path, src: &str) -> Result<Vec<Diagnost
     analyse_with_imports(path, src, false)
 }
 
-/// Como [`analyse_program`], mais os `import` de módulos que não existem (E0426), procurados a partir de
-/// `path` como ao correr. As dependências do projecto têm de já estar resolvidas.
+/// Como [`analyse_program`], mais os `import` de módulos que não existem (E0426) ou que fecham um ciclo
+/// (E0427), procurados a partir de `path` como ao correr. As dependências do projecto têm de já estar resolvidas.
 pub fn analyse_file(path: &str, src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     analyse_with_imports(std::path::Path::new(path), src, true)
 }
@@ -92,10 +92,6 @@ fn analyse_with_imports(path: &std::path::Path, src: &str, imports: bool) -> Res
 /// Os módulos do utilizador que `prog` importa, directa ou indirectamente, com ele à cabeça. Um que não se
 /// consiga ler fica de fora: o erro é de quem o carrega.
 fn with_modules(prog: ayize_parser::ast::Program, src: &str, path: Option<&std::path::Path>) -> Vec<ayize_typeck::Source> {
-    let shown = |p: &std::path::Path| {
-        let here = std::env::current_dir().and_then(|d| d.canonicalize()).ok();
-        here.and_then(|d| p.strip_prefix(d).ok()).unwrap_or(p).display().to_string()
-    };
     let mut files: Vec<Option<std::path::PathBuf>> = vec![path.map(|p| p.canonicalize().unwrap_or(p.to_path_buf()))];
     let file = path.map(|p| p.display().to_string()).unwrap_or_default();
     let mut out = vec![ayize_typeck::Source { file, src: src.to_string(), prog, imports: Vec::new() }];
@@ -112,7 +108,7 @@ fn with_modules(prog: ayize_parser::ast::Program, src: &str, path: Option<&std::
                 let src = ayize_interp::sources::read(&found).ok()?;
                 let toks = ayize_lexer::tokenize(&src).ok()?;
                 let prog = Parser::new(toks).with_src(&src).parse_script().ok()?;
-                out.push(ayize_typeck::Source { file: shown(&found), src, prog, imports: Vec::new() });
+                out.push(ayize_typeck::Source { file: ayize_interp::shown_path(&found), src, prog, imports: Vec::new() });
                 files.push(Some(found));
                 Some(out.len() - 1)
             });
@@ -124,9 +120,42 @@ fn with_modules(prog: ayize_parser::ast::Program, src: &str, path: Option<&std::
     out
 }
 
+/// Os `import` da `main` (`sources[0]`) que não se conseguem carregar porque levam a um ciclo (E0427), com ela
+/// dentro ou não. Cada `import` dá um erro, no máximo, e um ciclo a que chegam dois só conta no primeiro.
+fn import_cycles(sources: &[ayize_typeck::Source]) -> Vec<Diagnostic> {
+    /// Segue os `import` do último ficheiro de `path`: o nome e os ficheiros do primeiro ciclo.
+    fn walk(sources: &[ayize_typeck::Source], path: &mut Vec<usize>, done: &mut [bool], found: &mut Option<String>) {
+        let Some(&at) = path.last() else { return };
+        for (_, name, unit) in &sources[at].imports {
+            let Some(unit) = *unit else { continue };
+            if let Some(i) = path.iter().position(|&u| u == unit) {
+                let cycle: Vec<String> = path[i..].iter().map(|&u| sources[u].file.clone()).collect();
+                found.get_or_insert_with(|| ayize_interp::circular_import_msg(name, &cycle));
+            } else if !done[unit] {
+                path.push(unit);
+                walk(sources, path, done, found);
+                path.pop();
+            }
+        }
+        done[at] = true;
+    }
+    let mut done = vec![false; sources.len()];
+    let mut diags = Vec::new();
+    for imp in &sources[0].prog.imports {
+        let Some((_, name, Some(unit))) = sources[0].imports.iter().find(|m| m.0 == imp.binding) else { continue };
+        let mut found = None;
+        if *unit == 0 {
+            found = Some(ayize_interp::circular_import_msg(name, std::slice::from_ref(&sources[0].file)));
+        } else if !done[*unit] {
+            walk(sources, &mut vec![0, *unit], &mut done, &mut found);
+        }
+        diags.extend(found.map(|msg| Diagnostic::error_span("E0427", msg, &imp.span)));
+    }
+    diags
+}
+
 /// O que não cumpre `@pure` (E0623). Um erro num módulo aponta para o `import` que o traz.
-fn purity(prog: ayize_parser::ast::Program, src: &str, path: Option<&std::path::Path>) -> Vec<Diagnostic> {
-    let sources = with_modules(prog, src, path);
+fn purity(sources: &[ayize_typeck::Source]) -> Vec<Diagnostic> {
     // Por que `import` da `main` se chega a cada ficheiro.
     let mut via: Vec<Option<usize>> = vec![None; sources.len()];
     let mut next: Vec<(usize, usize)> = sources[0]
@@ -142,7 +171,7 @@ fn purity(prog: ayize_parser::ast::Program, src: &str, path: Option<&std::path::
             next.extend(sources[unit].imports.iter().filter_map(|m| Some((i, m.2?))));
         }
     }
-    ayize_typeck::check_purity(&sources)
+    ayize_typeck::check_purity(sources)
         .into_iter()
         .map(|d| {
             let (span, msg) = match via[d.source] {
@@ -186,7 +215,8 @@ pub fn syntax_error(src: &str) -> Option<SyntaxError> {
     on_big_stack("analysis", move || Ok::<_, String>(parse(&s).err())).ok().flatten()
 }
 
-/// `path` é o ficheiro de `src`, para encontrar os módulos que importa. `imports`: um que não existe é E0426.
+/// `path` é o ficheiro de `src`, para encontrar os módulos que importa. `imports`: um que não existe é E0426, e um
+/// que fecha um ciclo é E0427.
 fn analyse_inner(src: &str, path: Option<&std::path::Path>, imports: bool) -> Result<Vec<Diagnostic>, DriverError> {
     let (toks, prog) = parse(src).map_err(|e| {
         let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, "<source>");
@@ -270,9 +300,13 @@ fn analyse_inner(src: &str, path: Option<&std::path::Path>, imports: bool) -> Re
         });
         diags.push(d);
     }
+    let sources = with_modules(prog, src, path);
+    if imports {
+        diags.extend(import_cycles(&sources));
+    }
     // Só com os nomes e os tipos certos: um valor de tipo desconhecido é outro erro, e a causa era a mesma.
     if !diags.iter().any(|d| d.is_error() && (d.code == "E0425" || d.code.starts_with("E05"))) {
-        diags.extend(purity(prog, src, path));
+        diags.extend(purity(&sources));
     }
     Ok(diags)
 }
@@ -707,7 +741,7 @@ mod tests {
         let src = "import gpt\n\
             fn main() {\n\
               let m = gpt.new(3, 8, 6, 16, 2, 1)\n\
-              let r = m.train([0, 1, 2, 0, 1, 2], 30, 0.02)\n\
+              let r = train m { data: [0, 1, 2, 0, 1, 2], steps: 30, lr: 0.02 }\n\
               let out = m.generate([0, 1], 4, 0.0, 0)\n\
               return out.len()\n\
             }";
@@ -1068,7 +1102,7 @@ mod tests {
              fn main() {{ \
                  let seq = [0, 1, 2, 0, 1, 2, 0, 1, 2] \
                  let m = gpt.new(3, 16, 9, 32, 2, 5) \
-                 m.train(seq, 200, 0.02) \
+                 train m {{ data: seq, steps: 200, lr: 0.02 }} \
                  m.save(\"{p}\") \
                  let fresh = gpt.new(3, 16, 9, 32, 2, 999) \
                  fresh.load(\"{p}\") \
@@ -1088,11 +1122,11 @@ mod tests {
             fn main() { \
                 let clf = gpt.classifier(4, 16, 3, 32, 2, 2, 7) \
                 let exemplos = [([0, 2, 2], 0), ([0, 3, 2], 0), ([1, 2, 2], 1), ([1, 3, 2], 1)] \
-                let r = clf.finetune(exemplos, 400, 0.02) \
+                let r = train clf { data: exemplos, steps: 400, lr: 0.02 } \
                 let model = gpt.new(4, 16, 8, 32, 2, 5) \
                 let ri = model.finetune_instructions([([0, 1], [2, 3])], 500, 0.02) \
                 let resp = model.generate([0, 1], 2, 0.0, 0) \
-                return [r[\"accuracy\"], clf.predict([1, 2, 2]), resp[2], resp[3]] \
+                return [r.accuracy, clf.predict([1, 2, 2]), resp[2], resp[3]] \
             }";
         // exatidão 1.0, predict=1, e a geração reproduz a resposta [2, 3]
         assert_eq!(

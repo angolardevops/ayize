@@ -49,18 +49,18 @@ fn main() {
     let f = "/tmp/az_conf85_lora.safetensors"
     let ids = [1, 2, 3, 4, 1, 2, 3, 4]
     g.lora(2, 4.0, 1)
-    g.train(ids, 5, 0.05)
+    train g { data: ids, steps: 5, lr: 0.05 }
     checkpoint.save(g, f)?
     let igual = gpt.new(8, 8, 8, 16, 2, 99)
-    let antes = igual.features(ids)
-    print(checkpoint.load(igual, f).is_err(), igual.features(ids) == antes)   // sem LoRA activo: erro, nada muda
+    let antes = igual.embed(ids)
+    print(checkpoint.load(igual, f).is_err(), igual.embed(ids) == antes)   // sem LoRA activo: erro, nada muda
     print(gpt.load(f, vocab_size: 8, seq_len: 8, embedding_dim: 8, hidden_dim: 16, heads: 2, layers: 1).is_err())
     igual.lora(3)
-    print(checkpoint.load(igual, f).is_err(), igual.features(ids) == antes)   // outro rank: erro, nada muda
+    print(checkpoint.load(igual, f).is_err(), igual.embed(ids) == antes)   // outro rank: erro, nada muda
     let novo = gpt.new(8, 8, 8, 16, 2, 99)
     novo.lora(2)
     checkpoint.load(novo, f)?
-    print(novo.features(ids) == g.features(ids))
+    print(novo.embed(ids) == g.embed(ids))
     fs.remove_file(f)?
 
     // as mensagens são em inglês, como as outras

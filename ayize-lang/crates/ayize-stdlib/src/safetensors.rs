@@ -8,9 +8,6 @@
 use crate::json::{self, Json};
 use crate::codes::{err, Code};
 
-/// Os metadados de um ficheiro (`__metadata__`), pela ordem do ficheiro.
-pub type Meta = Vec<(String, String)>;
-
 /// Um tensor: nome, dtype (ex.: "F32", "I64"), forma e os bytes em bruto.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TensorInfo {
@@ -20,19 +17,21 @@ pub struct TensorInfo {
     pub data: Vec<u8>,
 }
 
+/// O nome que o formato reserva para os metadados: um tensor não o pode ter.
+pub const METADATA: &str = "__metadata__";
+
 /// Serializa tensores para o formato safetensors.
 pub fn save(tensors: &[TensorInfo]) -> Vec<u8> {
-    save_meta(tensors, &[])
+    save_with(tensors, &[])
 }
 
-/// Serializa tensores e metadados (`__metadata__`, um objecto de strings, como o `safetensors`
-/// do Python exige). Sem metadados, o cabeçalho não leva a chave.
-pub fn save_meta(tensors: &[TensorInfo], meta: &[(String, String)]) -> Vec<u8> {
+/// [`save`], com metadados de texto no `__metadata__`.
+pub fn save_with(tensors: &[TensorInfo], meta: &[(String, String)]) -> Vec<u8> {
     let mut data: Vec<u8> = Vec::new();
     let mut header: Vec<(String, Json)> = Vec::new();
     if !meta.is_empty() {
-        let m = meta.iter().map(|(k, v)| (k.clone(), Json::Str(v.clone()))).collect();
-        header.push(("__metadata__".into(), Json::Object(m)));
+        let pairs = meta.iter().map(|(k, v)| (k.clone(), Json::Str(v.clone()))).collect();
+        header.push((METADATA.into(), Json::Object(pairs)));
     }
 
     for t in tensors {
@@ -63,12 +62,13 @@ pub fn save_meta(tensors: &[TensorInfo], meta: &[(String, String)]) -> Vec<u8> {
 
 /// Carrega tensores de bytes no formato safetensors.
 pub fn load(bytes: &[u8]) -> Result<Vec<TensorInfo>, String> {
-    load_meta(bytes).map(|(t, _)| t)
+    load_with(bytes).map(|(tensors, _)| tensors)
 }
 
-/// Carrega tensores e os metadados (`__metadata__`), pela ordem do ficheiro. Um valor de
-/// metadados que não seja uma string é E0563, como no `safetensors` do Python.
-pub fn load_meta(bytes: &[u8]) -> Result<(Vec<TensorInfo>, Meta), String> {
+/// Os tensores e os metadados, pela ordem do ficheiro. Só entram os metadados de texto, os únicos que o
+/// formato admite.
+#[allow(clippy::type_complexity)]
+pub fn load_with(bytes: &[u8]) -> Result<(Vec<TensorInfo>, Vec<(String, String)>), String> {
     if bytes.len() < 8 {
         return Err(err(Code::E0563, "safetensors file too short"));
     }
@@ -94,16 +94,12 @@ pub fn load_meta(bytes: &[u8]) -> Result<(Vec<TensorInfo>, Meta), String> {
     let mut out = Vec::new();
     let mut meta = Vec::new();
     for (name, info) in pairs {
-        if name == "__metadata__" {
-            // metadados opcionais, não são tensores
-            let Json::Object(kv) = info else {
-                return Err(err(Code::E0563, "`__metadata__` is not a JSON object"));
-            };
-            for (k, v) in kv {
-                match v {
-                    Json::Str(v) => meta.push((k, v)),
-                    _ => return Err(format!("{}: `__metadata__`: the value of '{k}' is not a string", Code::E0563.as_str())),
-                }
+        if name == METADATA {
+            if let Json::Object(pairs) = info {
+                meta.extend(pairs.into_iter().filter_map(|(k, v)| match v {
+                    Json::Str(s) => Some((k, s)),
+                    _ => None,
+                }));
             }
             continue;
         }
@@ -219,44 +215,39 @@ pub fn f16_to_f32(h: u16) -> f32 {
     }
 }
 
-/// `f32` → IEEE half (F16), arredondado ao mais próximo, empates para o par (como o
-/// `torch.Tensor.half()`). Acima de 65504 (depois de arredondar) é ±∞; NaN fica NaN.
-pub fn f32_to_f16(x: f32) -> u16 {
-    let b = x.to_bits();
-    let sign = ((b >> 16) & 0x8000) as u16;
-    let exp = ((b >> 23) & 0xff) as i32;
-    let mant = b & 0x7f_ffff;
-    if exp == 0xff {
-        return sign | 0x7c00 | if mant != 0 { 0x200 } else { 0 };
+/// `f64` → **F16**, arredondado ao mais próximo (empate para o par). `None` se um valor finito não couber.
+pub fn f64_to_f16(x: f64) -> Option<u16> {
+    let sign = if x.is_sign_negative() { 0x8000 } else { 0 };
+    if x.is_nan() {
+        return Some(sign | 0x7e00);
     }
-    let e = exp - 127 + 15;
-    if e >= 0x1f {
-        return sign | 0x7c00;
+    if x.is_infinite() {
+        return Some(sign | 0x7c00);
     }
-    let round = |half: u32, rem: u32, halfway: u32| if rem > halfway || (rem == halfway && half & 1 == 1) { half + 1 } else { half };
-    if e <= 0 {
-        // subnormal (ou zero) em F16: o valor em unidades de 2⁻²⁴
-        if e < -10 {
-            return sign;
-        }
-        let m = mant | 0x80_0000;
-        let shift = (14 - e) as u32;
-        let r = round(m >> shift, m & ((1 << shift) - 1), 1 << (shift - 1));
-        return sign | r as u16;
-    }
-    // um transporte do arredondamento passa para o expoente (e, no topo, dá ∞): é o correcto
-    let r = round(((e as u32) << 10) | (mant >> 13), mant & 0x1fff, 0x1000);
-    sign | r as u16
+    let a = x.abs();
+    // O expoente do menor normal é -14: abaixo dele o passo é fixo (subnormais).
+    let exp = ((a.to_bits() >> 52) as i32 - 1023).max(-14);
+    // Uma potência de 2: a divisão é exacta, e só o `round` arredonda.
+    let steps = (a / 2f64.powi(exp - 10)).round_ties_even() as i64;
+    // Um subnormal tem menos de 1024 passos. O transporte para o expoente seguinte sai certo da soma.
+    let bits = (i64::from(exp + 14) << 10) + steps;
+    (bits < 0x7c00).then_some(sign | bits as u16)
 }
 
-/// `f32` → bfloat16 (os 16 bits altos), arredondado ao mais próximo, empates para o par.
-pub fn f32_to_bf16(x: f32) -> u16 {
-    let b = x.to_bits();
+/// `f64` → **BF16**, arredondado ao mais próximo (empate para o par). `None` se um valor finito não couber.
+pub fn f64_to_bf16(x: f64) -> Option<u16> {
+    let sign = if x.is_sign_negative() { 0x8000 } else { 0 };
     if x.is_nan() {
-        return ((b >> 16) as u16) | 0x40;
+        return Some(sign | 0x7fc0);
     }
-    let lsb = (b >> 16) & 1;
-    (b.wrapping_add(0x7fff + lsb) >> 16) as u16
+    if x.is_infinite() {
+        return Some(sign | 0x7f80);
+    }
+    let a = x.abs();
+    let exp = ((a.to_bits() >> 52) as i32 - 1023).max(-126);
+    let steps = (a / 2f64.powi(exp - 7)).round_ties_even() as i64;
+    let bits = (i64::from(exp + 126) << 7) + steps;
+    (bits < 0x7f80).then_some(sign | bits as u16)
 }
 
 /// Bytes little-endian de **F16** (IEEE half) → `f64` (amplia, sem perda).
@@ -272,68 +263,47 @@ pub fn le_bytes_to_bf16(b: &[u8]) -> Vec<f64> {
 }
 
 #[cfg(test)]
-mod conversao_tests {
-    use super::*;
-
-    /// Todos os F16 que não são NaN voltam a si próprios, e o ponto médio entre dois vizinhos
-    /// vai para o que tem o bit baixo a 0 (empate para o par).
-    #[test]
-    fn f16_ida_e_volta_e_empates_para_o_par() {
-        for h in 0u16..=0xffff {
-            let x = f16_to_f32(h);
-            if x.is_nan() {
-                assert!(f32_to_f16(x) & 0x7c00 == 0x7c00 && f32_to_f16(x) & 0x3ff != 0);
-                continue;
-            }
-            assert_eq!(f32_to_f16(x), h, "{h:#06x} = {x}");
-            let next = h.wrapping_add(1);
-            let y = f16_to_f32(next);
-            if h & 0x7fff < 0x7bff && h & 0x8000 == next & 0x8000 && y.is_finite() {
-                let mid = ((x as f64 + y as f64) / 2.0) as f32; // exacto: dois F16 vizinhos cabem em f32
-                let want = if h & 1 == 0 { h } else { next };
-                assert_eq!(f32_to_f16(mid), want, "meio de {h:#06x} e {next:#06x}");
-            }
-        }
-        assert_eq!(f32_to_f16(65520.0), 0x7c00); // arredonda para cima, para lá de 65504: ∞
-        assert_eq!(f32_to_f16(65519.0), 0x7bff);
-        assert_eq!(f32_to_f16(1e-8), 0); // abaixo de metade do menor subnormal
-    }
-
-    #[test]
-    fn bf16_ida_e_volta_e_empates_para_o_par() {
-        for h in 0u16..=0xffff {
-            let x = f32::from_bits((h as u32) << 16);
-            if x.is_nan() {
-                assert!(f32::from_bits((f32_to_bf16(x) as u32) << 16).is_nan());
-                continue;
-            }
-            assert_eq!(f32_to_bf16(x), h);
-            let mid = f32::from_bits(((h as u32) << 16) | 0x8000);
-            if mid.is_finite() && h & 0x7f80 != 0x7f80 {
-                let want = if h & 1 == 0 { h } else { h.wrapping_add(1) };
-                assert_eq!(f32_to_bf16(mid), want, "meio a seguir a {h:#06x}");
-            }
-        }
-    }
-
-    #[test]
-    fn metadados_ida_e_volta_pela_ordem() {
-        let t = TensorInfo { name: "w".into(), dtype: "F64".into(), shape: vec![1], data: 1.5f64.to_le_bytes().to_vec() };
-        let meta = vec![("step".to_string(), "7".to_string()), ("a".to_string(), "x".to_string())];
-        let (ts, m) = load_meta(&save_meta(std::slice::from_ref(&t), &meta)).unwrap();
-        assert_eq!(ts, vec![t]);
-        assert_eq!(m, meta);
-        // um valor que não é string é recusado
-        let mau = br#"{"__metadata__":{"step":7}}"#;
-        let mut f = (mau.len() as u64).to_le_bytes().to_vec();
-        f.extend_from_slice(mau);
-        assert!(load_meta(&f).unwrap_err().contains("the value of 'step' is not a string"));
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Cada F16 e BF16 volta a si próprio, e o meio entre dois vizinhos vai para o par.
+    #[test]
+    fn f16_e_bf16_arredondam_ao_mais_proximo() {
+        let bf16 = |h: u16| f32::from_bits((h as u32) << 16) as f64;
+        for h in 0..0x7c00u16 {
+            let x = f16_to_f32(h) as f64;
+            assert_eq!(f64_to_f16(x), Some(h));
+            assert_eq!(f64_to_f16(-x), Some(h | 0x8000));
+            if h + 1 < 0x7c00 {
+                let half = (x + f16_to_f32(h + 1) as f64) / 2.0;
+                assert_eq!(f64_to_f16(half), Some(h + (h & 1)), "{h:#x}");
+                assert_eq!(f64_to_f16(half.next_up()), Some(h + 1), "{h:#x}");
+            }
+        }
+        for h in 0..0x7f80u16 {
+            assert_eq!(f64_to_bf16(bf16(h)), Some(h));
+            if h + 1 < 0x7f80 {
+                let half = (bf16(h) + bf16(h + 1)) / 2.0;
+                assert_eq!(f64_to_bf16(half), Some(h + (h & 1)), "{h:#x}");
+            }
+        }
+        // 65504 é o maior F16: 65519 ainda arredonda para ele, 65520 já não cabe.
+        assert_eq!(f64_to_f16(65519.0), Some(0x7bff));
+        assert_eq!(f64_to_f16(65520.0), None);
+        assert_eq!(f64_to_bf16(1e39), None);
+        assert_eq!(f64_to_f16(f64::INFINITY), Some(0x7c00));
+        assert!(f16_to_f32(f64_to_f16(f64::NAN).unwrap()).is_nan());
+        assert_eq!(f64_to_f16(1e-300), Some(0));
+    }
+
+    #[test]
+    fn os_metadados_voltam_pela_ordem() {
+        let meta = vec![("b".to_string(), "1".to_string()), ("a".to_string(), "\"x\"\n".to_string())];
+        let bytes = save_with(&[tensor("w", vec![1], &[1.0])], &meta);
+        let (tensors, got) = load_with(&bytes).unwrap();
+        assert_eq!((tensors.len(), got), (1, meta));
+        assert_eq!(load(&bytes).unwrap().len(), 1);
+    }
 
     fn tensor(name: &str, shape: Vec<usize>, vals: &[f32]) -> TensorInfo {
         TensorInfo {

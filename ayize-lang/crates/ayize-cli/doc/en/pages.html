@@ -2387,7 +2387,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="16"></pre>
 <p>The same seed gives the same sequence. That is what lets you repeat an experiment and get the same result.</p>
 </section>
-<section class="page" id="ai-native" data-src="0374390277bc010e">
+<section class="page" id="ai-native" data-src="f832f021e949941e">
 <p class="eyebrow">AI in the language</p>
 <h1>AI-native expressions</h1>
 <p class="lead"><code>train</code>, <code>infer</code> and <code>embed</code> are part of the grammar.</p>
@@ -2449,7 +2449,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 <pre data-n="3"></pre>
 <h2 id="ai-native-infer-inferencia-nativa-on"><span class="t-ai">infer</span> — native inference (<code>... on ...</code>)</h2>
-<p>The runtime dispatches to <code>.predict()</code> (Classifier) or, if there is none, to <code>.generate()</code> (Generator), according to the type of the model, with no manual cast. For generators, <code>infer</code> uses deterministic defaults: <code>max_tokens=64</code>, <code>temperature=0.0</code> (greedy), <code>seed=0</code>. For finer control, call <code>.generate(...)</code> directly. The input is always <em>token ids</em> (use <code>tok.encode(...)</code> for text). It works in <code>map</code> and in <code>|&gt;</code> pipelines.</p>
+<p>It calls the <code>predict</code> of a classifier and the <code>generate</code> of a generator. A model with both is ambiguous (<code>E0630</code>), unless the declared type promises only one of them, as in <code>fn f(m: Predictor)</code>. For generators, <code>infer</code> uses deterministic defaults: <code>max_tokens=64</code>, <code>temperature=0.0</code> (greedy), <code>seed=0</code>. For finer control, call <code>.generate(...)</code> directly. The input is always <em>token ids</em> (use <code>tok.encode(...)</code> for text). It works in <code>map</code> and in <code>|&gt;</code> pipelines.</p>
 <pre data-n="4"></pre>
 <p>A complete NLP pipeline: tokenize → infer → decode, all with <code>infer</code> and <code>|&gt;</code>:</p>
 <pre data-n="5"></pre>
@@ -2460,26 +2460,48 @@ task B:             reads 10                writes 11</code></pre>
 <p>To start from a file, load it first, where a read failure is handled with <code>?</code>: <code>let base = gpt.load(path, …)?</code>.</p>
 <p>A second <code>train</code> on a model with LoRA keeps training the adapters. There is no way yet to merge them into the base weights, so <code>gpt.full()</code> on a model with LoRA is an error. LoRA exists in <code>Gpt</code> and in the classifier (where the head is trained too), but not in <code>Llama</code>.</p>
 <h2 id="ai-native-embed-extracao-de-embeddings-on"><span class="t-ai">embed</span> — extracting embeddings (<code>... on ...</code>)</h2>
-<p>It dispatches to <code>.embed()</code> or, if there is none, to <code>.features()</code> (the features of the <strong>last token</strong>, the right choice for causal models). As with <code>infer</code>, the input is token ids.</p>
+<p>It calls the <code>embed</code> of the model. For a <code>Gpt</code> or a <code>Llama</code>, that is the vector of the <strong>last token</strong>, the right choice for causal models. As with <code>infer</code>, the input is token ids.</p>
 <pre data-n="8"></pre>
+<h2 id="ai-native-modelo-proprio">A model of your own: the contracts</h2>
+<p><code>train</code>, <code>infer</code> and <code>embed</code> accept any value with the right methods, not only the models of the library. Each contract says one thing a model can do, and a model satisfies only the ones that suit it. They are always visible, with no <code>import</code>.</p>
+<table>
+  <tr><th>Contract</th><th>Methods</th><th>Used with</th></tr>
+  <tr><td><code>Trainable</code></td><td><code>train(self, data, config)</code></td><td><code>train m { … }</code></td></tr>
+  <tr><td><code>Predictor</code></td><td><code>predict(self, input)</code></td><td><code>infer m on x</code></td></tr>
+  <tr><td><code>Generator</code></td><td><code>generate(self, prompt, max_tokens, temperature, seed)</code></td><td><code>infer m on ids</code></td></tr>
+  <tr><td><code>Embedder</code></td><td><code>embed(self, input)</code></td><td><code>embed m on x</code></td></tr>
+  <tr><td><code>Persistent</code></td><td><code>save(self, path)</code>, <code>load(self, path)</code>, <code>config(self)</code></td><td>a direct call; the weights are saved with <a href="#checkpoint-modelo-proprio"><code>checkpoint.save_tensors</code></a></td></tr>
+</table>
+<p>Having the methods, with that number of parameters, is enough. Writing <code>impl Predictor for M</code> is optional, and makes <code>ayize check</code> confirm it. A whole linear regression:</p>
+<pre data-n="9"></pre>
+<pre data-n="10"></pre>
+<p>The <code>train</code> block checks the options before it calls the model, and passes them in a <code>TrainConfig</code>:</p>
+<ul>
+<li><code>steps</code> and <code>epochs</code>: one of them is set, and the other is <code>nil</code>;</li>
+<li><code>lr</code>: <code>nil</code> if it was not written, and the model chooses;</li>
+<li><code>seed</code>: 1234 if it was not written;</li>
+<li><code>val</code>: the validation data, or <code>nil</code>.</li>
+</ul>
+<p>The model returns the value or a <code>Result</code>, as it prefers. Whoever uses <code>train</code>, <code>infer</code> or <code>embed</code> gets the value straight away, and an <code>Err</code> stops the program with the message of the model (<code>E0631</code>, if it carries no code). To handle it, call the method, or use <a href="#task-guard"><code>task.guard</code></a>. That is why swapping one model for another only changes the <code>import</code> and the constructor. <code>from:</code> and <code>method:</code> are only for the models of the library.</p>
+
 <h2 id="ai-native-named-arguments-aep-0026">Named arguments (AEP-0026)</h2>
 <p>Any call to a function, method or constructor accepts <code>label: value</code> instead of a position, and reads like a declarative configuration. You can mix positional arguments (first) and named ones.</p>
-<pre data-n="9"></pre>
+<pre data-n="11"></pre>
 <p>Named arguments are bound by the name of the parameter (in Ayize functions) or collected into a map available through <code>extract_kwargs</code> (in native functions of the standard library), so the existing positional API keeps working in full. They work in any function or method call; to build types and structs, use the literal <code>Name { field: value }</code>.</p>
-<pre data-n="10"></pre>
+<pre data-n="12"></pre>
 <h2 id="ai-native-cabecas-de-tarefa-e-o-dataset-semantico">Task heads and the semantic dataset</h2>
 <p>The base model and the task head are separate, so the same backbone can be reused:</p>
-<pre data-n="11"></pre>
+<pre data-n="13"></pre>
 <p><code>data.dataset([...])</code> and <code>data.example(input:, label:)</code> are semantic abstractions over lists: they say that the data is for supervised training. <code>data.example(input: v, label: l)</code> is equivalent to the tuple <code>(v, l)</code>.</p>
 <p class="note">The AI-native forms are typed sugar over the existing method API (<code>clf.train(...)</code>, <code>clf.predict(...)</code>). Calling the methods directly still works, unchanged.</p>
 <h2 id="ai-native-exemplo-completo-ponta-a-ponta">Complete example, end to end</h2>
 <p>Semantic dataset → model with named arguments → classification head → <code>train</code> → <code>infer</code> in batch. It runs exactly as written:</p>
-<pre data-n="12"></pre>
-<pre data-n="13"></pre>
+<pre data-n="14"></pre>
+<pre data-n="15"></pre>
 <p class="note">In short: <code class="t-ai">train model { ... }</code> takes a configuration block and returns a <code>TrainResult</code>; <code class="t-ai">infer model on input</code> and <code class="t-ai">embed model on input</code> use the word <code class="t-ai">on</code> to connect the model to the input and return the prediction or the vector. The runtime picks the right method (<code>.predict</code>/<code>.generate</code>/<code>.embed</code>) from the type of the head.</p>
 </section>
 
-<section class="page" id="llm" data-src="3ed64365e62cee1c">
+<section class="page" id="llm" data-src="5a90e611b99dda00">
 <p class="eyebrow">AI in the language</p>
 <h1>Building an LLM</h1>
 <p class="lead">The five stages of a language model, all from <code>.az</code>: text → tokenizer → training → generation → fine-tuning. Each piece has its real, <em>gradient-checked</em> implementation in the standard library.</p>
@@ -2506,7 +2528,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>Use <a href="#metrics"><code>metrics</code></a> to evaluate, <a href="#ai-native-ajuste-fino"><code>train</code> with <code>from:</code></a> to adapt and <a href="#checkpoint"><code>checkpoint</code></a>/<code>gpt.save</code> to persist. Modern architectures (RMSNorm + RoPE + SwiGLU) are in the <code>llama</code> module, with the same training and generation surface as <code>gpt</code> (AEP-0012).</p>
 </section>
 
-<section class="page" id="v03" data-src="ada8cfa530110470">
+<section class="page" id="v03" data-src="d7c7d17952f2c172">
 <p class="eyebrow">AI in the language</p>
 <h1>Declarations and annotations</h1>
 <p class="lead"><code>struct</code> and <code>impl</code>, <code>model</code>, the <code>@annotations</code>, and the forms that will leave the language.</p>
@@ -2526,7 +2548,7 @@ task B:             reads 10                writes 11</code></pre>
 <li>Neither <code>ayize build --native</code> nor <code>--jit</code> compiles them: the first refuses the program, the second runs it in the interpreter.</li>
 </ul>
 <h2 id="model-decl">model — declarative AI configuration</h2>
-<p><code>model</code> creates a configuration struct that you reach by name (the fields are read with <code>Name.field</code>). <strong>Today that is all it does</strong>: it does not generate <code>train</code>/<code>predict</code>/<code>save</code>/<code>load</code>. To train and infer, use the AI-native API of the standard library (<code>gpt.model(...)</code>, <code>train</code>, <code>infer</code>). <code>model</code> is <em>not</em> deprecated.</p>
+<p><code>model</code> creates a configuration struct that you reach by name (the fields are read with <code>Name.field</code>). <strong>Today that is all it does</strong>: it does not generate <code>train</code>/<code>predict</code>/<code>save</code>/<code>load</code>. To train and infer, use a model of the library (<code>gpt.model(...)</code>) or <a href="#ai-native-modelo-proprio">write your own</a>, in a <code>struct</code>. <code>model</code> is <em>not</em> deprecated.</p>
 <pre data-n="4"></pre>
 <h2 id="graph-decl">graph — <span class="dep">deprecated</span> (v0.4 → removed in v0.5)</h2>
 <div class="note warn">
@@ -2554,7 +2576,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="cli" data-src="0f081073326bc5c3">
+<section class="page" id="cli" data-src="0e3591e3d248b684">
 <p class="eyebrow">Tools</p>
 <h1>The ayize command</h1>
 <p class="lead">The whole toolchain is the <code>ayize</code> command.</p>
@@ -2567,6 +2589,7 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>ayize repl</code></td><td>interactive REPL (read-eval-print)</td></tr>
 <tr><td><code>ayize new &lt;folder&gt;</code></td><td>creates a new project; <code>ayize new .</code> uses the current folder</td></tr>
 <tr><td><code>ayize clean</code></td><td>deletes <code>build/</code> and <code>ayize_modules/</code>, which <code>ayize</code> creates again</td></tr>
+<tr><td><code>ayize ci</code></td><td>runs <code>fmt --check</code>, <code>lint</code> and <code>test</code>, with the lock fixed, and shows what failed (<a href="#cli-ci">checking everything</a>)</td></tr>
 <tr><td><code>ayize check</code></td><td>analyses without executing (errors, types, <code>import</code>) <a href="#cli-project">the whole project</a>, a folder or a file</td></tr>
 <tr><td><code>ayize fmt [--check]</code></td><td>formats, without loss (keeps comments, order and <code>+=</code>/<code>in</code>), <a href="#cli-project">the whole project</a>, a folder or a file; <code>--check</code> does not write</td></tr>
 <tr><td><code>ayize test</code></td><td>runs the tests of <code>src/</code> and <code>tests/</code>, or of the files and folders you ask for; <a href="#test-escolher"><code>--filter</code>, <code>--tag</code> and <code>--shard</code></a> choose the tests; <a href="#test-paralelo"><code>--jobs</code></a> says how many files run at the same time; <a href="#test-limites"><code>--timeout</code>, <code>--fail-fast</code>, <code>--retries</code> and <code>--watch</code></a>; <code>--leaks</code> fails the ones that leave cycles (E0584); <code>--procs N</code> runs the tasks on <a href="#procs">several cores</a>; <code>--allow-empty</code> accepts having no tests</td></tr>
@@ -2588,7 +2611,7 @@ task B:             reads 10                writes 11</code></pre>
 <h2 id="cli-project">The whole project</h2>
 <p>Without arguments, <code>ayize check</code>, <code>ayize lint</code> and <code>ayize fmt</code> look at every <code>.az</code> file in <code>src/</code> and <code>tests/</code>, including the ones no program imports. You can call them from any folder of the project. At the root of a <a href="#pkgs-workspaces">workspace</a>, they look at those of all the members. A file with errors does not stop the others, and the exit code is 1 if any has errors; warnings do not count.</p>
 <pre data-n="1"></pre>
-<p>Each <code>import</code> is looked up as in <code>run</code>: a module that does not exist is <a href="#E0426"><code>E0426</code></a>. For this, <code>check</code> and <code>lint</code> first resolve the <a href="#pkgs">dependencies</a> of the project. A name that the module does not have (<code>math.nothing()</code>) is only an error at run time.</p>
+<p>Each <code>import</code> is looked up as in <code>run</code>: a module that does not exist is <a href="#E0426"><code>E0426</code></a>, and one that ends up importing itself is <a href="#E0427"><code>E0427</code></a>. For this, <code>check</code> and <code>lint</code> first resolve the <a href="#pkgs">dependencies</a> of the project. A name that the module does not have (<code>math.nothing()</code>) is only an error at run time.</p>
 <p><strong><code>ayize fmt</code> rewrites the files.</strong> One with syntax errors stays as it was. <code>ayize fmt --check</code> does not write: it says which ones are not formatted and exits with 1.</p>
 <h3 id="cli-json">Output for tools</h3>
 <p>With <code>--format json</code>, <code>check</code> and <code>lint</code> write one object per line to stdout, and nothing else. The exit code is the same.</p>
@@ -2599,9 +2622,26 @@ task B:             reads 10                writes 11</code></pre>
 <li>The summary is always the last line. If it is missing, the command did not reach the end: the cause is on stderr.</li>
 <li><code>schema</code> only goes up when a field changes its meaning or disappears. New fields may appear.</li>
 </ul>
+<h2 id="cli-ci">Checking everything: ayize ci</h2>
+<p><code>ayize ci</code> runs <code>ayize fmt --check</code>, <code>ayize lint</code> and <code>ayize test</code>. It is the only command that a CI needs, and it is also useful before a commit:</p>
+<pre data-n="3"></pre>
+<ul>
+<li>The three steps always run, even if one fails. Only the detail of the ones that failed is shown, and the exit code is 1.</li>
+<li>The warnings of <code>lint</code> do not make it fail, and are not shown: to see them, call <code>ayize lint</code>.</li>
+<li>A project without tests fails, as in <code>ayize test</code>.</li>
+<li>It always uses <code>--locked</code>: it fails if <code>Ayize.lock</code> does not match <code>Ayize.toml</code>. It accepts <code>--offline</code> and, in a <a href="#pkgs-workspaces">workspace</a>, <code>-p</code>.</li>
+</ul>
+<h2 id="cli-extensions">Commands of your own</h2>
+<p>If <code>foo</code> is not a command of <code>ayize</code>, <code>ayize foo a b</code> runs the executable <code>ayize-foo</code> from the <code>PATH</code> with the arguments <code>a b</code>. It can be written in any language:</p>
+<pre data-n="4"></pre>
+<ul>
+<li>The output and the exit code are those of the extension. The <code>AYIZE</code> variable holds the path of the <code>ayize</code> that called it.</li>
+<li>The commands of <code>ayize</code> always win.</li>
+<li>Only the folders of the <code>PATH</code> with an absolute path count. Downloading a project or a dependency does not add commands.</li>
+</ul>
 <h2 id="build-target">Building for another platform</h2>
 <p><code>ayize build</code> joins the program to a <em>runtime</em>: <code>ayize</code> itself. With the runtime of another target, the executable runs there, with nothing else to install:</p>
-<pre data-n="3"></pre>
+<pre data-n="5"></pre>
 <p><strong>No packages have been published yet:</strong> until the first release that brings them, <code>toolchain add</code> gives an error.</p>
 <p>The targets are <code>linux-x64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x64</code>, <code>windows-x64</code> and <code>wasm</code>. The README shows which ones the CI builds and runs successfully.</p>
 <ul>
@@ -2613,13 +2653,13 @@ task B:             reads 10                writes 11</code></pre>
 </ul>
 <h2 id="build-native">Native binary</h2>
 <p><code>ayize build --native</code> needs an <code>ayize</code> with the LLVM backend and the runtime static libraries, which the native installation (<code>tools/release/install-native.sh</code>) puts in <code>~/.ayize/lib/&lt;triple&gt;/</code>. LLVM is inside the binary, so the machine that compiles only needs a C linker (<code>cc</code>), and the one that runs the resulting binary needs nothing. If a piece is missing, <code>ayize doctor</code> says which one and how to fix it:</p>
-<pre data-n="4"></pre>
-<p>By default, the binary runs on any machine with the same architecture. With <code>--cpu=native</code> it uses the instructions of the CPU where it is compiled: numeric code may get faster, but the binary may not start on an older CPU.</p>
-<pre data-n="5"></pre>
-<p>It also builds for another platform, with that platform's libraries. For Linux no linker is needed: <code>ayize</code> brings its own. For macOS you need a Mac, because of Apple's SDK. For Windows it does not generate native code yet: use <a href="#build-target"><code>build --target</code></a> without <code>--native</code>, as for <code>wasm</code>.</p>
 <pre data-n="6"></pre>
-<p>The native build is <strong>reproducible</strong>: with the same <code>ayize</code>, the same linker and (on macOS) the same SDK, the same code gives the same file, byte for byte, whatever the folder and the name in <code>-o</code>. So whoever receives a binary can compile it again and compare the hash:</p>
+<p>By default, the binary runs on any machine with the same architecture. With <code>--cpu=native</code> it uses the instructions of the CPU where it is compiled: numeric code may get faster, but the binary may not start on an older CPU.</p>
 <pre data-n="7"></pre>
+<p>It also builds for another platform, with that platform's libraries. For Linux no linker is needed: <code>ayize</code> brings its own. For macOS you need a Mac, because of Apple's SDK. For Windows it does not generate native code yet: use <a href="#build-target"><code>build --target</code></a> without <code>--native</code>, as for <code>wasm</code>.</p>
+<pre data-n="8"></pre>
+<p>The native build is <strong>reproducible</strong>: with the same <code>ayize</code>, the same linker and (on macOS) the same SDK, the same code gives the same file, byte for byte, whatever the folder and the name in <code>-o</code>. So whoever receives a binary can compile it again and compare the hash:</p>
+<pre data-n="9"></pre>
 </section>
 
 <section class="page" id="testing" data-src="5e9d9d29068cd8ff">
@@ -2762,7 +2802,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>The instants <code>task.spawn</code> and <code>task.end</code> mark the start and the end of tasks, with the error of the ones that failed. To mark parts of your own program, use <a href="#trace-mod"><code>trace.span</code></a>. The trace keeps the first 524,288 events and says how many were left out. It cannot be combined with <code>--jit</code>. A <code>task.guard</code> marks an error that it contained.</p>
 </section>
 
-<section class="page" id="pkgs" data-src="5bbfbf13a14d308d">
+<section class="page" id="pkgs" data-src="2f663a08319770f5">
 <p class="eyebrow">Tools</p>
 <h1>Packages</h1>
 <p class="lead">A dependency is a git repository, pinned by the commit and by the hash of its content.</p>
@@ -2771,7 +2811,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>The <code>tag</code> is a <strong>minimum</strong> version. If several packages ask for the same one, the highest of the versions asked for is used, never one that nobody asked for. Different majors are incompatible and give an error, with the path to each request; in <code>0.x</code>, so does a different minor. <code>ayize update</code> raises the minimums in <code>Ayize.toml</code>:</p>
 <pre data-n="2"></pre>
 <p>On every resolution the checksum is computed again; if the cache or a copy in <code>vendor/</code> changed after the lock, <code>run</code> refuses with <code>checksum mismatch for dependency …</code>. After <code>ayize vendor</code>, with the lock present, dependencies are resolved from the copies without calling <code>git</code>.</p>
-<p>Two flags turn this into a requirement, in <code>run</code>, <code>test</code>, <code>check</code>, <code>lint</code>, <code>build</code>, <code>install</code>, <code>vendor</code>, <code>tree</code> and <code>bench</code>. With <code>--offline</code>, ayize does not use the network for dependencies, and fails if a commit is missing from both <code>vendor/</code> and the cache. With <code>--locked</code>, it fails if <code>Ayize.lock</code> does not exist or does not match <code>Ayize.toml</code>, instead of updating it. In CI, use <code>--locked</code>:</p>
+<p>Two flags turn this into a requirement, in <code>run</code>, <code>test</code>, <code>check</code>, <code>lint</code>, <code>build</code>, <code>install</code>, <code>vendor</code>, <code>tree</code> and <code>bench</code>. With <code>--offline</code>, ayize does not use the network for dependencies, and fails if a commit is missing from both <code>vendor/</code> and the cache. With <code>--locked</code>, it fails if <code>Ayize.lock</code> does not exist or does not match <code>Ayize.toml</code>, instead of updating it. In CI, use <code>--locked</code>, or <a href="#cli-ci"><code>ayize ci</code></a>, which already does it:</p>
 <pre data-n="3"></pre>
 <p>Neither of them stops your program from using the network.</p>
 <h2 id="pkgs-workspaces">Workspaces</h2>
@@ -2782,7 +2822,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>There is a single <code>Ayize.lock</code> and a single <code>vendor/</code>, at the root, and each dependency has the same version in all the members. If two of them ask for incompatible versions, it is an error, with the name of who asks for each one.</p>
 <pre data-n="6"></pre>
 <ul>
-<li>At the root, <code>check</code>, <code>lint</code>, <code>fmt</code>, <code>test</code> and <code>update</code> work on all the members, and <code>run</code> and <code>build</code> on the only one that is a program. With several programs, choose one with <code>-p</code>.</li>
+<li>At the root, <code>check</code>, <code>lint</code>, <code>fmt</code>, <code>test</code>, <code>ci</code> and <code>update</code> work on all the members, and <code>run</code> and <code>build</code> on the only one that is a program. With several programs, choose one with <code>-p</code>.</li>
 <li>In the <code>test</code> of the root, <code>--filter</code> and <code>--tag</code> only fail if they choose no test in any member, <code>--fail-fast</code> stops at the first member that fails, and <code>--watch</code> watches all of them.</li>
 <li>In the folder of a member, each command works on that member. <code>add</code> and <code>remove</code> change its <code>Ayize.toml</code>, or that of the <code>-p</code> one.</li>
 <li>A member only imports the dependencies that it declares, and the <code>[ffi] allow</code> of one does not authorise the others.</li>
@@ -2876,7 +2916,7 @@ task B:             reads 10                writes 11</code></pre>
 </div>
 </section>
 
-<section class="page" id="gpt" data-src="f08e019320ae2e5e">
+<section class="page" id="gpt" data-src="9a923481f75942b0">
 <p class="eyebrow">Library · models and training</p>
 <h1>gpt</h1>
 <p class="lead">An N-block transformer, with training, generation, classification, embeddings and LoRA.</p>
@@ -2896,26 +2936,29 @@ task B:             reads 10                writes 11</code></pre>
 <h3 id="gpt-metodos-de-gpt">Methods of <code>Gpt</code></h3>
 <table>
   <tr><th>Method</th><th>Signature</th><th>Description</th></tr>
-  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:?, …) → TrainResult</code></td><td>the keys of <a href="#ai-native-chaves"><code>train g { … }</code></a>. The positional form, <code>train(ids, steps, lr)</code>, trains the next token on the windows of <a href="#data-loader"><code>data.loader(ids, seq_len: block_size)</code></a>, one per step, and returns a map <code>{first, last}</code></td></tr>
+  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:?, …) → TrainResult</code></td><td>the keys of <a href="#ai-native-chaves"><code>train g { … }</code></a>. It also takes <code>(data, config)</code>, with a <code>TrainConfig</code></td></tr>
   <tr><td><code>finetune</code></td><td><code>(data:, …) → TrainResult</code></td><td>the same as <code>train</code> with names</td></tr>
   <tr><td><code>finetune_instructions</code></td><td><code>(pairs, steps, lr) → map</code></td><td>instruction tuning (masked loss). Each pair has to fit in the context, <code>prompt + response &lt;= block_size + 1</code> tokens; one that does not fit is <code>E0534</code></td></tr>
-  <tr><td><code>generate</code></td><td><code>(prompt: list[int], max_tokens: int, temperature:?, seed:?) → GenerationResult</code></td><td><code>.tokens, .length</code>; without names, <code>generate(ids, n, temperature, seed)</code> returns only the list of ids</td></tr>
+  <tr><td><code>generate</code></td><td><code>(prompt: list[int], max_tokens: int, temperature:?, seed:?) → list[int]</code></td><td><strong>The ids</strong>, starting with those of the prompt. <code>temperature</code> defaults to 1.0 (0.0 always picks the most likely one) and <code>seed</code> to 0</td></tr>
   <tr><td><code>generate_text</code></td><td><code>(prompt: str, max_tokens: int, temperature:?, seed:?) → string</code></td><td>only the generated text, without the prompt</td></tr>
-  <tr><td><code>features</code></td><td><code>(ids: list[int]) → list[float]</code></td><td>embedding vector of the last token</td></tr>
+  <tr><td><code>embed</code></td><td><code>(ids: list[int]) → list[float]</code></td><td>the vector of the last token. It is what <code>embed g on ids</code> calls</td></tr>
   <tr><td><code>chat</code></td><td><code>(system:?) → ChatSession</code></td><td>conversation session with history</td></tr>
   <tr><td><code>classifier</code></td><td><code>(num_classes:) → Classifier</code></td><td>classification head</td></tr>
   <tr><td><code>generator</code> / <code>embedder</code></td><td><code>() → Gpt</code></td><td>copies the model with its weights (for generation/embedding)</td></tr>
   <tr><td><code>lora</code></td><td><code>(rank, alpha:?, seed:?) → bool</code></td><td>enables LoRA in all N blocks. With LoRA already active, the same configuration keeps the adapters; another one is <code>E0534</code></td></tr>
-  <tr><td><code>save</code> / <code>load</code></td><td><code>(path) → nil</code></td><td>safetensors checkpoint</td></tr>
+  <tr><td><code>save</code> / <code>load</code></td><td><code>(path: string) → Result&lt;()&gt;</code></td><td>the weights in safetensors, with the architecture. <code>load</code> refuses a file of another one (<code>E0562</code>) and leaves the model as it was</td></tr>
+  <tr><td><code>config</code></td><td><code>() → map[string, int]</code></td><td>the arguments of the constructor, without the <code>seed</code></td></tr>
   <tr><td><code>n_layers</code> / <code>layers</code></td><td><code>() → int</code></td><td>number of transformer blocks</td></tr>
   <tr><td><code>vocab</code> / <code>heads</code> / <code>block_size</code> / <code>embedding_dim</code></td><td><code>() → int</code></td><td>architecture parameters</td></tr>
 </table>
 <h3 id="gpt-metodos-de-classifier">Methods of <code>Classifier</code></h3>
 <table>
   <tr><th>Method</th><th>Signature</th><th>Description</th></tr>
-  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:?, …) → TrainResult</code></td><td>the keys of <a href="#ai-native-chaves"><code>train clf { … }</code></a>; <code>data</code> is a list of <code>(ids, label)</code> or a Dataset</td></tr>
-  <tr><td><code>finetune</code></td><td><code>(examples, steps, lr) → map</code></td><td>positional API (compat.) → <code>{first,last,accuracy}</code>. With names it is the same as <code>train</code></td></tr>
+  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:?, …) → TrainResult</code></td><td>the keys of <a href="#ai-native-chaves"><code>train clf { … }</code></a>; <code>data</code> is a list of <code>(ids, label)</code> or a Dataset. It also takes <code>(data, config)</code></td></tr>
+  <tr><td><code>finetune</code></td><td><code>(data:, …) → TrainResult</code></td><td>the same as <code>train</code> with names</td></tr>
   <tr><td><code>predict</code></td><td><code>(ids: list[int]) → int</code></td><td>predicted class</td></tr>
+  <tr><td><code>save</code> / <code>load</code></td><td><code>(path: string) → Result&lt;()&gt;</code></td><td>as in <code>Gpt</code>. The LoRA of the file, if there is one, becomes active</td></tr>
+  <tr><td><code>config</code></td><td><code>() → map[string, int]</code></td><td>the arguments of the constructor, without the <code>seed</code></td></tr>
 </table>
 <h3 id="gpt-exemplo-transformer-multi-camada-v0-3">Example — multi-layer transformer (v0.3)</h3>
 <pre data-n="1"></pre>
@@ -2924,7 +2967,7 @@ task B:             reads 10                writes 11</code></pre>
 <p class="note">The same operations can be written in AI-native form: <code>train clf { data: ds, epochs: 400, lr: 0.02 }</code> instead of <code>clf.train(...)</code>, and <code>infer clf on [1, 2, 2]</code> instead of <code>clf.predict(...)</code>. See <a href="#ai-native">AI-native expressions</a>.</p>
 </section>
 
-<section class="page" id="llama" data-src="f9231dbbc55ef099">
+<section class="page" id="llama" data-src="a34725cb9babf757">
 <p class="eyebrow">Library · models and training</p>
 <h1>llama</h1>
 <p class="lead">Modern architecture (Llama/Mistral): <strong>RMSNorm + RoPE + SwiGLU</strong>, GQA, N layers (AEP-0012). The same training and generation surface as <code>gpt</code>.</p>
@@ -2933,7 +2976,17 @@ task B:             reads 10                writes 11</code></pre>
   <tr><th>Function</th><th>Description</th></tr>
   <tr><td><code>llama.new(vocab, d, block_size, hidden, n_heads, n_kv_heads, n_layers, seed)</code></td><td>builds a Llama (<code>n_kv_heads ≤ n_heads</code>)</td></tr>
 </table>
-<p><code>Llama</code>: <code>train(ids, steps, lr)</code> (with the windows of <code>gpt</code>), <code>generate(prompt, n_new, temp, seed)</code>, <code>save(path)</code>/<code>load(path)</code>, <code>load_hf(path)</code> (a real HuggingFace checkpoint).</p>
+<h3 id="llama-metodos">Methods of <code>Llama</code></h3>
+<table>
+  <tr><th>Method</th><th>Signature</th><th>Description</th></tr>
+  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:?, …) → TrainResult</code></td><td>the same training as <a href="#gpt">gpt</a>, without LoRA</td></tr>
+  <tr><td><code>generate</code></td><td><code>(prompt: list[int], max_tokens: int, temperature:?, seed:?) → list[int]</code></td><td><strong>The ids</strong>, starting with those of the prompt. <code>temperature</code> defaults to 1.0 (0.0 always picks the most likely one) and <code>seed</code> to 0</td></tr>
+  <tr><td><code>embed</code></td><td><code>(ids: list[int]) → list[float]</code></td><td>the vector of the last token. It is what <code>embed m on ids</code> calls</td></tr>
+  <tr><td><code>save</code> / <code>load</code></td><td><code>(path: string) → Result&lt;()&gt;</code></td><td>the weights in safetensors, with the architecture. <code>load</code> refuses a file of another one (<code>E0562</code>) and leaves the model as it was</td></tr>
+  <tr><td><code>load_hf</code></td><td><code>(path: string) → Result&lt;()&gt;</code></td><td>reads a Llama model from HuggingFace</td></tr>
+  <tr><td><code>config</code></td><td><code>() → map[string, int]</code></td><td>the arguments of the constructor, without the <code>seed</code></td></tr>
+  <tr><td><code>block_size</code> / <code>vocab</code></td><td><code>() → int</code></td><td>the size of the context and of the vocabulary</td></tr>
+</table>
 <pre data-n="1"></pre>
 </section>
 
@@ -3187,7 +3240,7 @@ given by name.</p>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="checkpoint" data-src="70ed475494ee12f8">
+<section class="page" id="checkpoint" data-src="">
 <p class="eyebrow">Library · models and training</p>
 <h1>checkpoint</h1>
 <p class="lead">Saves and restores the training state (weights + metadata) on disk.</p>
@@ -3197,26 +3250,21 @@ given by name.</p>
   <tr><td><code>checkpoint.save</code></td><td><code>(model, path: string) -&gt; Result&lt;nil&gt;</code></td><td>writes the model (safetensors), with the LoRA adapters if they are active</td></tr>
   <tr><td><code>checkpoint.load</code></td><td><code>(model, path: string) -&gt; Result&lt;nil&gt;</code></td><td>restores the weights; a file with adapters requires <code>.lora(rank)</code> first</td></tr>
   <tr><td><code>checkpoint.info</code></td><td><code>(path: string) -&gt; Result&lt;CheckpointInfo&gt;</code></td><td>metadata: <code>bytes</code>, <code>path</code> and the number of <code>tensors</code></td></tr>
-  <tr><td><code>checkpoint.save_tensors</code></td><td><code>(path: string, tensors: map[string, Tensor | Var], meta: map[string, string] = {}, dtype: string = "f64") -&gt; Result&lt;nil&gt;</code></td><td>writes named tensors, in the order of the map; for a <code>Var</code> it writes the value, not the gradient</td></tr>
-  <tr><td><code>checkpoint.load_tensors</code></td><td><code>(path: string) -&gt; Result&lt;(map[string, Tensor], map[string, string])&gt;</code></td><td>reads the tensors and the metadata, in file order, as <code>f64</code></td></tr>
+  <tr><td><code>checkpoint.save_tensors</code></td><td><code>(path, tensors, meta:?, dtype:?) -&gt; Result&lt;()&gt;</code></td><td>writes a map of <code>Tensor</code> or <code>Var</code>, such as <code>nn.state(m)</code>, and texts in <code>meta</code></td></tr>
+  <tr><td><code>checkpoint.load_tensors</code></td><td><code>(path) -&gt; Result&lt;(map[string, Tensor], map[string, string])&gt;</code></td><td>reads the tensors and the texts, in the order of the file</td></tr>
 </table>
 <pre data-n="1"></pre>
-<h3 id="checkpoint-tensores">Named tensors: a model in a <code>struct</code> and the optimizer</h3>
-<p><code>checkpoint.save</code> writes a <code>Gpt</code>. For a model written as a <code>struct</code>, you write
-<code>nn.state(m)</code> and <code>opt.state()</code> with <code>checkpoint.save_tensors</code>, and resume
-with <code>nn.load_params</code> and <code>opt.load_state</code>. The file is <em>safetensors</em>: the names
-are the keys, <code>meta</code> goes into <code>__metadata__</code> (strings only, as the format requires) and
-the write is atomic.</p>
-<ul>
-<li><code>dtype: "f64"</code>, the default, writes the numbers as they are: a resumed training gives the same
-weights bit for bit.</li>
-<li><code>"f32"</code>, <code>"bf16"</code> and <code>"f16"</code> are for exporting. They round to nearest, with
-ties to even; the 16-bit ones go through <code>f32</code> first, like PyTorch's <code>.half()</code> from a
-<code>float64</code>. Any other value is <code>E0562</code>.</li>
-<li>Reading accepts all four and returns everything as <code>f64</code>. A missing file is an
-<code>Err</code> with <code>E0536</code>; a damaged file, <code>E0563</code>.</li>
-</ul>
+<h3 id="checkpoint-modelo-proprio">Saving a model of your own</h3>
+<p><code>checkpoint.save</code> and <code>checkpoint.load</code> are only for a <code>Gpt</code>. A model written as a <code>struct</code> saves its parameters with <code>save_tensors</code>:</p>
 <pre data-n="2"></pre>
+<pre data-n="3"></pre>
+<p>The format is safetensors: it holds only numbers and text, so reading a file runs no code. The <code>dtype</code> is <code>"f64"</code> by default, and loses nothing. <code>"f32"</code>, <code>"bf16"</code> and <code>"f16"</code> are for exporting: they round, and a value that does not fit is <code>E0562</code>. Reading accepts all four. For a <code>Var</code>, the value is saved, without the gradient.</p>
+<p id="checkpoint-tensores">To resume training, you also save the optimizer's state: <code>opt.state()</code>
+is a map of tensors, and goes into another file with the same <code>save_tensors</code>. When resuming,
+<code>nn.load_params</code> restores the weights and <code>opt.load_state</code> restores the moments and the
+step count. In <code>"f64"</code>, training continues with the same numbers, bit for bit, as if it had never
+stopped.</p>
+<pre data-n="4"></pre>
 </section>
 
 <section class="page" id="gguf" data-src="ebf0cf094f5d8803">
@@ -3308,7 +3356,7 @@ ties to even; the 16-bit ones go through <code>f32</code> first, like PyTorch's 
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="data" data-src="c73632649d1329b8">
+<section class="page" id="data" data-src="afafdf24f7177add">
 <p class="eyebrow">Library · data</p>
 <h1>data</h1>
 <p class="lead">A semantic layer for training (<code>dataset</code>/<code>example</code>) and a columnar mini-<em>DataFrame</em> (<code>Frame</code>) for tabular data.</p>
@@ -3365,7 +3413,7 @@ missing).</p>
   <tr><td><code>len()</code> · <code>examples()</code></td><td>batches per epoch / examples (windows) per epoch</td></tr>
   <tr><td><code>seq_len()</code> · <code>batch_size()</code></td><td>the options it was created with</td></tr>
 </table>
-<p>The positional form <code>g.train(ids, steps, lr)</code> of the <a href="#gpt">GPT</a> trains on the windows
+<p><code>train g { data: ids, … }</code>, with a <a href="#gpt">GPT</a>, trains on the windows
 of <code>data.loader(ids, seq_len: g.block_size)</code>, one per step and in order, so it learns the whole
 corpus and not only its end.</p>
 <h3 id="data-metodos-de-dataset">Methods of <code>Dataset</code></h3>
@@ -4565,7 +4613,7 @@ corpus and not only its end.</p>
 <p class="note">Note: <code>model</code> is <strong>not</strong> deprecated. It stays as a configuration struct that you reach by name (the way to give it real AI semantics is left for later).</p>
 </section>
 
-<section class="page" id="error-codes" data-src="42bd980de227dcc8">
+<section class="page" id="error-codes" data-src="a1f37d9d44bffd22">
 <p class="eyebrow">Reference</p>
 <h1>Error codes</h1>
 <p class="lead">Each error has a code, and the message points at the cause. This is a selection of the most common ones.</p>
@@ -4578,6 +4626,7 @@ corpus and not only its end.</p>
   <tr id="E0317"><td><code>E0317</code></td><td>not every path returns (a function with a declared return type)</td></tr>
   <tr id="E0425"><td><code>E0425</code></td><td>a name is used that does not exist in the scope (with a suggestion, if there is a similar one)</td></tr>
   <tr id="E0426"><td><code>E0426</code></td><td>reassigning/using an undeclared name (or an unavailable module)</td></tr>
+  <tr id="E0427"><td><code>E0427</code></td><td>circular <code>import</code>: the message shows the path (<code>a.az -&gt; b.az -&gt; a.az</code>). A file with the name of the module it wants to import imports itself, because the one next to it is found first: rename it</td></tr>
   <tr id="E0431"><td><code>E0431</code></td><td>local variable never used (use the <code>_</code> prefix)</td></tr>
   <tr id="E0432"><td><code>E0432</code></td><td><code>import</code> never used</td></tr>
   <tr id="E0433"><td><code>E0433</code></td><td>the value of an expression is computed and never used (for example, <code>fn f(x) { x * 2 }</code>, without <code>return</code> or <code>-&gt; int</code>)</td></tr>
@@ -4624,6 +4673,8 @@ corpus and not only its end.</p>
   <tr id="E0624"><td><code>E0624</code></td><td>a pattern that may not match in a <code>let</code>, parameter, <code>for</code> or comprehension: use <code>match</code></td></tr>
   <tr id="E0625"><td><code>E0625</code></td><td>the names of a pattern: repeated, or different (name or type) between the alternatives of <code>|</code></td></tr>
   <tr id="E0629"><td><code>E0629</code></td><td>invalid <code>const</code>: the value is not constant (a list, a call), the name is bound again in a <code>let</code>, parameter or <code>for</code>, it depends on itself, or it is a <code>float</code> in a <code>match</code> pattern (see <a href="#const">Constants</a>)</td></tr>
+  <tr id="E0630"><td><code>E0630</code></td><td>an <code>infer</code> on a model that has both <code>predict</code> and <code>generate</code>: which one to call is not known. Call the method, or declare the type of the model: <code>m: Predictor</code> or <code>m: Generator</code></td></tr>
+  <tr id="E0631"><td><code>E0631</code></td><td>the <code>train</code>, <code>predict</code>, <code>generate</code> or <code>embed</code> of a model returned an <code>Err</code> with no code. The message is the one of the model; to handle the error, call the method or use <code>task.guard</code></td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>warning: record <code>type</code> is deprecated; <code>ayize fix</code> rewrites it into <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>warning: <code>graph</code>, <code>dataset</code> or <code>checkpoint</code>, <a href="#keywords-deprecated">deprecated</a></td></tr>
   <tr id="W0024"><td><code>W0024</code></td><td>warning: a <code>let mut</code> with a known type is reassigned with another known type (<code>let mut x = 0</code> and then <code>x = "s"</code>); declare <code>let mut x: dyn</code> if it is on purpose</td></tr>
@@ -5046,7 +5097,7 @@ corpus and not only its end.</p>
 </table>
 </section>
 
-<section class="page" id="aeps" data-src="acf0e758ea7b7ecb">
+<section class="page" id="aeps" data-src="5f924851e61d39e1">
 <p class="eyebrow">Reference</p>
 <h1>AEPs: evolution proposals</h1>
 <p class="lead">The <strong>AEPs</strong> are the design documents of Ayize, the equivalent of the PEP (Python) or the JEP (Java). They are written in Portuguese; the titles are translated here. <em>Standards Track</em> follows the <strong>spec-first</strong> rule: spec + reference implementation + tests before moving to <code>Final</code>.</p>
@@ -5122,6 +5173,7 @@ corpus and not only its end.</p>
   <tr id="aep-65"><td>65</td><td>Networking and cryptography, phase 4: <code>packet</code> module, raw sockets and TUN/TAP</td><td>Accepted</td></tr>
   <tr id="aep-67"><td>67</td><td>Toolchain fixes: minimal versions, <code>ayize test</code> without <code>main()</code> and the end of the <code>deploy</code>/<code>serve</code> descriptors</td><td>Accepted</td></tr>
   <tr id="aep-68"><td>68</td><td>Managing a project: <code>remove</code>, <code>clean</code>, <code>--offline</code>, <code>--locked</code>, workspaces and <code>ayize ci</code></td><td>Accepted</td></tr>
+  <tr id="aep-69"><td>69</td><td>Model contract: a model written in Ayize is used like a builtin, and <code>ayize test --model</code></td><td>Accepted</td></tr>
   <tr id="aep-72"><td>72</td><td>Operators between columns, <code>df["column"]</code> and <code>Lazy</code> with the same code</td><td>Accepted</td></tr>
   <tr id="aep-73"><td>73</td><td>Tests: annotations with arguments, assertions that show the values, and snapshots</td><td>Accepted</td></tr>
 </table>

@@ -1034,16 +1034,17 @@ Modelo estilo nanoGPT: treina, gera, faz *fine-tune* e classifica, tudo de `.az`
 
 | Método | Descrição |
 |---|---|
-| `g.train(ids: list[int], steps: int, lr: float) -> Result<map>` | treino *next-token* → `{first, last}` (perda). Um corpus maior do que `block_size + 1` tokens é partido em janelas, e cada passo treina na seguinte, em ciclo; `last` é a média da última volta ao corpus. `lr <= 0` (ou não finito), `steps = 0` e menos de 2 ids são E0534 |
-| `g.train(data:, epochs: ou steps:, lr?:, from?:, method?:, val?:, seed?:) -> TrainResult` | o mesmo que `train g { ... }` ([LANGUAGE.md](LANGUAGE.md)); serve também o `Llama` (sem LoRA) e o `Classifier` |
-| `g.generate(prompt_ids: list[int], n_new: int, temperature: float, seed: int) -> Result<list[int]>` | gera tokens (prompt + novos) |
+| `g.train(data:, epochs: ou steps:, lr?:, from?:, method?:, val?:, seed?:) -> TrainResult` | o mesmo que `train g { ... }` ([LANGUAGE.md](LANGUAGE.md)); serve também o `Llama` (sem LoRA) e o `Classifier`. Um corpus maior do que `block_size + 1` tokens é partido em janelas, e cada passo treina na seguinte, em ciclo |
+| `g.train(data, config: TrainConfig) -> TrainResult` | a forma do contrato `Trainable`, nos três modelos |
+| `g.generate(prompt: list[int], max_tokens: int, temperature?: float, seed?: int) -> list[int]` | os ids do prompt e os novos. `temperature` vale 1.0 e `seed` 0; um prompt vazio é E0534 |
+| `g.embed(ids: list[int]) -> list[float]` | o vector do último token |
 | `g.lora(rank: int, alpha?: float, seed?: int) -> bool` | activa LoRA/PEFT (congela a base, treina adaptadores). Com LoRA já activo, a mesma configuração mantém os adaptadores e outra é E0534 |
 | `g.finetune_instructions(examples: list[(list[int], list[int])], steps, lr) -> Result<map>` | *instruction-tuning* com perda mascarada. Cada exemplo tem de caber no contexto: `prompt + resposta <= block_size + 1` tokens; um que não cabe (ou com um id fora do vocabulário) é erro E0534, que diz qual é e quanto mede |
-| `g.save(path: string) -> Result<nil>` · `g.load(path) -> Result<nil>` | grava/carrega pesos em *safetensors* (load aceita F64/F32/F16/BF16 — modelos HF reais) |
+| `g.save(path: string) -> Result<nil>` · `g.load(path) -> Result<nil>` | grava/carrega pesos em *safetensors*, com a arquitectura (load aceita F64/F32/F16/BF16). Um ficheiro de outra arquitectura é E0562 e não muda o modelo |
+| `g.config() -> map[string, int]` | os argumentos do construtor, sem a `seed` |
 
-**`Classifier`** — `finetune(examples: list[(list[int], int)], steps, lr) -> Result<map>`
-(→ `{first, last, accuracy}`), `predict(ids: list[int]) -> Result<int>`. Cada exemplo de treino
-(`finetune` ou `train`) tem de ter `1..=block_size` ids, todos no vocabulário, e um rótulo em
+**`Classifier`** — `train` como no `Gpt`, `predict(ids: list[int]) -> int`, `save`, `load` e `config`. O `load`
+activa o LoRA que o ficheiro trouxer. Cada exemplo de treino tem de ter `1..=block_size` ids, todos no vocabulário, e um rótulo em
 `0..num_classes`; um que não cumpre é erro E0534, que diz qual é e porquê. O `predict` aceita
 uma sequência mais longa e vê os seus últimos `block_size` ids.
 
@@ -1055,9 +1056,7 @@ posicionais aprendidos (AEP-12). Mesma superfície de treino/geração do `gpt`.
 |---|---|
 | `llama.new(vocab, d, block_size, hidden, n_heads, n_kv_heads, n_layers, seed: int) -> Result<Llama>` | constrói um Llama de `n_layers` camadas com GQA (`n_kv_heads ≤ n_heads`; `d` divisível por `n_heads`) |
 
-**`Llama`** — `train(ids, steps, lr) -> Result<map>` (`{first, last}`, com as janelas do `g.train`),
-`generate(prompt_ids, n_new, temperature, seed) -> Result<list[int]>`,
-`save(path)`/`load(path)` (*safetensors* da Ayize, valida formas),
+**`Llama`** — `train`, `generate`, `embed`, `save`, `load` e `config` como no `Gpt`,
 **`load_hf(path)`** (carrega um checkpoint **HuggingFace Llama** — mapeia nomes,
 transpõe as `Linear` e converte o RoPE *rotate_half*→*interleaved*; valida contra o
 `transformers`), `block_size`/`vocab`.

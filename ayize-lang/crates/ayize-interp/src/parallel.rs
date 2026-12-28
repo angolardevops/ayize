@@ -157,11 +157,7 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
 
     // Sem threads, os mesmos passos em sequência: a ordem e o resultado são iguais.
     if crate::sched::no_tasks().is_err() {
-        let out: Result<Vec<Value>, _> = run_chunk(&sf, &elems).iter().map(|r| match r {
-            Ok(v) => Ok(from_send(v)),
-            Err(e) => Err(err(e.clone())),
-        }).collect();
-        return Ok(Value::list(out?));
+        return in_sequence(&sf, &elems);
     }
 
     // Reparte por worker (≤ cores), cada um com o seu interpretador.
@@ -215,6 +211,23 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
         out.push(from_send(&r.map_err(coded_or_err)?));
     }
     Ok(Value::list(out))
+}
+
+/// O `parallel.map` sem threads (wasm). Um erro sai igual ao das workers: elas começam com a pilha de chamadas
+/// vazia, e quem chama acrescenta a sua. Aqui guarda-se a pilha à parte, para não aparecer duas vezes.
+fn in_sequence(sf: &SendValue, elems: &[SendValue]) -> Result<Value, String> {
+    struct Restore(Vec<crate::task_ctx::Frame>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            crate::task_ctx::with(|t| t.frames.replace(std::mem::take(&mut self.0)));
+        }
+    }
+    let caller = Restore(crate::task_ctx::with(|t| t.frames.take()));
+    let results = run_chunk(sf, elems);
+    drop(caller);
+    let out: Result<Vec<Value>, _> =
+        results.into_iter().map(|r| r.map(|v| from_send(&v)).map_err(coded_or_err)).collect();
+    Ok(Value::list(out?))
 }
 
 /// Corre `f` sobre uma fatia de elementos, num worker, com um interpretador próprio.
@@ -988,7 +1001,7 @@ fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
             walk_expr(model, bound, fa);
             for (_, e) in config { walk_expr(e, bound, fa); }
         }
-        Expr::Infer { model, input } | Expr::Embed { model, input } => {
+        Expr::Infer { model, input, .. } | Expr::Embed { model, input } => {
             walk_expr(model, bound, fa);
             walk_expr(input, bound, fa);
         }
@@ -1033,6 +1046,24 @@ mod tests {
             Some(Value::Int(n)) => Value::Int(n * 2),
             _ => Value::Nil,
         }
+    }
+
+    /// No wasm, o erro da função saía com um segundo código à frente.
+    #[test]
+    fn sem_threads_o_erro_e_o_mesmo() {
+        let f = crate::try_run("fn main() { return fn(x: string) => x }").unwrap();
+        let xs = ilist(&[1, 2]);
+        let (sf, elems) = (to_send(&f).unwrap(), vec![to_send(&Value::Int(1)).unwrap()]);
+        let threads = par_map(&[xs, f]).unwrap_err();
+        assert!(threads.starts_with("[E0554]"), "veio: {threads}");
+        assert_eq!(in_sequence(&sf, &elems).unwrap_err(), threads);
+        // Dentro de uma função, a pilha dela não entra no erro, e volta ao lugar.
+        let frames = || crate::task_ctx::with(|t| t.frames.borrow().len());
+        crate::task_ctx::with(|t| t.frames.borrow_mut().push(("main".into(), 3, 0..0, 0)));
+        let sequence = in_sequence(&sf, &elems).unwrap_err();
+        assert_eq!(frames(), 1);
+        crate::task_ctx::with(|t| t.frames.borrow_mut().pop());
+        assert_eq!(sequence, threads);
     }
 
     #[test]

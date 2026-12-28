@@ -318,96 +318,6 @@ pub(crate) fn schedule_cosine(raw: &[Value]) -> Result<Value, String> {
     schedule(raw, ayize_stdlib::schedule::Shape::Cosine, "schedule.cosine")
 }
 
-// ── checkpoint.save_tensors / load_tensors (AEP-0045 §6) ────────────────────────────────
-
-fn str_val(s: &str) -> Value {
-    Value::Str(Rc::new(s.to_string()))
-}
-
-/// `checkpoint.save_tensors(path, tensors, meta: {}, dtype: "f64")` → `Result<(), string>`.
-/// Os argumentos errados são de quem chama (E0531, E0562); só o disco dá `Err`.
-pub(crate) fn checkpoint_save_tensors(raw: &[Value]) -> Result<Value, String> {
-    const W: &str = "checkpoint.save_tensors";
-    let (pos, kw) = crate::modules::extract_kwargs(raw);
-    for k in kw.keys() {
-        if k != "meta" && k != "dtype" {
-            return Err(err(Code::E0581, format!("`{W}` has no parameter `{k}` (parameters: path, tensors, meta, dtype)")));
-        }
-    }
-    let [Value::Str(path), Value::Map(map)] = pos else {
-        return Err(err(
-            Code::E0533,
-            format!("{W} takes a path and a map<string, Tensor | Var>, as in {W}(\"m.safetensors\", nn.state(m))"),
-        ));
-    };
-    let dtype = match kw.get("dtype") {
-        None => ayize_stdlib::checkpoint::Dtype::F64,
-        Some(Value::Str(s)) => ayize_stdlib::checkpoint::Dtype::parse(s)
-            .ok_or_else(|| err(Code::E0562, format!("{W}: `dtype` is \"f64\", \"f32\", \"bf16\" or \"f16\", got \"{s}\"")))?,
-        Some(other) => return Err(err(Code::E0531, format!("{W}: `dtype` is a string, got {}", type_name(other)))),
-    };
-    let mut meta = Vec::new();
-    match kw.get("meta") {
-        None => {}
-        Some(Value::Map(m)) => {
-            for (k, v) in m.borrow().iter() {
-                match v {
-                    Value::Str(s) => meta.push((k.clone(), s.to_string())),
-                    other => {
-                        return Err(err(Code::E0531, format!("{W}: the metadata are strings; `{k}` is a {} (use str(x))", type_name(other))))
-                    }
-                }
-            }
-        }
-        Some(other) => return Err(err(Code::E0531, format!("{W}: `meta` is a map<string, string>, got {}", type_name(other)))),
-    }
-    let mut named = Vec::new();
-    for (k, v) in map.borrow().iter() {
-        if k == "__metadata__" {
-            return Err(err(Code::E0562, format!("{W}: `__metadata__` is reserved by the format; use another name")));
-        }
-        let t = match v {
-            Value::Object { data, .. } if data.downcast_ref::<Tensor>().is_some() => data.downcast_ref::<Tensor>().unwrap().clone(),
-            Value::Object { data, .. } if data.downcast_ref::<Var>().is_some() => data.downcast_ref::<Var>().unwrap().value(),
-            other => return Err(err(Code::E0531, format!("{W}: `{k}` is a {}, not a Tensor or a Var", type_name(other)))),
-        };
-        named.push((k.clone(), t));
-    }
-    let bytes = ayize_stdlib::checkpoint::save_tensors(&named, &meta, dtype);
-    Ok(match ayize_stdlib::io::atomic_write(std::path::Path::new(path.as_str()), &bytes) {
-        Ok(()) => Value::Result(true, Rc::new(Value::Nil)),
-        Err(e) => Value::Result(false, Rc::new(str_val(&format!("{}: could not write '{path}': {e}", Code::E0536.as_str())))),
-    })
-}
-
-/// `checkpoint.load_tensors(path)` → `Result<(map<string, Tensor>, map<string, string>), string>`.
-pub(crate) fn checkpoint_load_tensors(raw: &[Value]) -> Result<Value, String> {
-    const W: &str = "checkpoint.load_tensors";
-    let [Value::Str(path)] = raw else {
-        return Err(err(Code::E0533, format!("{W} takes one path, as in {W}(\"m.safetensors\")")));
-    };
-    let read = std::fs::read(path.as_str())
-        .map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))
-        .and_then(|b| {
-            ayize_stdlib::checkpoint::load_tensors(&b).map_err(|e| if e.starts_with("E0") { e } else { format!("{}: {e}", Code::E0563.as_str()) })
-        });
-    Ok(match read {
-        Ok((ts, meta)) => {
-            let mut tm = OrderedMap::new();
-            for (k, t) in ts {
-                tm.insert(k, obj("Tensor", t));
-            }
-            let mut mm = OrderedMap::new();
-            for (k, v) in meta {
-                mm.insert(k, str_val(&v));
-            }
-            let pair = Value::Tuple(Rc::new(vec![Value::Map(Rc::new(RefCell::new(tm))), Value::Map(Rc::new(RefCell::new(mm)))]));
-            Value::Result(true, Rc::new(pair))
-        }
-        Err(e) => Value::Result(false, Rc::new(str_val(&e))),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     /// Corre `main` e devolve o erro: os valores inválidos são erros de quem chama (E0562).
@@ -450,38 +360,18 @@ mod tests {
     }
 
     #[test]
-    fn schedule_e_checkpoint_com_valores_invalidos_sao_e0562() {
+    fn schedule_com_valores_invalidos_e_e0562() {
         for (linha, quer) in [
             ("schedule.cosine(5, base: 0.1, warmup: 10, total: 10)", "`total` is greater than `warmup`, got total 10 and warmup 10"),
             ("schedule.linear(-1, base: 0.1, total: 10)", "the step is >= 0, got -1"),
             ("schedule.constant(0, base: 0.0)", "`base` is a finite number > 0"),
             ("schedule.cosine(0, base: 0.1, total: 10, min: 0.2)", "`min` is in [0, base]"),
-            (
-                "checkpoint.save_tensors(\"/tmp/az_qzx.safetensors\", {\"w\": linalg.ones([2])}, dtype: \"f8\")",
-                "`dtype` is \"f64\", \"f32\", \"bf16\" or \"f16\", got \"f8\"",
-            ),
-            (
-                "checkpoint.save_tensors(\"/tmp/az_qzx.safetensors\", {\"__metadata__\": linalg.ones([2])})",
-                "`__metadata__` is reserved",
-            ),
         ] {
-            let e = erro_com("import checkpoint\nimport linalg\nimport schedule", linha);
+            let e = erro_com("import schedule", linha);
             assert!(e.contains("E0562") && e.contains(quer), "{linha}: {e}");
         }
         let e = erro_com("import schedule", "schedule.cosine(5, base: 0.1)");
         assert!(e.contains("E0533") && e.contains("needs `total:`"), "{e}");
-    }
-
-    #[test]
-    fn save_tensors_aceita_var_e_grava_o_valor() {
-        let dir = std::env::temp_dir().join(format!("az_save_var_{}.safetensors", std::process::id()));
-        let p = dir.display().to_string().replace('\\', "/");
-        let src = format!(
-            "import checkpoint\nimport linalg\nimport nn\nfn main() -> Result<list<float>, string> {{\n    let w = nn.param(linalg.vector([1.5, -2.0]))\n    checkpoint.save_tensors(\"{p}\", {{\"w\": w}})?\n    let (t, _) = checkpoint.load_tensors(\"{p}\")?\n    return Ok(t[\"w\"].to_list())\n}}\n"
-        );
-        let v = crate::value::display(&crate::conc::run_program(&src, None).unwrap());
-        let _ = std::fs::remove_file(&dir);
-        assert_eq!(v, "Ok([1.5, -2.0])");
     }
 
     #[test]

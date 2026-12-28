@@ -65,8 +65,8 @@ fn main() {
     for i in 0..400 { ciclo.push(i % 7) }
     for _ in 0..9 { ciclo.push(3) }
     let g = gpt.new(8, 16, 8, 32, 2, 1, 1)
-    let r = g.train(ciclo, 400, 0.02)
-    print(r["last"] < r["first"])
-    print(g.generate([0, 1, 2], max_tokens: 4, temperature: 0.0, seed: 1.0).tokens)
+    let r = train g { data: ciclo, steps: 400, lr: 0.02 }
+    print(r.final_loss < r.first_loss)
+    print(g.generate([0, 1, 2], max_tokens: 4, temperature: 0.0, seed: 1))
     return Ok(0)
 }

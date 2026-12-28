@@ -17,9 +17,9 @@ fn main() {
 
     // construir e treinar o nanoGPT (embedding + atenção causal + MLP + head)
     let model = gpt.new(v, 32, ids.len(), 64, 4, 7)
-    let r = model.train(ids, 300, 0.02)
-    let li = r["first"]
-    let lf = r["last"]
+    let r = train model { data: ids, steps: 300, lr: 0.02 }
+    let li = r.first_loss
+    let lf = r.final_loss
     print("treino: loss ${li} → ${lf}")
 
     // gerar autoregressivamente a partir de um prompt (guloso: temperatura 0)

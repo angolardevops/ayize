@@ -56,12 +56,14 @@ module chat
 fn new(vocab: int, d: int, block_size: int, hidden: int, n_heads: int, n_kv_heads: int, n_layers: int, seed: int) -> Llama
 
 @impure type Llama
-// O treino é o mesmo nos três modelos: ou `steps` ou `epochs`, e `data` são ids ou pares. Só por posição, com
-// os três argumentos, devolve o mapa `{first, last}`.
-named fn train(ids: list<int>, steps: int, rate: float) -> map<string, float>
-named fn train(data: Dataset | list<dyn>, steps?: int, lr?: float, *, epochs?: int, from?: Llama, method?: LoRAConfig | FullConfig, seed?: int, val?: Dataset | list<dyn>) -> TrainResult
-// Com o prompt vazio devolve um `Err`; senão, a lista sem `Ok`.
-fn generate(prompt: list<int>, n_new: int, temperature: float, seed: int) -> list<int> | Result<list<int>, string>
+// O treino é o mesmo nos três modelos: ou `steps` ou `epochs`, e `data` são ids ou pares. Por posição, leva os
+// dados e um `TrainConfig`, como o contrato `Trainable`.
+fn train(data: Dataset | list<dyn>, config: TrainConfig) -> TrainResult
+named fn train(data: Dataset | list<dyn>, *, steps?: int, lr?: float, epochs?: int, from?: Llama, method?: LoRAConfig | FullConfig, seed?: int, val?: Dataset | list<dyn>) -> TrainResult
+named fn generate(prompt: list<int>, max_tokens: int, temperature?: float, seed?: int) -> list<int>
+fn embed(ids: list<int>) -> list<float>
+// Os argumentos do construtor, sem a `seed`. Ficam gravados com os pesos, e o `load` confere-os.
+fn config() -> map<string, int>
 fn save(path: string) -> Result<(), string>
 fn load(path: string) -> Result<(), string>
 fn load_hf(path: string) -> Result<(), string>
@@ -80,20 +82,13 @@ module gpt
 
 @impure type Gpt
 named fn lora(rank: int, alpha?: float, seed?: int) -> bool
-named fn train(ids: list<int>, steps: int, rate: float) -> map<string, float>
-named fn train(data: Dataset | list<dyn>, steps?: int, lr?: float, *, epochs?: int, from?: Gpt, method?: LoRAConfig | FullConfig, seed?: int, val?: Dataset | list<dyn>) -> TrainResult
-named fn finetune(data: Dataset | list<dyn>, steps?: int, lr?: float, *, epochs?: int, from?: Gpt, method?: LoRAConfig | FullConfig, seed?: int, val?: Dataset | list<dyn>) -> TrainResult
+fn train(data: Dataset | list<dyn>, config: TrainConfig) -> TrainResult
+named fn train(data: Dataset | list<dyn>, *, steps?: int, lr?: float, epochs?: int, from?: Gpt, method?: LoRAConfig | FullConfig, seed?: int, val?: Dataset | list<dyn>) -> TrainResult
+named fn finetune(data: Dataset | list<dyn>, *, steps?: int, lr?: float, epochs?: int, from?: Gpt, method?: LoRAConfig | FullConfig, seed?: int, val?: Dataset | list<dyn>) -> TrainResult
 fn finetune_instructions(examples: list<(list<int>, list<int>)>, steps: int, lr: float) -> map<string, float>
 fn train_distributed(batch: list<list<int>>, steps: int, lr: float, transport: TcpTransport | MpiTransport) -> map<string, float>
-fn features(ids: list<int>) -> list<float>
-// Com algum argumento por nome devolve um `GenerationResult`; só por posição, os ids (ou um `Err`, se o prompt
-// for vazio).
-named fn generate(*, prompt: list<int>, max_tokens: int, temperature?: float, seed?: float) -> GenerationResult
-named fn generate(prompt: list<int>, *, max_tokens: int, temperature?: float, seed?: float) -> GenerationResult
-named fn generate(prompt: list<int>, max_tokens: int, *, temperature: float, seed?: float) -> GenerationResult
-named fn generate(prompt: list<int>, max_tokens: int, *, seed: float) -> GenerationResult
-named fn generate(prompt: list<int>, max_tokens: int, temperature: float, *, seed: float) -> GenerationResult
-named fn generate(ids: list<int>, n_new: int, temp: float, rng_seed: int) -> list<int> | Result<list<int>, string>
+fn embed(ids: list<int>) -> list<float>
+named fn generate(prompt: list<int>, max_tokens: int, temperature?: float, seed?: int) -> list<int>
 named fn generate_text(prompt: string, max_tokens: int, temperature?: float, seed?: float) -> string
 named fn chat(system?: string, max_reply?: int) -> ChatSession
 named fn classifier(num_classes: int) -> Classifier
@@ -101,6 +96,7 @@ fn generator() -> Gpt
 fn embedder() -> Gpt
 fn save(path: string) -> Result<(), string>
 fn load(path: string) -> Result<(), string>
+fn config() -> map<string, int>
 fn vocab() -> int
 fn heads() -> int
 fn embedding_dim() -> int
@@ -112,11 +108,23 @@ fn n_layers() -> int
 fn layers() -> int
 
 @impure type Classifier
-named fn finetune(examples: list<(list<int>, int)>, steps: int, rate: float) -> map<string, float>
-named fn finetune(data: Dataset | list<dyn>, steps?: int, lr?: float, *, epochs?: int, from?: Classifier, method?: LoRAConfig | FullConfig, seed?: int, val?: Dataset | list<dyn>) -> TrainResult
+named fn finetune(data: Dataset | list<dyn>, *, steps?: int, lr?: float, epochs?: int, from?: Classifier, method?: LoRAConfig | FullConfig, seed?: int, val?: Dataset | list<dyn>) -> TrainResult
 // Cada exemplo é um `(ids, label)`, ou um struct ou mapa com `input` e `label`.
-named fn train(data: Dataset | list<dyn>, steps?: int, lr?: float, *, epochs?: int, from?: Classifier, method?: LoRAConfig | FullConfig, seed?: int, val?: Dataset | list<dyn>) -> TrainResult
+fn train(data: Dataset | list<dyn>, config: TrainConfig) -> TrainResult
+named fn train(data: Dataset | list<dyn>, *, steps?: int, lr?: float, epochs?: int, from?: Classifier, method?: LoRAConfig | FullConfig, seed?: int, val?: Dataset | list<dyn>) -> TrainResult
 fn predict(ids: list<int>) -> int
+fn save(path: string) -> Result<(), string>
+fn load(path: string) -> Result<(), string>
+fn config() -> map<string, int>
+
+// As opções de um treino, já verificadas, como o bloco `train` as passa ao modelo (AEP-0069). Só um de
+// `steps` e `epochs` vem preenchido.
+type TrainConfig
+let steps: ?int
+let epochs: ?int
+let lr: ?float
+let seed: int
+let val: dyn
 
 type TrainResult
 // `accuracy` só existe no treino de um `Classifier`, e as `val_` com `val:`.
@@ -128,10 +136,6 @@ let loss: float
 let first_loss: float
 let final_loss: float
 let epochs: int
-
-type GenerationResult
-let tokens: list<int>
-let length: int
 
 type FullConfig
 
@@ -154,10 +158,10 @@ fn system() -> string
 fn save(model: Gpt, path: string) -> Result<(), string>
 fn load(model: Gpt, path: string) -> Result<(), string>
 fn info(path: string) -> Result<CheckpointInfo, string>
-// AEP-0045 §6: safetensors com nomes e metadados; "f64" (omissão) é exacto, os outros exportam.
-// Os valores do mapa são Tensor ou Var (o valor do Var, não o gradiente).
-named fn save_tensors(path: string, tensors: map<string, dyn>, *, meta?: map<string, string>, dtype?: string) -> Result<(), string>
-fn load_tensors(path: string) -> Result<(map<string, Tensor>, map<string, string>), string>
+// Os pesos de um modelo do programa: `nn.state(m)`, ou um mapa de `Tensor` e `Var`. O `dtype` é `f64` (sem
+// perda), `f32`, `bf16` ou `f16`.
+named fn save_tensors(path: string, tensors: map<string, Tensor> | map<string, Var> | map<string, dyn>, meta?: map<string, string>, dtype?: string) -> Result<(), string>
+named fn load_tensors(path: string) -> Result<(map<string, Tensor>, map<string, string>), string>
 
 type CheckpointInfo
 let tensors: int
