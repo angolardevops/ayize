@@ -22,7 +22,7 @@ pub const MODULE_NAMES: &[&str] = &[
     "data", "dataset", "deque", "dist", "dlpack", "encoding", "error", "ffi", "flags", "fs", "func",
     "gguf", "gpt", "hash", "heap", "http", "image", "io", "iter", "json", "kvcache", "linalg", "llama",
     "log", "math", "metrics", "net", "nn", "objstore", "onnx", "opt", "os", "parallel", "path", "quant",
-    "queue", "rag", "random", "regex", "retry", "runtime", "sample", "sci", "spm", "sql",
+    "queue", "rag", "random", "regex", "retry", "runtime", "sample", "schedule", "sci", "spm", "sql",
     "stats", "text", "time", "tokenizer", "toml", "trace", "uuid", "vec", "vllm", "yaml", "zero",
     "agent", "task",
     // Test framework
@@ -375,6 +375,11 @@ pub fn load_module(name: &str) -> Option<Value> {
             ("info", checkpoint_info),
             ("save_tensors", crate::weights::save_tensors),
             ("load_tensors", crate::weights::load_tensors),
+        ])),
+        "schedule" => Some(module("schedule", &[
+            ("constant", crate::optim::schedule_constant),
+            ("linear", crate::optim::schedule_linear),
+            ("cosine", crate::optim::schedule_cosine),
         ])),
         "rag" => Some(module("rag", &[
             ("index",  rag_index),

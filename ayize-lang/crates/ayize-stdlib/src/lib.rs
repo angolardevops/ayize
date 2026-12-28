@@ -53,6 +53,7 @@ pub mod net;
 pub mod netsec;
 pub mod nn;
 pub mod optim;
+pub mod schedule;
 pub mod os;
 pub mod path;
 #[cfg(feature = "sql")]

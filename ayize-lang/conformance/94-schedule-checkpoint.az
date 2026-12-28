@@ -1,0 +1,81 @@
+// AEP-0045 F3: schedule (funções puras do passo) e checkpoint de tensores com nome.
+// Um treino com aquecimento e cosseno, gravado em disco a meio e retomado, dá os mesmos pesos
+// que o treino sem parar.
+import checkpoint
+import linalg
+import math
+import nn
+import schedule
+
+struct Modelo {
+    w: Var
+    b: Var
+}
+
+fn novo() -> Result<Modelo, string> {
+    return Ok(Modelo {
+        w: nn.param(linalg.matrix(2, 2, [0.5, -1.0, 2.0, 0.25])?),
+        b: nn.param(linalg.matrix(1, 2, [0.0, 0.1])?),
+    })
+}
+
+fn taxa(s: int) -> float {
+    return schedule.cosine(s, base: 0.1, warmup: 2, total: 6, min: 0.01)
+}
+
+fn passo(m: Modelo, opt: AdamW, s: int) -> Result<(), string> {
+    let x = linalg.matrix(1, 2, [1.0, 2.0])?
+    let alvo = linalg.matrix(1, 2, [0.5, -0.5])?
+    opt.set_lr(taxa(s))
+    opt.zero_grad()
+    nn.backward(nn.mse(nn.add(nn.matmul(nn.param(x), m.w), m.b), alvo))
+    match nn.clip_grad_norm(nn.params(m), 1.0) {
+        Ok(_) => opt.step(),
+        Err(e) => print("passo saltado: ${e}"),
+    }
+    return Ok(())
+}
+
+fn main() -> Result<(), string> {
+    print([0, 1, 2, 4, 6, 9].map(fn(s) => math.round(taxa(s), 6)))
+    print(schedule.linear(3, base: 1.0, total: 4), schedule.constant(0, base: 2.0, warmup: 4))
+
+    // seis passos de seguida
+    let a = novo()?
+    let opt_a = nn.adamw(nn.params(a), 0.1)
+    for s in 0..6 {
+        passo(a, opt_a, s)?
+    }
+
+    // três passos, gravar modelo e optimizador, e retomar noutro processo (aqui: noutras variáveis)
+    let b = novo()?
+    let opt_b = nn.adamw(nn.params(b), 0.1)
+    for s in 0..3 {
+        passo(b, opt_b, s)?
+    }
+    let caminho = "/tmp/az_conf94_treino.safetensors"
+    checkpoint.save_tensors(caminho, nn.state(b), meta: {"step": str(opt_b.steps())})?
+    checkpoint.save_tensors("/tmp/az_conf94_opt.safetensors", opt_b.state())?
+
+    let c = novo()?
+    let (pesos, meta) = checkpoint.load_tensors(caminho)?
+    nn.load_params(c, pesos)?
+    let opt_c = nn.adamw(nn.params(c), 0.1)
+    let (estado, _) = checkpoint.load_tensors("/tmp/az_conf94_opt.safetensors")?
+    opt_c.load_state(estado)
+    for s in meta["step"].to_int()?..6 {
+        passo(c, opt_c, s)?
+    }
+    print(meta, a.w.to_list() == c.w.to_list() && a.b.to_list() == c.b.to_list())
+
+    // exportar em f32 arredonda; ler converte para f64
+    checkpoint.save_tensors("/tmp/az_conf94_f32.safetensors", {"x": linalg.vector([0.1, 1.0])}, dtype: "f32")?
+    let (x, _) = checkpoint.load_tensors("/tmp/az_conf94_f32.safetensors")?
+    print(x["x"].to_list()[1], x["x"].to_list()[0] == 0.1)
+
+    match checkpoint.load_tensors("/tmp/az_conf94_nao_existe_qzx.safetensors") {
+        Ok(_) => print("devia falhar"),
+        Err(e) => print(e.starts_with("E0536")),
+    }
+    return Ok(())
+}

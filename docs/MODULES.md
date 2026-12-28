@@ -1000,6 +1000,8 @@ Primitivas de *autograd* (modo reverso, *gradient-checked*) e optimizadores.
 | `nn.sgd(params: list[Var], lr: float, momentum: 0.0, weight_decay: 0.0) -> Sgd` | descida do gradiente; `weight_decay` acoplado (`g + λ·w`) |
 | `nn.adam(params, lr, betas: (0.9, 0.999), eps: 1e-8) -> Adam` · `nn.adamw(…, weight_decay: 0.01) -> AdamW` | Adam e AdamW (decay desacoplado); os três têm `step`, `zero_grad`, `lr`, `set_lr`, `steps`, `state` e `load_state` |
 | `nn.clip_grad_norm(params: list[Var], max_norm: float) -> Result[float, string]` | corta a norma L2 dos gradientes; `Err`, sem os tocar, se não for finita |
+| `schedule.constant/linear/cosine(step, base:, warmup: 0, total:, min: 0.0) -> float` | (módulo `schedule`) a taxa do passo, sem estado; aquecimento `base·(step+1)/warmup` |
+| `checkpoint.save_tensors(path, tensors, meta: {}, dtype: "f64")` · `checkpoint.load_tensors(path)` | (módulo `checkpoint`) safetensors com nomes e metadados, para `nn.state(m)` e `opt.state()`; `"f64"` é exacto |
 
 Estas funções devolvem o valor, não um `Result`: `nn.adam([w], 0.1)?` dá E0523. Um argumento
 errado é um erro de execução com o código indicado, que pára o programa (ou a tarefa, dentro de um

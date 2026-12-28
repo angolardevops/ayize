@@ -1,4 +1,5 @@
-//! Os optimizadores e o *clipping* do `nn` (AEP-0045 §3 e §4), do lado da linguagem.
+//! O treino do lado da linguagem: os optimizadores e o *clipping* do `nn` (AEP-0045 §3 e §4),
+//! os *schedules* (§5) e o checkpoint de tensores com nome (§6).
 //!
 //! A matemática está em [`ayize_stdlib::optim`]; aqui ficam os argumentos (com nome), as
 //! validações e os métodos. PORQUÊ validar aqui: um `lr` negativo ou um `beta` igual a 1 não
@@ -263,6 +264,60 @@ pub(crate) fn adam_method(cell: &RefCell<Adam>, name: &str, method: &str, args: 
     }
 }
 
+// ── schedule (AEP-0045 §5) ──────────────────────────────────────────────────────────────
+
+/// `schedule.<forma>(step, base:, warmup: 0, total:, min: 0.0)`: a taxa do passo. Opções que não
+/// servem são E0562 com a regra.
+fn schedule(raw: &[Value], shape: ayize_stdlib::schedule::Shape, what: &str) -> Result<Value, String> {
+    use ayize_stdlib::schedule::{rate, Opts, Shape};
+    let allowed: &[&str] = if shape == Shape::Constant { &["base", "warmup"] } else { &["base", "warmup", "total", "min"] };
+    let (pos, kw) = crate::modules::extract_kwargs(raw);
+    for k in kw.keys() {
+        if !allowed.contains(&k.as_str()) {
+            let mut all = vec!["step"];
+            all.extend(allowed);
+            return Err(err(Code::E0581, format!("`{what}` has no parameter `{k}` (parameters: {})", all.join(", "))));
+        }
+    }
+    let int = |v: &Value, name: &str| match v {
+        Value::Int(n) => Ok(*n),
+        other => Err(err(Code::E0531, format!("{what}: `{name}` is an int, got {}", type_name(other)))),
+    };
+    let step = match pos {
+        [s] => int(s, "step")?,
+        _ => {
+            return Err(err(
+                Code::E0533,
+                format!("{what} takes the step, and the options by name, as in {what}(s, base: 3e-4, warmup: 100, total: 5000)"),
+            ))
+        }
+    };
+    let base = match kw.get("base") {
+        Some(v) => num(v).ok_or_else(|| err(Code::E0531, format!("{what}: `base` is a number, got {}", type_name(v))))?,
+        None => return Err(err(Code::E0533, format!("{what} needs `base:`, the rate after the warmup"))),
+    };
+    let warmup = kw.get("warmup").map(|v| int(v, "warmup")).transpose()?.unwrap_or(0);
+    let total = kw.get("total").map(|v| int(v, "total")).transpose()?;
+    let min = match kw.get("min") {
+        Some(v) => num(v).ok_or_else(|| err(Code::E0531, format!("{what}: `min` is a number, got {}", type_name(v))))?,
+        None => 0.0,
+    };
+    if shape != Shape::Constant && total.is_none() {
+        return Err(err(Code::E0533, format!("{what} needs `total:`, the step where the rate reaches `min`")));
+    }
+    rate(step, &Opts { base, warmup, total, min }, shape).map(Value::Float).map_err(|e| err(Code::E0562, format!("{what}: {e}")))
+}
+
+pub(crate) fn schedule_constant(raw: &[Value]) -> Result<Value, String> {
+    schedule(raw, ayize_stdlib::schedule::Shape::Constant, "schedule.constant")
+}
+pub(crate) fn schedule_linear(raw: &[Value]) -> Result<Value, String> {
+    schedule(raw, ayize_stdlib::schedule::Shape::Linear, "schedule.linear")
+}
+pub(crate) fn schedule_cosine(raw: &[Value]) -> Result<Value, String> {
+    schedule(raw, ayize_stdlib::schedule::Shape::Cosine, "schedule.cosine")
+}
+
 #[cfg(test)]
 mod tests {
     /// Corre `main` e devolve o erro: os valores inválidos são erros de quem chama (E0562).
@@ -293,6 +348,30 @@ mod tests {
             let e = erro(linha);
             assert!(e.contains("E0562") && e.contains(quer), "{linha}: {e}");
         }
+    }
+
+    /// Como [`erro`], com imports à escolha.
+    fn erro_com(imports: &str, linhas: &str) -> String {
+        let src = format!("{imports}\nfn main() {{\n    {linhas}\n}}\n");
+        match crate::conc::run_program(&src, None) {
+            Ok(v) => panic!("devia falhar: {linhas} → {}", crate::value::display(&v)),
+            Err(e) => e,
+        }
+    }
+
+    #[test]
+    fn schedule_com_valores_invalidos_e_e0562() {
+        for (linha, quer) in [
+            ("schedule.cosine(5, base: 0.1, warmup: 10, total: 10)", "`total` is greater than `warmup`, got total 10 and warmup 10"),
+            ("schedule.linear(-1, base: 0.1, total: 10)", "the step is >= 0, got -1"),
+            ("schedule.constant(0, base: 0.0)", "`base` is a finite number > 0"),
+            ("schedule.cosine(0, base: 0.1, total: 10, min: 0.2)", "`min` is in [0, base]"),
+        ] {
+            let e = erro_com("import schedule", linha);
+            assert!(e.contains("E0562") && e.contains(quer), "{linha}: {e}");
+        }
+        let e = erro_com("import schedule", "schedule.cosine(5, base: 0.1)");
+        assert!(e.contains("E0533") && e.contains("needs `total:`"), "{e}");
     }
 
     #[test]

@@ -6049,6 +6049,29 @@ fn main() {
 <p>Um <code>lr</code> que não seja maior do que 0, um <code>beta</code> fora de <code>[0, 1)</code>, uma lista
 vazia ou o mesmo <code>Var</code> duas vezes na lista são <code>E0562</code> no construtor. Seriam erros
 que não falham no primeiro passo e estragam o treino devagar.</p>
+<h3 id="schedule">A taxa ao longo do treino: <code>schedule</code></h3>
+<p>Um <em>schedule</em> é uma função do passo, sem estado: <code>opt.set_lr(schedule.cosine(s, …))</code>
+antes de cada passo. Por não ter estado, um treino retomado no passo 5000 tem a taxa que teria sem
+parar, e cada valor confere-se com a fórmula.</p>
+<table>
+  <tr><th>Função</th><th>Assinatura</th><th>Valor</th></tr>
+  <tr><td><code>schedule.constant</code></td><td><code>(step: int, base: float, warmup: int = 0) -&gt; float</code></td><td>o aquecimento, depois <code>base</code></td></tr>
+  <tr><td><code>schedule.linear</code></td><td><code>(step: int, base: float, warmup: int = 0, total: int, min: float = 0.0) -&gt; float</code></td><td>o aquecimento, depois desce em linha recta de <code>base</code> até <code>min</code> no passo <code>total</code></td></tr>
+  <tr><td><code>schedule.cosine</code></td><td><code>(step: int, base: float, warmup: int = 0, total: int, min: float = 0.0) -&gt; float</code></td><td>o aquecimento, depois <code>min + ½(base − min)(1 + cos(π·p))</code>, com <code>p</code> a fracção já feita entre <code>warmup</code> e <code>total</code></td></tr>
+</table>
+<p>O aquecimento é <code>base·(step + 1)/warmup</code> nos passos <code>step &lt; warmup</code>, como no nanoGPT: sobe
+até <code>base</code> no último passo de aquecimento e nunca dá 0. Do passo <code>total</code> em diante, a taxa é
+<code>min</code>; com <code>min: 0.0</code>, o <code>set_lr</code> desse passo é <code>E0562</code>, por isso o
+ciclo acaba antes de <code>total</code>. Um passo negativo, <code>total ≤ warmup</code>, <code>base ≤ 0</code> ou
+<code>min</code> fora de <code>[0, base]</code> são <code>E0562</code>. As opções, além do passo, vão sempre
+por nome.</p>
+<pre><code>import math
+import schedule
+
+fn main() {
+    let rate = fn(s) => schedule.cosine(s, base: 3e-4, warmup: 100, total: 5000)
+    print([0, 99, 100, 2550, 4999].map(fn(s) => math.round(rate(s) * 1e6, 3)))   // => [3.0, 300.0, 300.0, 150.0, 0.0]
+}</code></pre>
 </section>
 
 <section class="page" id="linalg">
@@ -6377,6 +6400,37 @@ fn main() {
 <code>dtype</code> é <code>"f64"</code> por omissão, e não perde nada. <code>"f32"</code>, <code>"bf16"</code> e
 <code>"f16"</code> servem para exportar: arredondam, e um valor que não caiba é <code>E0562</code>. Ler aceita os
 quatro. De um <code>Var</code> grava-se o valor, sem o gradiente.</p>
+<p id="checkpoint-tensores">Para retomar um treino, grava-se também o estado do optimizador: o
+<code>opt.state()</code> é um mapa de tensores, e vai para outro ficheiro com o mesmo
+<code>save_tensors</code>. Ao retomar, <code>nn.load_params</code> repõe os pesos e
+<code>opt.load_state</code> repõe os momentos e o número de passos. Em <code>"f64"</code>, o treino continua
+com os mesmos números, bit a bit, como se não tivesse parado.</p>
+<pre><code>import checkpoint
+import linalg
+import nn
+
+struct Model {
+    w: Var
+}
+
+fn main() {
+    let m = Model { w: nn.param(linalg.matrix(1, 2, [3.0, 4.0])?) }
+    let opt = nn.adamw(nn.params(m), 0.01)
+    opt.zero_grad()
+    nn.backward(nn.mse(m.w, linalg.zeros([1, 2])))
+    opt.step()
+    checkpoint.save_tensors("model.safetensors", nn.state(m), meta: {"step": str(opt.steps())})?
+    checkpoint.save_tensors("optimizer.safetensors", opt.state())?
+
+    // later, in another run: the same weights and the same optimizer state
+    let (weights, meta) = checkpoint.load_tensors("model.safetensors")?
+    let (state, _) = checkpoint.load_tensors("optimizer.safetensors")?
+    let again = Model { w: nn.param(linalg.zeros([1, 2])) }
+    nn.load_params(again, weights)?
+    let opt2 = nn.adamw(nn.params(again), 0.01)
+    opt2.load_state(state)
+    print(meta["step"], opt2.steps(), again.w.to_list() == m.w.to_list())   // => 1 1 true
+}</code></pre>
 </section>
 
 <section class="page" id="gguf">

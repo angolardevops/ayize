@@ -2990,7 +2990,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="nn" data-src="d65aa5800e4f9324">
+<section class="page" id="nn" data-src="410defcb1f909d02">
 <p class="eyebrow">Library · models and training</p>
 <h1>nn</h1>
 <p class="lead"><em>Autograd</em> primitives (reverse mode, <em>gradient-checked</em>) and optimizers.</p>
@@ -3077,6 +3077,23 @@ instead of the NaN reaching the weights.</p>
 <p>A <code>lr</code> that is not greater than 0, a <code>beta</code> outside <code>[0, 1)</code>, an empty list
 or the same <code>Var</code> twice in the list are <code>E0562</code> in the constructor. Those mistakes do
 not fail on the first step; they spoil the training slowly.</p>
+<h3 id="schedule">The rate over the training: <code>schedule</code></h3>
+<p>A schedule is a function of the step, with no state: <code>opt.set_lr(schedule.cosine(s, …))</code>
+before each step. Because it has no state, a training resumed at step 5000 has the rate it would have had
+without stopping, and each value can be checked against the formula.</p>
+<table>
+  <tr><th>Function</th><th>Signature</th><th>Value</th></tr>
+  <tr><td><code>schedule.constant</code></td><td><code>(step: int, base: float, warmup: int = 0) -&gt; float</code></td><td>the warmup, then <code>base</code></td></tr>
+  <tr><td><code>schedule.linear</code></td><td><code>(step: int, base: float, warmup: int = 0, total: int, min: float = 0.0) -&gt; float</code></td><td>the warmup, then a straight line from <code>base</code> down to <code>min</code> at step <code>total</code></td></tr>
+  <tr><td><code>schedule.cosine</code></td><td><code>(step: int, base: float, warmup: int = 0, total: int, min: float = 0.0) -&gt; float</code></td><td>the warmup, then <code>min + ½(base − min)(1 + cos(π·p))</code>, with <code>p</code> the fraction done between <code>warmup</code> and <code>total</code></td></tr>
+</table>
+<p>The warmup is <code>base·(step + 1)/warmup</code> for the steps <code>step &lt; warmup</code>, as in nanoGPT: it
+rises to <code>base</code> on the last warmup step and is never 0. From step <code>total</code> on, the rate is
+<code>min</code>; with <code>min: 0.0</code>, the <code>set_lr</code> of that step is <code>E0562</code>, so the loop
+ends before <code>total</code>. A negative step, <code>total ≤ warmup</code>, <code>base ≤ 0</code> or a
+<code>min</code> outside <code>[0, base]</code> are <code>E0562</code>. The options other than the step are always
+given by name.</p>
+<pre data-n="8"></pre>
 </section>
 
 <section class="page" id="linalg" data-src="7a7e51c7a8afe2ea">
@@ -3223,7 +3240,7 @@ not fail on the first step; they spoil the training slowly.</p>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="checkpoint" data-src="8c30feccfcdf8f80">
+<section class="page" id="checkpoint" data-src="fdd52fedd5f73ec8">
 <p class="eyebrow">Library · models and training</p>
 <h1>checkpoint</h1>
 <p class="lead">Saves and restores the training state (weights + metadata) on disk.</p>
@@ -3242,6 +3259,12 @@ not fail on the first step; they spoil the training slowly.</p>
 <pre data-n="2"></pre>
 <pre data-n="3"></pre>
 <p>The format is safetensors: it holds only numbers and text, so reading a file runs no code. The <code>dtype</code> is <code>"f64"</code> by default, and loses nothing. <code>"f32"</code>, <code>"bf16"</code> and <code>"f16"</code> are for exporting: they round, and a value that does not fit is <code>E0562</code>. Reading accepts all four. For a <code>Var</code>, the value is saved, without the gradient.</p>
+<p id="checkpoint-tensores">To resume training, you also save the optimizer's state: <code>opt.state()</code>
+is a map of tensors, and goes into another file with the same <code>save_tensors</code>. When resuming,
+<code>nn.load_params</code> restores the weights and <code>opt.load_state</code> restores the moments and the
+step count. In <code>"f64"</code>, training continues with the same numbers, bit for bit, as if it had never
+stopped.</p>
+<pre data-n="4"></pre>
 </section>
 
 <section class="page" id="gguf" data-src="ebf0cf094f5d8803">
