@@ -8,7 +8,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 
 | Componente | Implementado | Documentado | Executado | Verificado |
 |---|---:|---:|---:|---:|
-| Biblioteca padrão | 374 | 326 | 180 | 178 |
+| Biblioteca padrão | 376 | 328 | 182 | 180 |
 | Métodos dos tipos nativos | 154 | 149 | 93 | 93 |
 | Códigos de erro | 146 | 146 | 32 | 32 |
 
