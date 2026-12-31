@@ -113,6 +113,8 @@ pub(crate) enum I {
     Index { d: u16, a: u16, b: u16 },
     SetIndex { a: u16, i: u16, v: u16 },
     GetField { d: u16, a: u16, k: u16 },
+    /// O `GetField` de um campo `_x`, que só se lê no módulo do tipo.
+    GetPrivate { d: u16, a: u16, k: u16 },
     SetField { a: u16, k: u16, v: u16 },
     /// Atribuição composta: o valor actual fica em `d`, e o setter ou a posição em `d + 1`.
     ReadPlace { d: u16, a: u16, k: u16 },
@@ -238,6 +240,8 @@ pub(crate) struct Code {
     pub(crate) subscripts: Vec<Vec<Option<bool>>>,
     kwargs: Vec<Vec<String>>,
     structs: Vec<(String, Vec<String>)>,
+    /// A etiqueta do módulo a que o código pertence (`env::home`). Só se preenche se houver um `GetPrivate`.
+    home: String,
     /// O padrão, o primeiro registo das ligações dele, e se casar é a última leitura do valor (um braço com
     /// guarda ainda pode passar o valor ao seguinte).
     patterns: Vec<(Pattern, u16, bool)>,
@@ -1434,6 +1438,22 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                 let name = &c.texts[usize::from(k)];
                 let fast = match &r!(a) {
                     Value::Struct { fields, .. } => fields.borrow().get(&**name).map(copy),
+                    _ => None,
+                };
+                r!(d) = match fast {
+                    Some(v) => v,
+                    None => {
+                        leave!();
+                        eval::get_field(&r!(a), name, env)?
+                    }
+                };
+            }
+            I::GetPrivate { d, a, k } => {
+                let name = &c.texts[usize::from(k)];
+                let fast = match &r!(a) {
+                    Value::Struct { type_name, fields } if *eval::module_of(type_name) == *c.home => {
+                        fields.borrow().get(&**name).map(copy)
+                    }
                     _ => None,
                 };
                 r!(d) = match fast {

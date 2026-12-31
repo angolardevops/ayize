@@ -657,6 +657,14 @@ fn main() {
 }
 ```
 
+Um tipo é o do ficheiro que o declara (`utils.P`, num módulo): dois módulos podem declarar um `P` cada um, e são
+tipos diferentes. Vale para `struct`, `type` e `enum`.
+
+De fora, escreve-se com o nome do módulo: `fn f(p: lib.P)`, `lib.P { x: 1 }`, `lib.Tom(4)`, `impl lib.Fala for Q`,
+`fn g<T: lib.Fala>(x: T)`. Num `match`, `Tom(n)` é a variante deste ficheiro e `lib.Tom(n)` a de `lib`. Um campo
+`_x` só se usa no módulo que o declara (`E0557`), e só esse módulo dá métodos aos seus tipos. Os tipos da biblioteca
+não têm prefixo: `Frame`, e não `data.Frame`.
+
 Módulos da stdlib (catálogo completo, com cada função e método, em
 [`MODULES.md`](MODULES.md) — a referência canónica). Por domínio:
 

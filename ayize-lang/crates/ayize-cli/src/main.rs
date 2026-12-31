@@ -76,8 +76,10 @@ enum Cmd {
     },
     /// Adiciona uma dependência ao projecto. Local: `ayize add <nome> --path <dir>`.
     /// Git: `ayize add <nome> --git <url> [--tag vX.Y.Z | --rev <sha>]` ou
-    /// `ayize add <nome> <url>@<tag>`. Actualiza `Ayize.toml` + `Ayize.lock`.
+    /// `ayize add <nome> <url>@<tag>`. Só com o endereço, `ayize add github.com/u/axum[@v1.2.0]`,
+    /// o nome vem do `Ayize.toml` do pacote. Actualiza `Ayize.toml` + `Ayize.lock`.
     Add {
+        /// O nome da dependência, ou o endereço do repositório (`github.com/u/axum[@v1.2.0]`).
         nome: String,
         /// `<url>@<tag>` (forma curta para uma dependência git), em alternativa às flags.
         spec: Option<String>,
@@ -2691,6 +2693,7 @@ fn cmd_clean() -> Result<(), String> {
 ///   `ayize add <nome> --path <dir>`                       (local)
 ///   `ayize add <nome> --git <url> [--tag vX.Y.Z|--rev sha]` (git)
 ///   `ayize add <nome> <url>@<tag>`                        (git, forma curta)
+///   `ayize add github.com/u/axum[@vX.Y.Z]`                (git, o nome vem do pacote)
 /// Passos: (1) escreve a dependência em `Ayize.toml [dependencies]`; (2) resolve
 /// o grafo (fetch git → cache), escreve `Ayize.lock` e materializa `ayize_modules/`.
 fn cmd_add(
@@ -2708,6 +2711,37 @@ fn cmd_add(
         eprintln!("ayize add: no Ayize.toml here — run inside a project (`ayize new`)");
         return ExitCode::FAILURE;
     }
+
+    // Só o endereço: o nome é o que o pacote declara, e passa a ser um `--git` como os outros.
+    let named;
+    let (nome, git, tag) = if nome.contains('/') {
+        if spec.is_some() || path.is_some() || git.is_some() {
+            eprintln!("ayize add: `{nome}` already says where the package is; drop the other source, or write a name first");
+            return ExitCode::FAILURE;
+        }
+        let source = pkg::split_source(nome).and_then(|(url, version)| {
+            let tag = match (version, tag) {
+                (Some(_), Some(_)) => return Err("the version is written twice: after the `@` and in --tag".to_string()),
+                (Some(_), None) if rev.is_some() => return Err("pick either `@<version>` or --rev, not both".to_string()),
+                (None, None) if rev.is_none() => Some(pkg::newest_tag(&url)?),
+                (v, t) => v.or(t),
+            };
+            let name = pkg::declared_name(&url, tag.as_deref(), rev.as_deref())?;
+            Ok((name, url, tag))
+        });
+        match source {
+            Ok((name, url, tag)) => {
+                named = name;
+                (named.as_str(), Some(url), tag)
+            }
+            Err(e) => {
+                eprintln!("ayize add: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        (nome, git, tag)
+    };
 
     // Determina a forma da dependência e a linha TOML a escrever.
     // Forma curta `<url>@<tag>` (no argumento posicional `spec`).
@@ -2754,7 +2788,8 @@ fn cmd_add(
         }
         _ => {
             eprintln!(
-                "ayize add: specify exactly one of --path <dir>, --git <url>, or a `<url>@<tag>` spec"
+                "ayize add: say where `{nome}` comes from: --path <dir>, --git <url> or <url>@<tag> (one of them)\n  \
+                 hint: with the address alone, the name comes from the package: ayize add github.com/<user>/{nome}"
             );
             return ExitCode::FAILURE;
         }

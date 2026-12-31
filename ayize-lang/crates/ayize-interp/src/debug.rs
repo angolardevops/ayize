@@ -442,7 +442,7 @@ impl PausedCtx {
 }
 
 fn describe(v: &Value) -> String {
-    crate::typing::describe_value(v)
+    crate::typing::present(crate::typing::describe_value(v))
 }
 
 fn short(v: &Value) -> String {

@@ -1,0 +1,21 @@
+// Um padrão de struct dentro de um módulo importado casa com o tipo desse módulo, em qualquer
+// profundidade. Um struct do programa com o mesmo nome é outro tipo, e não casa.
+import padroes_struct
+
+struct Ponto {
+    x: int
+    y: int
+}
+
+fn aqui(v: dyn) -> string {
+    return match v { Ponto { x, .. } => { "daqui ${x}" }, _ => { "de fora" } }
+}
+
+fn main() {
+    let p = padroes_struct.ponto(1, 2)
+    print(padroes_struct.nome(padroes_struct.ponto(0, 0)), "|", padroes_struct.nome(p), "|", padroes_struct.nome(padroes_struct.linha(p, padroes_struct.ponto(3, 4))))
+    print(padroes_struct.nome((p, 0)), "|", padroes_struct.nome([p, p]), "|", padroes_struct.nome(Ok(p)), "|", padroes_struct.nome(7))
+    print(padroes_struct.soma(p))
+    let meu = Ponto { x: 9, y: 9 }
+    print(padroes_struct.nome(meu), "|", aqui(meu), "|", aqui(p))
+}

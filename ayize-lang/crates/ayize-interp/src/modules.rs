@@ -2611,7 +2611,7 @@ fn json_parse(args: &[Value]) -> Result<Value, String> {
         None => ok(json_to_value(j)),
         Some(t) => match crate::typed_json::decode(&j, &t.shape(), &mut "$".to_string(), strict) {
             Ok(v) => ok(v),
-            Err(e) => err(e),
+            Err(e) => err(crate::typing::present(e)),
         },
     })
 }
@@ -2645,7 +2645,7 @@ fn json_parse_list(args: &[Value]) -> Result<Value, String> {
     let shape = crate::typing::Shape::List(Box::new(t.shape()));
     Ok(match crate::typed_json::decode(&j, &shape, &mut "$".to_string(), strict) {
         Ok(v) => ok(v),
-        Err(e) => err(e),
+        Err(e) => err(crate::typing::present(e)),
     })
 }
 

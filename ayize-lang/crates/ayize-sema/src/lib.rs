@@ -4,6 +4,7 @@ pub mod contracts;
 pub mod deadcode;
 pub mod diag;
 pub mod edition;
+pub mod imports;
 pub mod lints;
 pub mod resolver;
 pub mod returns;
@@ -12,6 +13,7 @@ pub mod type_names;
 
 pub use contracts::{check_contracts, check_generics, methods_of, missing_methods, satisfies, type_satisfies};
 pub use diag::{Diagnostic, Severity};
+pub use imports::Imports;
 pub use lints::{lint_loose_stmts, run_lints, run_source_lints};
 pub use resolver::Resolver;
 pub use type_names::check_type_names;

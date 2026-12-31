@@ -1012,7 +1012,7 @@
 <p class="more"><strong>The concept behind it:</strong> <a href="#f-aprender">How a model learns</a></p>
 <p class="more"><strong>Find out more:</strong> <a href="#ai-native">train, infer and embed</a> · <a href="#gpt">gpt</a> · <a href="#metrics">metrics</a></p>
 </section>
-<section class="page" id="vars" data-src="29cdca5b60fcea04">
+<section class="page" id="vars" data-src="b01d4d874be330a0">
 <p class="eyebrow">Language</p>
 <h1>Variables</h1>
 <p class="lead"><code>let</code> declares, <code>let mut</code> allows reassignment. A name that is not declared, or never used, is an error.</p>
@@ -1046,8 +1046,8 @@ optional (<code>const RATE: float = 1</code> stores <code>1.0</code>).</p>
   <li>In a <code>match</code>, a constant matches its value, like the literal. A <code>float</code> is not a
   pattern.</li>
   <li>Whoever imports the module sees it as it sees the functions (<code>cfg.LIMIT</code>); a name starting with
-  <code>_</code> stays private. A constant from another module cannot be a <code>match</code> pattern yet, and
-  <code>build --native</code> only folds it when it is from the same file.</li>
+  <code>_</code> stays private. A constant from another module cannot be a <code>match</code>
+  pattern (<code>E0629</code>): use a guard, <code>x if x == cfg.LIMIT</code>. <code>build --native</code> only folds it when it is from the same file.</li>
   <li>In the REPL, a constant can use the ones that came in the same entry, but not those from earlier entries.</li>
 </ul>
 </section>
@@ -1430,7 +1430,7 @@ Where Python guesses, Ayize gives an error:</p>
 <p><strong>Limits today.</strong> Type arguments in an annotation (<code>Box&lt;int&gt;</code>, <code>Result&lt;int, string&gt;</code>) are accepted and <code>ayize fmt</code> keeps them, but they are checked like the name alone: <code>Box&lt;int&gt;</code> accepts a <code>Box</code> with any value. The <code>T</code> in the variants of a generic <code>enum</code> is not checked either. There is no explicit instantiation (<code>id&lt;int&gt;(3)</code> reads as comparisons). A bound has to be a <code>contract</code> of the same module (otherwise <code>E0561</code>); a parameter cannot shadow a built-in type, and <code>impl Box&lt;T&gt;</code> has to repeat the names of the <code>struct</code> in the same order (<code>E0613</code>). A program with generic declarations does not compile to native: <code>--jit</code> falls back to the interpreter and <code>build --native</code> refuses it.</p>
 </section>
 
-<section class="page" id="typing" data-src="5384bbea415a6515">
+<section class="page" id="typing" data-src="c6bb73fd80580a3e">
 <p class="eyebrow">Language</p>
 <h1>Gradual typing</h1>
 <p class="lead">Annotate where you want guarantees. What you do not annotate stays dynamic.</p>
@@ -1470,7 +1470,7 @@ Where Python guesses, Ayize gives an error:</p>
 <pre data-n="10"></pre>
 <p>Results that are only known at run time stay <code>dyn</code>: what comes from <code>json.parse</code>, what can be <code>nil</code> (<code>?T</code>), and what has one type or another (<code>A | B</code>). To see the signatures, hover over the name in the editor, open the parenthesis of the call, or run <code>ayize doc</code>.</p>
 <h2 id="tipos-limites">Limits</h2>
-<p>The body of an <code>if</code> or <code>match</code> used as an expression is not checked; a type declared in an imported module cannot be named (use <code>dyn</code>). The language is moving to static typing (AEP-0043).</p>
+<p>The body of an <code>if</code> or <code>match</code> used as an expression is not checked; a value whose type comes from another module (<code>lib.P</code>) is only checked at run time: fields, methods and arguments. The language is moving to static typing (AEP-0043).</p>
 <h2 id="typing-anotacoes-verificadas">Checked annotations</h2>
 <p>An annotation is a <strong>checked promise</strong>, not documentation. When the type is known during static analysis, the error comes before running (<code>E0510</code>, also in <code>ayize check</code>); when it is only known at run time, the call fails at the exact point: <code>E0554</code> (argument), <code>E0555</code> (returned value), <code>E0556</code> (a <code>struct</code> field, in the literal <em>and</em> in every assignment <code>p.x = …</code>) and <code>E0566</code> (<code>let x: T = …</code>, when the value comes from code without annotations). Code without annotations stays dynamic and pays nothing.</p>
 <p><strong>The check goes down to the elements.</strong> <code>[T]</code>/<code>list&lt;T&gt;</code> and <code>set&lt;T&gt;</code> check every element, nested ones too (<code>[[int]]</code>, <code>?[float]</code>), and the message points at the first wrong element. This costs O(n) per check (~0.5 ns per element); in a hot call that does not need it, annotate <code>list</code> or <code>[any]</code>, which is O(1). The stdlib types (<code>Tensor</code>, <code>Frame</code>, <code>Var</code>, <code>Matrix</code>, <code>Regex</code>, …) are checked by the type of the object; a <code>struct</code> with the same name declared in the module takes precedence. <code>tensor&lt;T&gt;[…]</code> accepts a <code>Tensor</code> or a <code>Var</code>, and the shape and dtype are still checked only by static analysis. A tuple is checked position by position, and a <code>map&lt;string, V&gt;</code> in all its values. Limits: <code>Result&lt;…&gt;</code> only checks the outer shape, a function only that it is a function, and <code>chan&lt;T&gt;</code> only that it is a channel.</p>
@@ -1589,16 +1589,28 @@ Where Python guesses, Ayize gives an error:</p>
 <p class="note"><code>chan</code> is cooperative and, by default, deterministic (one task at a time, reproducible); the <code>queue</code> of <code>spawn go</code> is real M:N parallelism. Only data (not closures or structs) crosses a channel; anything else is error E0571. A <code>spawn go</code> task runs on a copy of the values it uses: a <code>chan</code>, a <code>Task</code> or a <code>struct</code> does not cross into it, and error <code>E0531</code> says which one (e.g. <code>go: the task uses &#96;c&#96;, which is a channel</code>) and points at the alternative: <code>queue</code> to communicate, <code>t.wait()</code> to pass on the result of another task.</p>
 </section>
 
-<section class="page" id="modules" data-src="991202a4c2447f37">
+<section class="page" id="modules" data-src="a1f1a01cb0f79d5e">
 <p class="eyebrow">Language</p>
 <h1>Modules and privacy</h1>
 <p class="lead">Each module owns its types, and whatever starts with <code>_</code> does not leave it.</p>
 <p class="see"><a href="#f-modelar">The concept behind it</a></p>
 <p>A module serves two purposes. The first is to give a <strong>namespace</strong>: <code>csv.parse</code> and <code>json.parse</code> live side by side because each one says where it comes from. That is why an <code>import</code> brings in the module and not the loose names inside it. Whoever reads a call knows where to look for it.</p>
 <p>The second is to <strong>hide</strong>. What a module shows is a promise to those who use it; what it hides can be rewritten tomorrow. Show as little as possible.</p>
-<p>A type declared in an imported module has a <strong>qualified</strong> identity (<code>lib.P</code>), and its methods are resolved in the module that defines it: a <code>struct P</code> of the same name in your program does not replace it. Names that start with <code>_</code> are <strong>private</strong> to the module: using them from outside gives <code>E0557</code>.</p>
+<p>A type declared in an imported module has a <strong>qualified</strong> identity (<code>lib.P</code>), and its methods are resolved in the module that defines it: a <code>struct P</code> of the same name in your program does not replace it. A type belongs to the <strong>file</strong> that declares it: two packages can each have their own <code>util.az</code> with a <code>struct T</code>, and those are different types. An <code>enum</code> follows the same rule. When an error mentions two types with the same name, it gives the file of each one. Names that start with <code>_</code> are <strong>private</strong> to the module, fields included: using them from outside gives <code>E0557</code>.</p>
 <pre data-n="1"></pre>
 <pre data-n="2"></pre>
+<h2 id="modules-nomear">Using the types of a module</h2>
+<p>From outside, a type, a contract or an <code>enum</code> variant is written with the name of the module: <code>lib.P</code>. It works in annotations, literals, patterns, <code>impl</code> and generic bounds. The prefix is the name of the <code>import</code>: with <code>import lib as l</code>, you write <code>l.P</code>.</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<ul>
+<li><strong>A variant without a prefix belongs to this file.</strong> <code>Circle(r)</code> does not match the <code>Circle</code> of <code>shapes</code>: <code>check</code> gives <code>E0515</code> and says which name to write.</li>
+<li><strong>A field <code>_x</code> belongs to the module only.</strong> Reading, writing or destructuring <code>a._balance</code> out here is <code>E0557</code>, and a type with private fields cannot be built from outside: the module offers a function that does it. Copying it with <code>shapes.Account { ..a, owner: "Rui" }</code> is fine. <code>print</code>, <code>reflect</code> and <code>json.parse(text, shapes.Account)</code> still see every field.</li>
+<li><strong>Only the module gives methods to its types.</strong> <code>impl shapes.Point { … }</code> is an error: write a function that takes the value.</li>
+<li><strong>The types of the library have no prefix:</strong> <code>Frame</code>, not <code>data.Frame</code>.</li>
+<li>In a condition, the literal takes parentheses, like the others: <code>if p == (shapes.Point { x: 1, y: 2 }) { … }</code>.</li>
+</ul>
+<p><code>check</code> confirms that the name exists in the module (<code>E0617</code>) and that the fields of the literal and of the pattern are those of the type. The types of the values are checked at run time.</p>
 </section>
 <section class="page" id="fundamentos" data-src="75208e6b21bd3690">
 <p class="eyebrow">Fundamentals</p>
@@ -2857,7 +2869,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>The instants <code>task.spawn</code> and <code>task.end</code> mark the start and the end of tasks, with the error of the ones that failed. To mark parts of your own program, use <a href="#trace-mod"><code>trace.span</code></a>. The trace keeps the first 524,288 events and says how many were left out. It cannot be combined with <code>--jit</code>. A <code>task.guard</code> marks an error that it contained.</p>
 </section>
 
-<section class="page" id="pkgs" data-src="2f663a08319770f5">
+<section class="page" id="pkgs" data-src="109a9bea5a909189">
 <p class="eyebrow">Tools</p>
 <h1>Packages</h1>
 <p class="lead">A dependency is a git repository, pinned by the commit and by the hash of its content.</p>
@@ -4440,7 +4452,7 @@ corpus and not only its end.</p>
 <code>add/sub/mul/div(o)</code>, <code>exp()</code>, <code>conj()</code>.</p>
 <pre data-n="1"></pre>
 </section>
-<section class="page" id="gramatica" data-src="d1c0b4d273511eb5">
+<section class="page" id="gramatica" data-src="831f059ffc5dd6b9">
 <p class="eyebrow">Reference</p>
 <h1>Grammar</h1>
 <p class="lead">The syntax that the parser accepts, in EBNF notation.</p>
@@ -4459,7 +4471,7 @@ corpus and not only its end.</p>
 <pre data-n="5"></pre>
 <h2 id="gramatica-instrucoes">Statements</h2>
 <pre data-n="6"></pre>
-<p>In a pattern, a name that starts with an upper-case letter is a variant. In lower case, it accepts any value and gives it that name. The comma between arms is required before <code>(</code> and <code>[</code>, unless the previous arm ends in a block.</p>
+<p>In a pattern, a name that starts with an upper-case letter is a variant, and a name with a prefix (<code>lib.Tom</code>) is the variant of that module. In lower case, it accepts any value and gives it that name. The comma between arms is required before <code>(</code> and <code>[</code>, unless the previous arm ends in a block.</p>
 <h2 id="gramatica-expressoes">Expressions</h2>
 <pre data-n="7"></pre>
 <p>In the condition of an <code>if</code>, <code>while</code>, <code>for</code> or <code>match</code>, <code>Name {</code> opens the block and not a struct. If you need a struct there, put it in parentheses.</p>
@@ -4491,7 +4503,7 @@ corpus and not only its end.</p>
 <p>In <code>infer m on x</code> and <code>embed m on x</code>, everything after <code>on</code> belongs to the input. To use the result in a calculation, store it in a variable first or put the expression in parentheses.</p>
 </section>
 
-<section class="page" id="gramatica-completa" data-src="86d7deaf302ab1fb">
+<section class="page" id="gramatica-completa" data-src="3dc1631074200eeb">
 <p class="eyebrow">Reference</p>
 <h1>Full grammar</h1>
 <p class="lead">All the syntax rules of Ayize, in a single block. This is the grammar that the tests check the parser against.</p>
@@ -4578,7 +4590,7 @@ corpus and not only its end.</p>
 <p>By default, only one <code>spawn</code> task runs at a time, and the order is always the same for the same program. The program ends when <code>main</code> ends, even with tasks left to finish. The details are in <a href="#conc">Concurrency</a>.</p>
 </section>
 
-<section class="page" id="keywords" data-src="05e569ffb7e9f711">
+<section class="page" id="keywords" data-src="8c297d7e6ff5dc1c">
 <p class="eyebrow">Reference</p>
 <h1>Reserved words, operators and builtins</h1>
 <p class="lead">Everything that the language reserves and everything that is always available without <code>import</code>.</p>
@@ -4698,7 +4710,7 @@ corpus and not only its end.</p>
   <tr><td><code>Ok(v)</code> · <code>Err(e)</code> · <code>is_ok(r)</code> · <code>is_err(r)</code> · <code>unwrap_or(r, d)</code></td><td>Result</td></tr>
   <tr><td><code>assert(cond, message?)</code> · <code>assert_eq</code> · <code>assert_ne</code> · <code>assert_err</code> · <code>assert_close</code></td><td>fail with <code>E0550</code> (see <a href="#test-assercoes">Assertions</a>)</td></tr>
   <tr><td><code>chan(n?)</code> · <code>spawn</code> · <code>close(c)</code></td><td>concurrency</td></tr>
-  <tr><td><code>reflect(T)</code></td><td>returns the <code>TypeInfo { name, fields, methods, properties }</code> of the type or value; the methods include the union of the <code>impl</code> blocks, and the properties (<code>@property</code>) come separately</td></tr>
+  <tr><td><code>reflect(T)</code></td><td>returns the <code>TypeInfo { name, fields, methods, properties }</code> of the type or value; the methods include the union of the <code>impl</code> blocks, and the properties (<code>@property</code>) come separately. <code>name</code> includes the module that declares the type (<code>lib.P</code>), for an <code>enum</code> too</td></tr>
 </table>
 <h2 id="keywords-removed">Keywords removed in v0.3</h2>
 <p>The following words, which were reserved, were <strong>removed from the lexicon</strong> and are now ordinary identifiers. Code that used them as method names (<code>x.with(y)</code>, <code>x.pipeline</code>) still works:</p>
@@ -4724,7 +4736,7 @@ corpus and not only its end.</p>
 <p class="note">Note: <code>model</code> is <strong>not</strong> deprecated. It stays as a configuration struct that you reach by name (the way to give it real AI semantics is left for later).</p>
 </section>
 
-<section class="page" id="error-codes" data-src="0c4af2e710a6b785">
+<section class="page" id="error-codes" data-src="9352be241a57f59f">
 <p class="eyebrow">Reference</p>
 <h1>Error codes</h1>
 <p class="lead">Each error has a code, and the message points at the cause. This is a selection of the most common ones.</p>
@@ -4746,13 +4758,13 @@ corpus and not only its end.</p>
   <tr id="E0503"><td><code>E0503</code></td><td>a position or slice bound of the wrong type, or a value that cannot be sliced</td></tr>
   <tr id="E0510"><td><code>E0510</code></td><td>conflict between concrete types (for example, <code>1 + "x"</code>, or <code>a + "x"</code> after <code>let a = 1</code>)</td></tr>
   <tr id="E0513"><td><code>E0513</code></td><td>shape mismatch in an <code>@</code> with annotated shapes</td></tr>
-  <tr id="E0515"><td><code>E0515</code></td><td>a <code>match</code> arm that never matches: a variant that the enum of the target does not have, the wrong number of fields, or a pattern of another type (only when the type of the target is known)</td></tr>
+  <tr id="E0515"><td><code>E0515</code></td><td>a <code>match</code> arm that never matches: a variant that the enum of the target does not have, the wrong number of fields, or a pattern of another type (only when the type of the target is known); or a variant without a prefix that no <code>enum</code> of the file has (<a href="#modules-nomear">one from a module</a> is written <code>lib.Tom</code>)</td></tr>
   <tr id="E0521"><td><code>E0521</code></td><td>a number that does not fit in its type: overflow in a calculation, <code>let x: u8 = 300</code>, a conversion, or a bit shift larger than the type</td></tr>
   <tr id="E0547"><td><code>E0547</code></td><td>a <code>match</code> without a matching arm (and without <code>_</code>)</td></tr>
   <tr id="E0554"><td><code>E0554</code></td><td>an argument does not match the annotated type of the parameter (runtime)</td></tr>
   <tr id="E0555"><td><code>E0555</code></td><td>the returned value does not match the annotated return type</td></tr>
   <tr id="E0556"><td><code>E0556</code></td><td>a <code>struct</code> literal or a field assignment does not match the declaration, or <code>P { ..base }</code> with a base that is not a <code>P</code></td></tr>
-  <tr id="E0557"><td><code>E0557</code></td><td>a member of a module prefixed with <code>_</code> is private</td></tr>
+  <tr id="E0557"><td><code>E0557</code></td><td>a name or a field that starts with <code>_</code> is private to the <a href="#modules-nomear">module</a> that declares it</td></tr>
   <tr id="E0558"><td><code>E0558</code></td><td><code>parallel.map</code>/<code>parallel.go</code> mutates a captured variable (the mutation would be lost in the worker's copy)</td></tr>
   <tr id="E0559"><td><code>E0559</code></td><td>allocation above the limit: <code>repeat</code> above 1 GiB, or a materialized range with more than 2<sup>25</sup> elements (<code>for i in 0..n</code> is still lazy and without a limit)</td></tr>
   <tr id="E0560"><td><code>E0560</code></td><td>a method required by a <code>contract</code> is missing</td></tr>
@@ -4774,7 +4786,7 @@ corpus and not only its end.</p>
   <tr id="E0614"><td><code>E0614</code></td><td><code>ffi.open</code> of a native library that was not <a href="#ffi-permissao">authorised</a></td></tr>
   <tr id="E0615"><td><code>E0615</code></td><td>a native library or function that does not exist or cannot be loaded, or an unsupported signature (more than 6 arguments)</td></tr>
   <tr id="E0616"><td><code>E0616</code></td><td>a function that is too large: more than 65,535 statements, constants or registers, or a call with more than 254 arguments. Split it into smaller functions</td></tr>
-  <tr id="E0617"><td><code>E0617</code></td><td>unknown type in an annotation (<code>x: Foo</code>), or a <code>map</code> whose key is not <code>string</code></td></tr>
+  <tr id="E0617"><td><code>E0617</code></td><td>unknown type (<code>x: Foo</code>, <code>lib.Foo</code>, <code>impl Foo { … }</code>), or a <code>map</code> whose key is not <code>string</code></td></tr>
   <tr id="E0618"><td><code>E0618</code></td><td>an unknown <a href="#annotations">annotation</a>, or one on a declaration that does not accept them. A <code>fn</code> only accepts <a href="#funcional"><code>@pure</code></a>, a <code>fn test_*</code> also <a href="#test-paralelo"><code>@serial</code></a>, and a <code>fn</code> with no parameters also <a href="#test-modelos"><code>@model</code></a></td></tr>
   <tr id="E0619"><td><code>E0619</code></td><td>two <code>fn test_*</code> with the same name in the same file: only the last one ran</td></tr>
   <tr id="E0620"><td><code>E0620</code></td><td>the process ended in the middle of a <a href="#test-isolado">test</a>: an <code>os.exit</code>, a signal or a native library that crashed</td></tr>
@@ -5209,7 +5221,7 @@ corpus and not only its end.</p>
 </table>
 </section>
 
-<section class="page" id="aeps" data-src="d34a97aba3c22304">
+<section class="page" id="aeps" data-src="f6753292a0e3824b">
 <p class="eyebrow">Reference</p>
 <h1>AEPs: evolution proposals</h1>
 <p class="lead">The <strong>AEPs</strong> are the design documents of Ayize, the equivalent of the PEP (Python) or the JEP (Java). They are written in Portuguese; the titles are translated here. <em>Standards Track</em> follows the <strong>spec-first</strong> rule: spec + reference implementation + tests before moving to <code>Final</code>.</p>
@@ -5288,6 +5300,7 @@ corpus and not only its end.</p>
   <tr id="aep-69"><td>69</td><td>Model contract: a model written in Ayize is used like a builtin, and <code>ayize test --model</code></td><td>Accepted</td></tr>
   <tr id="aep-72"><td>72</td><td>Operators between columns, <code>df["column"]</code> and <code>Lazy</code> with the same code</td><td>Accepted</td></tr>
   <tr id="aep-73"><td>73</td><td>Tests: annotations with arguments, assertions that show the values, and snapshots</td><td>Accepted</td></tr>
+  <tr id="aep-75"><td>75</td><td>Types across modules: <code>lib.P</code>, identity by file, and a <code>check</code> that sees past the <code>import</code></td><td>Accepted</td></tr>
   <tr id="aep-76"><td>76</td><td>Charts (<code>plot</code>) and notebook (<code>ayize kernel</code>)</td><td>Accepted</td></tr>
 </table>
 </section>

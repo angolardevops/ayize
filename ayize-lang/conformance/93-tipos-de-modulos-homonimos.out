@@ -1,0 +1,14 @@
+util.T { a: 1 } util.T { b: x } a:1 b:x
+false true T { z: 1 }
+false false
+2
+7
+util.T [a] [mostra]
+util.T [b] [mostra]
+T [z]
+util.Cor Cor
+util.T { a: 2 } util.T { b: y }
+Err($: missing field `b` of util.T (type string))
+b:x
+a:1
+true true false

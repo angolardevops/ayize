@@ -1,0 +1,20 @@
+struct T {
+    a: int
+}
+
+impl T {
+    fn mostra(self) -> string => "a:${self.a}"
+}
+
+enum Cor {
+    Lisa
+    Tom(int)
+}
+
+fn novo(a: int) -> T => T { a: a }
+
+fn tom(n: int) -> Cor => Tom(n)
+
+fn le(t: T) -> int => t.a
+
+fn nivel(c: Cor) -> int => match c { Lisa => { 0 }, Tom(n) => { n } }

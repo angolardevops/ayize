@@ -1,0 +1,18 @@
+struct T {
+    b: string
+}
+
+impl T {
+    fn mostra(self) -> string => "b:${self.b}"
+}
+
+enum Cor {
+    Lisa
+    Tom(string)
+}
+
+fn novo(b: string) -> T => T { b: b }
+
+fn tom(s: string) -> Cor => Tom(s)
+
+fn lisa() -> Cor => Lisa

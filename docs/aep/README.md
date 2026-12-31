@@ -82,6 +82,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [69](AEP-0069.md) | Contrato de modelo: `Trainable`, `Predictor`, `Generator`, `Embedder`, `Persistent`, `ayize test --model` | Standards Track | Accepted |
 | [72](AEP-0072.md) | Operadores entre colunas, `df["coluna"]` e `Lazy` com o mesmo código | Standards Track | Accepted |
 | [73](AEP-0073.md) | Testes: anotações com argumentos (`@cases`, `@fails`, `@timeout`…), asserções que mostram os valores, snapshots | Standards Track | Accepted |
+| [75](AEP-0075.md) | Tipos entre módulos: `modulo.Tipo` em anotações, literais e padrões, identidade por ficheiro, `check` para lá do `import` | Standards Track | Accepted |
 | [76](AEP-0076.md) | Gráficos (`plot`) e notebook (`ayize kernel`): SVG, HTML e PNG, e Ayize no Jupyter | Standards Track | Accepted |
 
 > Os AEPs 54–60 são os blocos do [ADR-0012](../adr/0012-paradigma-funcional.md) (paradigma funcional).

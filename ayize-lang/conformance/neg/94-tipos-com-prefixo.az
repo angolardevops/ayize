@@ -1,0 +1,28 @@
+// AEP-0075: os nomes de outro módulo são confirmados antes de correr.
+import data
+import pecas
+import pecas as p
+
+struct Q { a: int }
+
+impl pecas.Fala for Q {}
+impl pecas.Nada for Q {}
+impl Errado { fn m(self) => 1 }
+
+fn a(x: pecas.Cort) => x
+fn b(x: outro.P) => x
+fn c(x: data.Frame) => x
+fn d(x: pecas.Tom) => x
+fn e(x: pecas._Oculto) => x
+fn f() => pecas.P { y: 1 }
+fn g() => p.P {}
+fn h() => pecas.Conta { dono: "Ana" }
+fn i(c) => pecas.Conta { ..c, _saldo: 1 }
+fn j(c) => match c { Tom(n) => n, _ => 0 }
+fn k(c) => match c { pecas.Tom => 1, _ => 0 }
+fn l(c) => match c { pecas.LIMITE => 1, _ => 0 }
+fn m(c) => match c { pecas.Conta { _saldo, .. } => _saldo, _ => 0 }
+fn n(c) => match c { pecas.P {} => 1, _ => 0 }
+fn o<T: pecas.P>(x: T) => x
+
+fn main() {}

@@ -953,7 +953,7 @@ pub(crate) struct Target {
     module: Option<ModuleId>,
 }
 
-/// O nome com que um módulo foi importado e o ficheiro dele.
+/// A etiqueta de um módulo (ver `typing::module_label`) e o ficheiro dele.
 struct ModuleId {
     name: String,
     file: PathBuf,
@@ -1000,7 +1000,7 @@ impl Target {
     /// Como aparece nas mensagens e no `trace`: `f`, ou `m.f`.
     fn label(&self) -> String {
         match &self.module {
-            Some(m) => format!("{}.{}", m.name, self.name),
+            Some(m) => format!("{}.{}", crate::typing::shown(&m.name), self.name),
             None => self.name.clone(),
         }
     }
