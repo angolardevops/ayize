@@ -7,7 +7,55 @@
 //! Só corre a sério com a feature `jit` (LLVM 18). Sem ela, `--native` recusa de forma
 //! limpa e o teste no-opa (passa), para não bloquear a CI base.
 
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+
+/// Uma pasta só deste processo: duas corridas da suíte ao mesmo tempo não partilham ficheiros.
+fn run_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("ayize_aot_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Corre um programa que começa por escrever uma linha e tem de acabar até `limit` depois dela. Conta a partir da
+/// linha, e não do arranque: o macOS examina cada binário novo antes de o deixar correr, e com a máquina carregada
+/// isso já levou 19 s.
+fn run_until_stop(name: &str, path: &std::path::Path, limit: Duration) -> (ExitStatus, String, String) {
+    let mut child = Command::new(path).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("failed to run native binary");
+    let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let (started, has_started) = mpsc::channel();
+    let (ended, has_ended) = mpsc::channel();
+    let stdout = std::thread::spawn(move || {
+        let mut text = vec![0];
+        // Sem uma primeira letra, o programa acabou sem escrever nada: quem chama vê a saída vazia.
+        let n = out.read(&mut text).unwrap();
+        text.truncate(n);
+        let _ = started.send(());
+        out.read_to_end(&mut text).unwrap();
+        let _ = ended.send(());
+        String::from_utf8_lossy(&text).into_owned()
+    });
+    let stderr = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        err.read_to_end(&mut text).unwrap();
+        String::from_utf8_lossy(&text).into_owned()
+    });
+    let mut give_up = |why: &str| -> ! {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("{name}: {why}")
+    };
+    if has_started.recv_timeout(Duration::from_secs(180)).is_err() {
+        give_up("the native binary did not start");
+    }
+    if has_ended.recv_timeout(limit).is_err() {
+        give_up("the native binary did not stop at the error (kept running)");
+    }
+    (child.wait().unwrap(), stdout.join().unwrap(), stderr.join().unwrap())
+}
 
 /// `ayize run <path>` (interpretador) → stdout sem linhas de diagnóstico (`[...]`).
 fn interp_output(bin: &str, path: &std::path::Path) -> String {
@@ -30,7 +78,7 @@ fn native_binary_matches_interpreter() {
         return;
     }
     let bin = env!("CARGO_BIN_EXE_ayize");
-    let dir = std::env::temp_dir();
+    let dir = run_dir("cases");
 
     // Um programa por tipo escalar de retorno de `main` (int/float/bool).
     let cases: &[&str] = &[
@@ -250,6 +298,8 @@ fn native_binary_matches_interpreter() {
     for (i, src) in cases.iter().enumerate() {
         let src_path = dir.join(format!("ayize_aot_{i}.az"));
         let bin_path = dir.join(format!("ayize_aot_{i}.bin"));
+        // Os ficheiros que os programas escrevem também ficam na pasta desta corrida.
+        let src = src.replace("/tmp/ayz_aot_", &format!("{}/", dir.display()));
         std::fs::write(&src_path, src).unwrap();
 
         let build = Command::new(bin)
@@ -279,9 +329,9 @@ fn native_binary_matches_interpreter() {
             "case {i}: native binary output diverges from the interpreter"
         );
 
-        let _ = std::fs::remove_file(&src_path);
         let _ = std::fs::remove_file(&bin_path);
     }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Um `main` com `?` compila; se acaba num `Err`, o executável falha como o `ayize run`.
@@ -773,7 +823,7 @@ fn native_stops_at_the_error_point() {
         return;
     }
     let bin = env!("CARGO_BIN_EXE_ayize");
-    let dir = std::env::temp_dir();
+    let dir = run_dir("stop");
     let cases = [
         (
             "idx",
@@ -866,8 +916,8 @@ fn native_stops_at_the_error_point() {
         ),
     ];
     for (name, src, code) in cases {
-        let src_path = dir.join(format!("ayize_aot_stop_{name}_{}.az", std::process::id()));
-        let bin_path = dir.join(format!("ayize_aot_stop_{name}_{}.bin", std::process::id()));
+        let src_path = dir.join(format!("{name}.az"));
+        let bin_path = dir.join(format!("{name}.bin"));
         std::fs::write(&src_path, src).unwrap();
         let build = Command::new(bin)
             .args(["build", "--native"])
@@ -878,31 +928,14 @@ fn native_stops_at_the_error_point() {
             .expect("failed to launch ayize build --native");
         assert!(build.status.success(), "{name}: must build:\n{}", String::from_utf8_lossy(&build.stderr));
 
-        let mut child = Command::new(&bin_path)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .expect("failed to run native binary");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        let status = loop {
-            if let Some(st) = child.try_wait().unwrap() {
-                break st;
-            }
-            if std::time::Instant::now() > deadline {
-                let _ = child.kill();
-                panic!("{name}: the native binary did not stop at the error (kept running)");
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        };
-        let out = child.wait_with_output().unwrap();
+        let (status, out, err) = run_until_stop(name, &bin_path, Duration::from_secs(20));
         assert!(!status.success(), "{name}: must exit != 0");
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "antes\n", "{name}: nothing may run after the error");
+        assert_eq!(out, "antes\n", "{name}: nothing may run after the error");
         // o MESMO código E05xx que o interpretador reporta (antes: mensagem genérica sem código).
-        let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains("runtime error") && err.contains(code), "{name}: must report {code}, got: {err}");
-        let _ = std::fs::remove_file(&src_path);
         let _ = std::fs::remove_file(&bin_path);
     }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// LE-006 (B3): recursão sem fim no binário nativo dá `[E0522]` e exit 1, como o interpretador,
