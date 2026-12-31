@@ -417,6 +417,7 @@ Options:
       --filter <TEXTO>   Só os testes cujo nome, com os `describe`, tenha este texto (repetível)
       --tag <ETIQUETA>   Só os testes com esta etiqueta (repetível)
       --shard <I/N>      Só a parte I de N
+      --model            Só os casos `@model`: as verificações do contrato de um modelo. É um erro não haver nenhum
   -j, --jobs <N>         Ficheiros ao mesmo tempo; por omissão, tantos quantos os núcleos
       --timeout <TEMPO>  Reprova um teste que demore mais (`500ms`, `30s`, `2m`); por omissão, não há limite
       --fail-fast        Pára no primeiro teste que falhe

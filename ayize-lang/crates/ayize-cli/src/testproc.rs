@@ -204,12 +204,13 @@ struct Runner<'a> {
 impl<'a> Runner<'a> {
     fn run(path: &Path, info: TestRun, has_tests: bool, opts: &'a RunOptions, live: bool, stop: &'a AtomicBool) -> Result<FileRun, String> {
         let mut out = FileRun { run: info, filtered: 0, other_shards: 0, stopped: false, output: None };
-        if !has_tests {
+        let models = opts.select.models;
+        if !has_tests || (models && out.run.models.is_empty()) {
             return Ok(out);
         }
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         // Só com `fn test_*()`, sabe-se já se algum foi escolhido: se não, poupa-se o processo.
-        if !out.run.top_level {
+        if !out.run.top_level && out.run.models.is_empty() {
             let picks: Vec<Pick> = out.run.functions.iter().map(|f| opts.select.pick(&name, std::slice::from_ref(f), &[])).collect();
             if !picks.contains(&Pick::Run) {
                 out.filtered = picks.iter().filter(|p| **p == Pick::Filtered).count();
@@ -430,7 +431,7 @@ impl Seen {
                 let error = Some(ended(&format!("{} in the middle of the test", died(status))));
                 seen.done.push(path.clone());
                 let can_retry = !is_top_level(&path);
-                seen.results.push((TestResult { path, passed: false, error, duration_ms: 0, kind: "unit", fuzz_cases: None }, can_retry));
+                seen.results.push((TestResult { path, passed: false, error, duration_ms: 0, kind: "unit", fuzz_cases: None, note: None }, can_retry));
             }
         }
         Ok(seen)
@@ -470,6 +471,9 @@ fn request(path: &str, procs: Option<u16>, plan: &WorkerPlan) -> String {
     plan.select.tags.iter().for_each(|t| line(&["tag", t]));
     if let Some((i, n)) = plan.select.shard {
         line(&["shard", &i.to_string(), &n.to_string()]);
+    }
+    if plan.select.models {
+        line(&["models"]);
     }
     if plan.fail_fast {
         line(&["fail-fast"]);
@@ -524,6 +528,7 @@ fn serve(dir: &Path) -> Result<(), String> {
                 let num = |s: &String| s.parse().map_err(|_| "invalid request");
                 plan.select.shard = Some((num(i)?, num(n)?));
             }
+            ("models", []) => plan.select.models = true,
             ("fail-fast", []) => plan.fail_fast = true,
             ("timeout", [ms]) => plan.timeout = Some(Duration::from_millis(ms.parse().map_err(|_| "invalid request")?)),
             _ => return Err("invalid request".to_string()),

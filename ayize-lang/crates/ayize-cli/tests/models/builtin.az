@@ -1,0 +1,18 @@
+// Os três modelos da biblioteca passam as verificações que um modelo escrito em Ayize passa (AEP-0069 §7).
+import gpt
+import llama
+
+@model
+fn gpt_model() -> ModelCase {
+    return ModelCase { create: fn(seed: int) => gpt.new(8, 8, 8, 16, 2, 2, seed), data: [1, 2, 3, 4, 1, 2, 3, 4], config: TrainConfig { steps: 20 }, input: [1, 2] }
+}
+
+@model
+fn llama_model() -> ModelCase {
+    return ModelCase { create: fn(seed: int) => llama.new(8, 8, 8, 16, 2, 1, 2, seed), data: [1, 2, 3, 4, 1, 2, 3, 4], config: TrainConfig { steps: 20 }, input: [1, 2] }
+}
+
+@model
+fn classifier() -> ModelCase {
+    return ModelCase { create: fn(seed: int) => gpt.classifier(8, 8, 8, 16, 2, 3, seed), data: [([1, 2], 0), ([3, 4], 1), ([5, 6], 2)], config: TrainConfig { epochs: 20 }, input: [3, 4] }
+}

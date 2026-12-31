@@ -23,6 +23,9 @@ contract Persistent {
 }
 ";
 
+/// A anotação de uma função que descreve um caso do `ayize test --model`.
+pub const CASE: &str = "model";
+
 /// Os nomes dos contratos builtin, para as listas de tipos conhecidos.
 pub const CONTRACTS: &[&str] = &[
     "Trainable",
@@ -216,6 +219,7 @@ pub fn literal_fields(name: &str) -> Option<(&'static [&'static str], &'static [
             &["loss", "first_loss", "final_loss", "steps", "epochs"],
             &["accuracy", "val_loss", "val_accuracy"],
         )),
+        "ModelCase" => Some((&["create", "input"], &["data", "config"])),
         _ => None,
     }
 }

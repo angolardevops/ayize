@@ -199,6 +199,9 @@ enum Cmd {
         /// Só a parte I de N. As partes não se sobrepõem, e juntas são todos os testes.
         #[arg(long, value_name = "I/N", value_parser = parse_shard)]
         shard: Option<(u32, u32)>,
+        /// Só os casos `@model`: as verificações do contrato de um modelo. É um erro não haver nenhum.
+        #[arg(long)]
+        model: bool,
         /// Corre até N ficheiros ao mesmo tempo. Por omissão, tantos quantos os núcleos.
         #[arg(long, short = 'j', value_name = "N", value_parser = clap::value_parser!(u16).range(1..=1024))]
         jobs: Option<u16>,
@@ -649,10 +652,10 @@ fn main() -> ExitCode {
         Cmd::Fmt { alvo, check, .. } => cmd_fmt(alvo.as_deref(), check),
         Cmd::Fix { ficheiro, return_nil, check } => with_entry(ficheiro, |p| cmd_fix(p, check, return_nil)),
         Cmd::TestFile { dir } => testproc::worker(&dir),
-        Cmd::Test { alvos, filter, tag, shard, jobs, timeout, fail_fast, retries, watch, leaks, procs, allow_ffi, allow_empty, member, deps, .. } => {
+        Cmd::Test { alvos, filter, tag, shard, model, jobs, timeout, fail_fast, retries, watch, leaks, procs, allow_ffi, allow_empty, member, deps, .. } => {
             if alvos.is_empty() {
                 match workspace_here() {
-                    Ok(Some(ws)) => return cmd_test_members(ws, allow_empty, fail_fast, watch),
+                    Ok(Some(ws)) => return cmd_test_members(ws, model, allow_empty, fail_fast, watch),
                     Ok(None) => {}
                     Err(e) => return report("test", Err(e)),
                 }
@@ -673,7 +676,7 @@ fn main() -> ExitCode {
             let run = testproc::RunOptions {
                 procs,
                 jobs: jobs.map_or_else(|| testproc::RunOptions::default().jobs, usize::from),
-                select: Selection { filters: filter, tags: tag, shard },
+                select: Selection { filters: filter, tags: tag, shard, models: model },
                 timeout,
                 fail_fast,
                 retries,
@@ -1320,7 +1323,7 @@ const NO_MATCH: u8 = 3;
 
 /// `ayize test` na raiz de um workspace: um `ayize test -p` por membro, com as mesmas opções. Num processo só
 /// dele, cada um tem a sua pasta, as suas dependências e o seu `[ffi] allow`, como se se lá estivesse.
-fn cmd_test_members(ws: Project, allow_empty: bool, fail_fast: bool, watch: bool) -> ExitCode {
+fn cmd_test_members(ws: Project, model: bool, allow_empty: bool, fail_fast: bool, watch: bool) -> ExitCode {
     let root = ws.root.clone();
     // A lista de membros pode mudar entre duas voltas; se a nova não se ler, vigia-se a que havia.
     let ws = std::cell::RefCell::new(ws);
@@ -1334,14 +1337,17 @@ fn cmd_test_members(ws: Project, allow_empty: bool, fail_fast: bool, watch: bool
         || {
             let result = Project::open(&root).and_then(|now| {
                 *ws.borrow_mut() = now;
-                test_members(&ws.borrow(), allow_empty, fail_fast)
+                test_members(&ws.borrow(), model, allow_empty, fail_fast)
             });
             report("test", result)
         },
     )
 }
 
-fn test_members(ws: &Project, allow_empty: bool, fail_fast: bool) -> Result<(), String> {
+/// Como se escreve um caso do `ayize test --model`.
+const MODEL_HINT: &str = "write a `@model fn name() -> ModelCase` in a test file";
+
+fn test_members(ws: &Project, model: bool, allow_empty: bool, fail_fast: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("could not find the ayize executable: {e}"))?;
     let (mut ran, mut unmatched, mut failed) = (0, 0, None::<Vec<&str>>);
     let mut members = ws.members.iter();
@@ -1350,9 +1356,12 @@ fn test_members(ws: &Project, allow_empty: bool, fail_fast: bool) -> Result<(), 
         // Um ficheiro que não se lê conta: é o processo do membro que diz porquê.
         let has_tests = project_sources(&m.dir)?
             .iter()
-            .any(|f| ayize_driver::scan_tests(&f.to_string_lossy()).map_or(true, |(run, has)| has || run.is_suite || run.ignored_main));
+            .any(|f| ayize_driver::scan_tests(&f.to_string_lossy()).map_or(true, |(run, has)| match model {
+                true => !run.models.is_empty(),
+                false => has || run.is_suite || run.ignored_main,
+            }));
         if !has_tests {
-            eprintln!("{name}: no tests");
+            eprintln!("{name}: no {}", if model { "model cases" } else { "tests" });
             continue;
         }
         eprintln!("{name}:");
@@ -1384,6 +1393,8 @@ fn test_members(ws: &Project, allow_empty: bool, fail_fast: bool) -> Result<(), 
     }
     Err(if unmatched > 0 {
         "no test in this workspace matches the `--filter` and `--tag` given".to_string()
+    } else if model {
+        format!("no model cases found in this workspace\n  hint: {MODEL_HINT}")
     } else {
         "no tests found in this workspace\n  hint: write `fn test_*()`; `--allow-empty` accepts a run without tests".to_string()
     })
@@ -1518,13 +1529,14 @@ fn run_test_files(files: &[std::path::PathBuf], what: &str, opts: &TestOptions) 
         other_shards += file_run.other_shards;
         stopped |= file_run.stopped;
         let run = file_run.run;
-        if run.ignored_main {
+        let models = opts.run.select.models;
+        if run.ignored_main && !models {
             eprintln!(
                 "warning: {path}: `fn main()` is not run by `ayize test`\n  hint: move its `test.*` calls to the \
                  top level of a file without `main`, or into a `fn test_*()`"
             );
         }
-        if run.is_suite && run.outcomes.is_empty() && file_run.filtered + file_run.other_shards == 0 && !file_run.stopped {
+        if run.is_suite && !models && run.outcomes.is_empty() && file_run.filtered + file_run.other_shards == 0 && !file_run.stopped {
             eprintln!("{path}: imports a test module but registers no tests");
             broken += 1;
         }
@@ -1555,6 +1567,11 @@ fn run_test_files(files: &[std::path::PathBuf], what: &str, opts: &TestOptions) 
             }
             if !select.tags.is_empty() {
                 eprintln!("  → a test gets a tag with `test.it(name, f, tags: [\"…\"])`, or from its `test.describe`");
+            }
+        } else if select.models {
+            eprintln!("no model cases found in {what}");
+            if !opts.allow_empty {
+                eprintln!("  → {MODEL_HINT}");
             }
         } else {
             eprintln!("no tests found in {what}");
@@ -1588,6 +1605,11 @@ fn run_test_files(files: &[std::path::PathBuf], what: &str, opts: &TestOptions) 
                 eprintln!("{}", bold(path));
             }
         }
+        // As verificações de um modelo só dizem alguma coisa com o nome dele por cima.
+        let suite = |r: &TestOutcomeV2| (r.kind == "model").then(|| r.path.first().cloned()).flatten();
+        if let Some(name) = suite(r).filter(|_| i == 0 || suite(&results[i - 1]) != suite(r) || headers.iter().any(|(first, _)| *first == i)) {
+            eprintln!("{}", bold(&name));
+        }
         let label = r.path.last().cloned().unwrap_or_default();
         let indent = "  ".repeat(r.path.len().saturating_sub(1));
         let timing = if r.duration_ms > 0 { dim(&format!(" ({} ms)", r.duration_ms)) } else { String::new() };
@@ -1607,7 +1629,8 @@ fn run_test_files(files: &[std::path::PathBuf], what: &str, opts: &TestOptions) 
                 let fuzz_info = r.fuzz_cases.map(|n| dim(&format!(" [{n} cases]"))).unwrap_or_default();
                 if r.passed {
                     n_passed += 1;
-                    eprintln!("{indent}{} {label}{fuzz_info}{timing}",
+                    let note = r.note.as_ref().map(|n| dim(&format!("  {n}"))).unwrap_or_default();
+                    eprintln!("{indent}{} {label}{note}{fuzz_info}{timing}",
                         match r.kind.as_str() {
                             "fuzz" => green("✓ fuzz"),
                             "e2e"  => green("✓ e2e "),

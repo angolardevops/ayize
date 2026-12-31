@@ -137,6 +137,15 @@ let first_loss: float
 let final_loss: float
 let epochs: int
 
+// O que uma função `@model` devolve, para o `ayize test` (AEP-0069).
+type ModelCase
+// Constrói um modelo novo a partir de uma seed. Pode devolver um `Result`.
+let create: fn(int) -> dyn
+let input: dyn
+// Só fazem falta a um modelo que se treine.
+let data: dyn
+let config: ?TrainConfig
+
 type FullConfig
 
 type LoRAConfig

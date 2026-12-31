@@ -4771,6 +4771,7 @@ fn main() {
 <li><code>val</code>: os dados de validação, ou <code>nil</code>.</li>
 </ul>
 <p>O modelo devolve o valor ou um <code>Result</code>, como preferir. Quem usa <code>train</code>, <code>infer</code> ou <code>embed</code> recebe logo o valor, e um <code>Err</code> pára o programa com a mensagem do modelo (<code>E0631</code>, se ela não trouxer um código). Para o tratar, chama o método, ou usa <a href="#task-guard"><code>task.guard</code></a>. Por isso, trocar um modelo por outro só muda o <code>import</code> e o construtor. <code>from:</code> e <code>method:</code> são só dos modelos da biblioteca.</p>
+<p>Para confirmares que o teu modelo cumpre o que promete, descreve-o numa função <a href="#test-modelos"><code>@model</code></a> e corre <code>ayize test --model</code>.</p>
 
 <h2 id="ai-native-named-arguments-aep-0026">Named arguments (AEP-0026)</h2>
 <p>Qualquer chamada de função, método ou construtor aceita <code>label: value</code> em vez de posição
@@ -5046,7 +5047,8 @@ será proposta e acompanhada numa AEP própria antes de ser prometida aqui.</p>
 <p>Um <code>struct</code>, um <code>model</code> e um <code>dataset</code> aceitam <code>@model</code>, <code>@distributed</code> e
 <code>@checkpoint</code>. Uma <code>fn</code> aceita <a href="#funcional"><code>@pure</code></a>, que não é só
 metadados: é uma promessa verificada. Uma <code>fn test_*</code> aceita também
-<a href="#test-paralelo"><code>@serial</code></a>. Qualquer outra é o erro <a href="#E0618"><code>E0618</code></a>. Os métodos de um
+<a href="#test-paralelo"><code>@serial</code></a>, e uma <code>fn</code> sem parâmetros aceita
+<a href="#test-modelos"><code>@model</code></a>, que a torna um caso do <code>ayize test</code>. Qualquer outra é o erro <a href="#E0618"><code>E0618</code></a>. Os métodos de um
 <code>impl</code> têm também <code>@property</code> e <code>@setter</code>.</p>
 </section>
 
@@ -5269,6 +5271,7 @@ aceita-o.</p>
   <tr><td><code>--filter TEXTO</code></td><td>os que têm este texto no nome completo, com os <code>describe</code> (<code>add › zeros</code>)</td></tr>
   <tr><td><code>--tag ETIQUETA</code></td><td>os que têm esta etiqueta</td></tr>
   <tr><td><code>--shard I/N</code></td><td>a parte <code>I</code> de <code>N</code>, para dividir os testes por várias máquinas</td></tr>
+  <tr><td><code>--model</code></td><td>só as verificações dos casos <a href="#test-modelos"><code>@model</code></a></td></tr>
 </table>
 <p>A etiqueta dá-se com <code>tags:</code> em <code>test.it</code>, <code>e2e.it</code>,
 <code>fuzz.run</code> ou <code>test.describe</code>, e os testes herdam as do seu <code>describe</code>:</p>
@@ -5413,6 +5416,64 @@ $ ayize bench report antes.json depois.json --format markdown</code></pre>
 <p>O formato é <code>text</code>, <code>markdown</code> ou <code>html</code>, uma página só, que abre sem rede. Com dois
 ficheiros, compara-os. Se foram medidos em máquinas diferentes, é um erro: a diferença seria a das
 máquinas. Antes de medir, há um aviso se o portátil estiver a bateria ou se a frequência do CPU puder variar.</p>
+<h2 id="test-modelos">Testar um modelo: <code>@model</code></h2>
+<p>Uma função <code>@model</code> descreve um caso pequeno de um <a href="#ai-native-modelo-proprio">modelo teu</a>, num
+<code>ModelCase</code>. O <code>ayize test</code> vê que contratos o modelo cumpre e corre as verificações de cada um:</p>
+<pre data-doc="testa" data-nota="corre com ayize test"><code>struct Mean { value: list&lt;float&gt; }
+
+impl Mean {
+    fn train(self, data: list&lt;float&gt;, config: TrainConfig) -&gt; TrainResult {
+        let steps = if config.steps != nil { config.steps } else { config.epochs }
+        let first = self.error(data)
+        for _ in 0..steps { self.value[0] = (self.value[0] + data.sum() / data.len()) / 2.0 }
+        let last = self.error(data)
+        return TrainResult { loss: last, first_loss: first, final_loss: last, steps: steps, epochs: steps }
+    }
+    fn error(self, data: list&lt;float&gt;) -&gt; float {
+        let d = self.value[0] - data.sum() / data.len()
+        return d * d
+    }
+    fn predict(self, _input: dyn) -&gt; float { return self.value[0] }
+}
+
+@model
+fn mean() -&gt; ModelCase {
+    return ModelCase {
+        create: fn(seed: int) =&gt; Mean { value: [0.0] },
+        data: [1.0, 2.0, 6.0],
+        config: TrainConfig { steps: 3 },
+        input: nil,
+    }
+}</code></pre>
+<pre class="out"><code class="text">mean
+  ✓      contract  Mean: Trainable, Predictor
+  ✓      training result
+  ✓      loss goes down  9.0000 -&gt; 0.1406
+  ✓      same seed, same result
+  ✓      predict
+  ✓      bad input
+
+6 test(s): 6 passed</code></pre>
+<p><code>create</code> recebe a <code>seed</code> e devolve um modelo novo, ou um <code>Result</code>. <code>input</code> é uma entrada
+válida. <code>data</code> e <code>config</code> só fazem falta se o modelo treinar.</p>
+<table>
+  <tr><th>Verificação</th><th>Contrato</th><th>Passa quando</th></tr>
+  <tr><td><code>contract</code></td><td>todos</td><td>o modelo cumpre pelo menos um; diz quais, e o que falta aos que ficaram a meio</td></tr>
+  <tr><td><code>training result</code></td><td><code>Trainable</code></td><td>as losses são finitas, e <code>steps</code> ou <code>epochs</code> é o que se pediu</td></tr>
+  <tr><td><code>loss goes down</code></td><td><code>Trainable</code></td><td><code>final_loss</code> é menor do que <code>first_loss</code></td></tr>
+  <tr><td><code>same seed, same result</code></td><td><code>Trainable</code></td><td>dois modelos com a mesma <code>seed</code> dão as mesmas losses e respostas, bit a bit</td></tr>
+  <tr><td><code>predict</code></td><td><code>Predictor</code></td><td>a mesma entrada dá sempre a mesma resposta</td></tr>
+  <tr><td><code>generate</code></td><td><code>Generator</code></td><td>a saída começa pelo prompt, só tem inteiros e não passa de <code>max_tokens</code> ids novos</td></tr>
+  <tr><td><code>embed</code></td><td><code>Embedder</code></td><td>é uma lista de floats finitos, sempre a mesma</td></tr>
+  <tr><td><code>save and load</code></td><td><code>Persistent</code></td><td>um modelo criado com outra <code>seed</code> responde o mesmo depois do <code>load</code></td></tr>
+  <tr><td><code>config</code></td><td><code>Persistent</code></td><td><code>config()</code> volta igual depois de escrito em JSON</td></tr>
+  <tr><td><code>broken file</code></td><td><code>Persistent</code></td><td>um ficheiro que falta ou está cortado dá <code>Err</code>, e o modelo responde como antes</td></tr>
+  <tr><td><code>bad input</code></td><td>todos</td><td><code>nil</code>, <code>[]</code> e <code>true</code> não rebentam o interpretador nem acabam o processo; um erro normal serve</td></tr>
+</table>
+<p>Uma verificação que não passe dá o erro <a href="#E0632"><code>E0632</code></a>. São testes como os outros, e <code>--filter</code>,
+<code>--timeout</code> e <code>--shard</code> também as escolhem e limitam. <code>ayize test --model</code> corre só estes casos, e falha se não houver
+nenhum.</p>
+<p>Passar prova o contrato, e não a qualidade: um modelo que passa pode responder mal.</p>
 </section>
 
 <section class="page" id="debug">
@@ -10340,7 +10401,7 @@ selecção dos mais comuns:</p>
   <tr id="E0615"><td><code>E0615</code></td><td>uma biblioteca ou função nativa que não existe ou não se consegue carregar, ou uma assinatura não suportada (mais de 6 argumentos)</td></tr>
   <tr id="E0616"><td><code>E0616</code></td><td>uma função grande de mais: mais de 65 535 statements, constantes ou registos, ou uma chamada com mais de 254 argumentos. Divide-a em funções mais pequenas</td></tr>
   <tr id="E0617"><td><code>E0617</code></td><td>tipo desconhecido numa anotação (<code>x: Foo</code>), ou um <code>map</code> cuja chave não é <code>string</code></td></tr>
-  <tr id="E0618"><td><code>E0618</code></td><td>uma <a href="#annotations">anotação</a> desconhecida, ou numa declaração que não as aceita. Uma <code>fn</code> só aceita <a href="#funcional"><code>@pure</code></a>, e uma <code>fn test_*</code> também <a href="#test-paralelo"><code>@serial</code></a></td></tr>
+  <tr id="E0618"><td><code>E0618</code></td><td>uma <a href="#annotations">anotação</a> desconhecida, ou numa declaração que não as aceita. Uma <code>fn</code> só aceita <a href="#funcional"><code>@pure</code></a>, uma <code>fn test_*</code> também <a href="#test-paralelo"><code>@serial</code></a>, e uma <code>fn</code> sem parâmetros também <a href="#test-modelos"><code>@model</code></a></td></tr>
   <tr id="E0619"><td><code>E0619</code></td><td>duas <code>fn test_*</code> com o mesmo nome no mesmo ficheiro: só a última corria</td></tr>
   <tr id="E0620"><td><code>E0620</code></td><td>o processo acabou a meio de um <a href="#test-isolado">teste</a>: um <code>os.exit</code>, um sinal ou uma biblioteca nativa que rebentou</td></tr>
   <tr id="E0621"><td><code>E0621</code></td><td>um teste deixou <a href="#test-tarefas">tarefas</a> bloqueadas para sempre, ou ainda a correr 5 segundos depois</td></tr>
@@ -10351,6 +10412,7 @@ selecção dos mais comuns:</p>
   <tr id="E0629"><td><code>E0629</code></td><td><code>const</code> inválido: o valor não é constante (uma lista, uma chamada), o nome volta a ligar-se num <code>let</code>, parâmetro ou <code>for</code>, depende de si próprio, ou é um <code>float</code> num padrão de <code>match</code> (ver <a href="#const">Constantes</a>)</td></tr>
   <tr id="E0630"><td><code>E0630</code></td><td>um <code>infer</code> sobre um modelo que tem <code>predict</code> e <code>generate</code>: não se sabe qual chamar. Chama o método, ou declara o tipo do modelo: <code>m: Predictor</code> ou <code>m: Generator</code></td></tr>
   <tr id="E0631"><td><code>E0631</code></td><td>o <code>train</code>, o <code>predict</code>, o <code>generate</code> ou o <code>embed</code> de um modelo devolveu um <code>Err</code> sem código. A mensagem é a do modelo; para tratar o erro, chama o método ou usa <code>task.guard</code></td></tr>
+  <tr id="E0632"><td><code>E0632</code></td><td>um modelo não faz o que o contrato dele promete, numa verificação de <a href="#test-modelos"><code>ayize test --model</code></a>. A mensagem diz o que se esperava e o que veio</td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>aviso: <code>type</code> de registo deprecado; <code>ayize fix</code> reescreve-o em <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>aviso: <code>graph</code>, <code>dataset</code> ou <code>checkpoint</code>, <a href="#keywords-deprecated">deprecados</a></td></tr>
   <tr id="W0024"><td><code>W0024</code></td><td>aviso: um <code>let mut</code> com tipo conhecido é reatribuído com outro tipo conhecido (<code>let mut x = 0</code> e depois <code>x = "s"</code>); declara <code>let mut x: dyn</code> se for de propósito</td></tr>

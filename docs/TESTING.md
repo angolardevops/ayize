@@ -117,6 +117,7 @@ Também podem ir dentro de uma `fn test_*()`. Dentro de `fn main()` não correm,
 | `--filter TEXTO` | os que têm este texto no nome completo, com os `describe` (`add › zeros`) |
 | `--tag ETIQUETA` | os que têm esta etiqueta |
 | `--shard I/N` | a parte `I` de `N`, para dividir os testes por várias máquinas |
+| `--model` | só as verificações dos casos `@model` ([Testar um modelo](#testar-um-modelo)) |
 
 `--filter` e `--tag` podem repetir-se: basta que uma das vezes sirva. Usados juntos, o teste tem de servir aos
 dois. O `--filter` distingue maiúsculas de minúsculas.
@@ -166,8 +167,53 @@ fn test_escreve() {
 }
 ```
 
-O `@serial` só se aceita numa `fn test_*()`. Com `--jobs 1`, os ficheiros correm um a um, e o que os programas
+O `@serial` só se aceita numa `fn test_*()` ou numa função `@model`. Com `--jobs 1`, os ficheiros correm um a um, e o que os programas
 escrevem aparece logo. Com vários, aparece quando o ficheiro acaba, e o stdin deles está vazio.
+
+## Testar um modelo
+
+Uma função `@model` descreve um caso pequeno de um modelo, e o `ayize test` corre as verificações dos contratos
+que ele cumpre (AEP-0069 §7):
+
+```ayize
+import linreg
+
+@model
+fn linear() -> ModelCase {
+    return ModelCase {
+        create: fn(seed: int) => linreg.new(1, seed),
+        data: [([1.0], 3.0), ([2.0], 5.0), ([3.0], 7.0)],
+        config: TrainConfig { steps: 50, seed: 1 },
+        input: [4.0],
+    }
+}
+```
+
+```console
+$ ayize test --model
+linear
+  ✓      contract  linreg.Linear: Trainable, Predictor, Persistent
+  ✓      training result
+  ✓      loss goes down  49.7783 -> 0.4630
+  ✓      same seed, same result
+  ✓      predict
+  ✓      save and load
+  ✓      config
+  ✓      broken file
+  ✓      bad input
+```
+
+- `contract` diz que contratos o modelo cumpre e o que falta aos que ficaram a meio (``not Persistent: it has no
+  `config` ``). Um modelo que não cumpra nenhum falha.
+- Cada verificação recebe um `ModelCase` novo, por isso um modelo que altere os dados não estraga as outras. O
+  primeiro modelo treinado é partilhado; `same seed, same result` treina um segundo.
+- Se o treino falhar, as verificações seguintes não correm: falhavam pela mesma razão.
+- As respostas comparam-se bit a bit. Servem números, texto, listas, tuplos, mapas, structs, tensores, `Column` e
+  `Frame`; outro objecto dá `E0632` a dizê-lo.
+- `--model` corre só estes casos, e falha se não houver nenhum. Sem ela, correm com os outros testes.
+- Passar prova o contrato, e não a qualidade: um modelo que passa pode responder mal.
+
+O que cada verificação pede está em `ayize serve doc`, na página dos testes.
 
 ## Limites, repetições e `--watch`
 
@@ -287,7 +333,7 @@ Estes erros davam `✓` sem o teste ter corrido ou verificado alguma coisa:
 |---|---|
 | `test.expect(x)` sem comparação, como `.to_equal(…)` | o teste falha com `E0550` e a linha do `expect` |
 | duas `fn test_x()` com o mesmo nome | erro `E0619`: só a última corria |
-| `@test`, `@ignore` ou outra anotação numa `fn` | erro `E0618`: não têm efeito; o nome `test_*` é que faz o teste. A excepção é `@serial`, num teste |
+| `@test`, `@ignore` ou outra anotação numa `fn` | erro `E0618`: não têm efeito; o nome `test_*` é que faz o teste. As excepções são `@serial`, num teste, e `@model`, que descreve um modelo a verificar |
 
 O `E0618` e o `E0619` são erros de sintaxe: o ficheiro não corre, nem com `ayize run`, e o `ayize fmt`
 deixa-o como está. Um `test.expect` por comparar numa tarefa `spawn` reprova o teste que a criou; no topo

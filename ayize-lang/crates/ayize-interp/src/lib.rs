@@ -28,6 +28,7 @@ pub(crate) mod http_reactor;
 pub(crate) mod http_serve;
 pub(crate) mod router;
 mod model;
+mod modeltest;
 pub mod modules;
 pub mod parallel;
 mod optim;
@@ -1347,10 +1348,12 @@ pub struct TestOutcomeV2 {
     pub passed: bool,
     pub error: Option<String>,
     pub duration_ms: u64,
-    /// "unit" | "fuzz" | "e2e" | "skip" | "todo"
+    /// "unit" | "fuzz" | "e2e" | "model" | "skip" | "todo"
     pub kind: String,
     /// Casos testados (apenas para fuzz).
     pub fuzz_cases: Option<u64>,
+    /// O que um teste que passou mediu.
+    pub note: Option<String>,
     /// Passou, mas só ao repetir (`--retries`).
     pub flaky: Option<Flaky>,
 }
@@ -1381,6 +1384,8 @@ pub struct TestRun {
     pub top_level: bool,
     /// As `fn test_*()`, pela ordem da fonte.
     pub functions: Vec<String>,
+    /// As funções `@model`, pela ordem da fonte.
+    pub models: Vec<String>,
     /// Um dos testes é `@serial`: o ficheiro não corre ao lado de outros.
     pub serial: bool,
 }
@@ -1388,7 +1393,8 @@ pub struct TestRun {
 /// Corre os testes de um ficheiro (AEP-0067 §2):
 /// - as instruções de topo, se o ficheiro importa `test`, `e2e` ou `fuzz`
 ///   (`test.describe(...)`, `test.it(...)`, …);
-/// - cada `fn test_*()`, pela ordem da fonte.
+/// - cada `fn test_*()`, pela ordem da fonte;
+/// - as verificações de cada função `@model` (AEP-0069 §7).
 ///
 /// A `fn main()` nunca corre: é o programa, não um teste.
 pub fn try_run_tests(path: &Path) -> Result<Vec<TestOutcome>, String> {
@@ -1419,6 +1425,12 @@ impl TestPlan {
             // As instruções de topo são o corpo de uma `main` sintética (modo script).
             top_level: imports_test && program.synthetic_main,
             functions,
+            models: program
+                .functions
+                .iter()
+                .filter(|f| f.annotations.iter().any(|a| a == ayize_parser::model::CASE))
+                .map(|f| f.name.clone())
+                .collect(),
             serial: program.functions.iter().any(|f| f.annotations.iter().any(|a| a == "serial")),
             ignored_main: imports_test && has_main && !program.synthetic_main,
             is_suite: imports_test && has_main,
@@ -1428,7 +1440,7 @@ impl TestPlan {
 
     /// Sem nada para correr, nem se carrega: a descoberta passa por todos os ficheiros do projecto.
     fn is_empty(&self) -> bool {
-        !self.info.top_level && self.info.functions.is_empty()
+        !self.info.top_level && self.info.functions.is_empty() && self.info.models.is_empty()
     }
 }
 
@@ -1469,7 +1481,11 @@ fn run_tests_in(path: &Path, session: std::sync::Arc<ayize_stdlib::testkit::Test
         return Ok(plan.info);
     }
     let TestPlan { program, info } = plan;
-    let (top_level, functions) = (info.top_level, info.functions.clone());
+    let models = info.models.clone();
+    let (top_level, functions) = match session.models_only() {
+        true => (false, Vec::new()),
+        false => (info.top_level, info.functions.clone()),
+    };
 
     // Uma sessão por corrida, partilhada pelas instruções de topo e pelas tarefas `spawn` (que herdam
     // o caminho dos `describe` de quem as cria). Corre DENTRO do escalonador, como o
@@ -1481,6 +1497,7 @@ fn run_tests_in(path: &Path, session: std::sync::Arc<ayize_stdlib::testkit::Test
         duration_ms: 0,
         kind: "unit",
         fuzz_cases: None,
+        note: None,
     };
     let base_buf = base.to_path_buf();
     let run = conc::run_with_test_session(
@@ -1512,6 +1529,11 @@ fn run_tests_in(path: &Path, session: std::sync::Arc<ayize_stdlib::testkit::Test
                     (r, None)
                 });
             }
+
+            // 3. Os casos `@model`.
+            for name in models {
+                modeltest::run_suite(&name, lookup(&g, &name));
+            }
             Ok(())
         },
     );
@@ -1525,7 +1547,7 @@ fn run_tests_in(path: &Path, session: std::sync::Arc<ayize_stdlib::testkit::Test
         Err(deadlock) => deadlocked = Some(deadlock),
     }
 
-    // 3. Todos os resultados (describe/it + fn test_*)
+    // 4. Todos os resultados (describe/it, fn test_* e @model)
     let mut raw = session.drain();
     // Um deadlock já está, em regra, no teste em que aconteceu.
     if let Some(e) = deadlocked.filter(|_| !raw.iter().any(|r| r.error.as_ref().is_some_and(|e| e.contains("E0576")))) {
@@ -1543,6 +1565,7 @@ impl From<ayize_stdlib::testkit::TestResult> for TestOutcomeV2 {
             duration_ms: r.duration_ms,
             kind: r.kind.to_string(),
             fuzz_cases: r.fuzz_cases,
+            note: r.note,
             flaky: None,
         }
     }

@@ -347,7 +347,7 @@ Funções nativas, I/O e formatos:
 | `E0612` | mau uso de uma propriedade: atribuir uma só de leitura (sem `@setter`), chamá-la como método (`x.p()`), ou o setter devolveu `Err` (uma atribuição não tem onde o devolver) | lê-a sem parênteses (`x.p`); acrescenta o `@setter`; para erros que quem chama deve tratar, usa um método (`x.set_p(v)?`) |
 | `E0614` | `ffi.open` de uma biblioteca nativa que não foi autorizada | acrescenta-a a `[ffi] allow` no `Ayize.toml`, ou corre com `--allow-ffi=<nome>` |
 | `E0615` | uma biblioteca ou função nativa que não existe ou não se consegue carregar, ou uma assinatura não suportada | confirma o nome; para uma biblioteca fora das pastas do sistema usa o caminho, com `/` |
-| `E0618` | uma anotação `@nome` desconhecida, ou num sítio onde não tem efeito (um `enum`, um `type`, …) | remove-a; `struct`, `model` e `dataset` aceitam `@model`, `@distributed` e `@checkpoint`, uma `fn` aceita `@pure`, e uma `fn test_*` também `@serial` |
+| `E0618` | uma anotação `@nome` desconhecida, ou num sítio onde não tem efeito (um `enum`, um `type`, …) | remove-a; `struct`, `model` e `dataset` aceitam `@model`, `@distributed` e `@checkpoint`, uma `fn` aceita `@pure`, uma `fn test_*` também `@serial`, e uma `fn` sem parâmetros também `@model` |
 | `E0619` | duas `fn test_*` com o mesmo nome no mesmo ficheiro: só a última corria | muda o nome de uma delas |
 | `E0620` | o processo acabou a meio de um teste: um `os.exit`, um sinal ou uma biblioteca nativa que rebentou | para testar um programa que sai, corre-o com `os.exec` |
 | `E0621` | um teste acabou e deixou tarefas `spawn` bloqueadas para sempre, ou ainda a correr 5 s depois | fecha o canal em que esperam, espera por elas com `wait()` ou cancela-as com `cancel()` |
@@ -356,6 +356,7 @@ Funções nativas, I/O e formatos:
 | `E0629` | `const` inválido: o valor não é constante (uma lista, uma chamada), o nome volta a ligar-se num `let`, parâmetro ou `for`, depende de si próprio, ou é um `float` num padrão de `match` | usa um literal ou uma conta de literais e outras `const`; dá outro nome à variável local; num `match` com `float`, compara com `==` |
 | `E0630` | um `infer` sobre um modelo que tem `predict` e `generate`: não se sabe qual chamar | chama o método, ou declara o tipo do modelo: `m: Predictor` ou `m: Generator` |
 | `E0631` | o `train`, o `predict`, o `generate` ou o `embed` de um modelo devolveu um `Err` sem código | a mensagem é a do modelo; para tratar o erro, chama o método ou usa `task.guard` |
+| `E0632` | um modelo não faz o que o contrato dele promete, numa verificação do `ayize test --model` | a mensagem diz o que se esperava e o que veio; se for o `ModelCase` a estar incompleto, diz que campo falta |
 | `E0600`–`E0606` | erros de imagem PPM (cabeçalho/dimensões/maxval/dados truncados) | usa um P6 binário de 8 bits válido |
 | `E0590`–`E0599` | erros de compilação de regex (carácter inesperado, `(`/`[` desequilibrado, `\` final, backreferences não suportadas, …) | corrige o padrão |
 | `E0588` | regex: o orçamento de passos esgotou-se (um padrão que volta a percorrer o texto vezes sem conta) | simplifica o padrão, ou aplica-o a textos mais curtos |
