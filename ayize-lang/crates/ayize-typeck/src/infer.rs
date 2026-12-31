@@ -1,6 +1,6 @@
-//! Inferência por unificação (estilo Hindley-Milner, adaptado p/ tipagem gradual).
+//! Inferência por unificação (estilo Hindley-Milner, com o `dyn` escrito como saída).
 
-use crate::ty::Ty;
+use crate::ty::{Ty, OPEN};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TypeError {
@@ -24,12 +24,11 @@ pub enum TypeError {
 #[derive(Default)]
 pub struct Infer {
     subst: Vec<Option<Ty>>,
-    /// Avisos `(código, mensagem)` encontrados durante a inferência (ex.: W0026, um
-    /// campo de construtor com o tipo errado): não interrompem a verificação.
-    pub warns: Vec<(&'static str, String)>,
     /// Os lambdas encontrados, por verificar: os statements do corpo dão diagnósticos próprios, com a sua
     /// posição, e quem chama é que os sabe verificar (`program::checked`).
     pub(crate) lambdas: Vec<LambdaBody>,
+    /// Está-se a verificar um argumento de uma função da biblioteca.
+    pub(crate) native: bool,
 }
 
 /// O corpo de um lambda, com o que se sabe dele no sítio onde está escrito.
@@ -37,6 +36,8 @@ pub(crate) struct LambdaBody {
     pub body: std::sync::Arc<ayize_parser::ast::Block>,
     /// Com os parâmetros já ligados.
     pub env: crate::check::TypeEnv,
+    /// Os parâmetros cujo tipo ninguém disse.
+    pub open: Vec<ayize_parser::name::Name>,
     /// O que cada `return` tem de devolver: a anotação do lambda, ou o que se espera dele.
     pub ret: Option<LambdaRet>,
 }
@@ -45,6 +46,8 @@ pub(crate) enum LambdaRet {
     /// O anotado, e os parâmetros de tipo da função.
     Declared(ayize_parser::ast::Type, Vec<String>),
     Expected(Ty),
+    /// Não é um lambda, mas um bloco de um `if` ou `match` em expressão: um `return` é o da função.
+    Enclosing,
 }
 
 impl Infer {
@@ -69,23 +72,13 @@ impl Infer {
         }
     }
 
-    /// `ty` resolvido até ao fundo; uma variável que ficou livre passa a `Dyn`. Um tipo que
+    /// `ty` resolvido até ao fundo; uma variável que ficou livre passa a `OPEN`. Um tipo que
     /// sai desta inferência (para o ambiente) tem de passar por aqui: as variáveis só têm
     /// sentido na tabela que as criou.
     pub fn zonk(&self, ty: &Ty) -> Ty {
-        let z = |t: &Ty| Box::new(self.zonk(t));
         match self.resolve(ty) {
-            Ty::Var(_) => Ty::Dyn,
-            Ty::Tensor(x, d) => Ty::Tensor(z(&x), d),
-            Ty::Chan(x) => Ty::Chan(z(&x)),
-            Ty::List(x) => Ty::List(z(&x)),
-            Ty::Set(x) => Ty::Set(z(&x)),
-            Ty::Optional(x) => Ty::Optional(z(&x)),
-            Ty::Dict(k, v) => Ty::Dict(z(&k), z(&v)),
-            Ty::Result(a, b) => Ty::Result(z(&a), z(&b)),
-            Ty::Tuple(xs) => Ty::Tuple(xs.iter().map(|x| self.zonk(x)).collect()),
-            Ty::Func(ps, r) => Ty::Func(ps.iter().map(|x| self.zonk(x)).collect(), z(&r)),
-            t => t,
+            Ty::Var(_) => OPEN,
+            t => t.map(&mut |t| self.zonk(t)),
         }
     }
 
@@ -93,12 +86,7 @@ impl Infer {
     fn occurs(&self, var: u32, ty: &Ty) -> bool {
         match self.resolve(ty) {
             Ty::Var(j) => j == var,
-            Ty::List(x) | Ty::Set(x) | Ty::Chan(x) | Ty::Optional(x) => self.occurs(var, &x),
-            Ty::Tensor(x, _) => self.occurs(var, &x),
-            Ty::Dict(k, v) | Ty::Result(k, v) => self.occurs(var, &k) || self.occurs(var, &v),
-            Ty::Tuple(xs) => xs.iter().any(|t| self.occurs(var, t)),
-            Ty::Func(ps, r) => ps.iter().any(|t| self.occurs(var, t)) || self.occurs(var, &r),
-            _ => false,
+            t => t.parts().into_iter().any(|t| self.occurs(var, t)),
         }
     }
 
@@ -106,9 +94,6 @@ impl Infer {
     pub fn unify(&mut self, a: &Ty, b: &Ty) -> Result<(), TypeError> {
         let (a, b) = (self.resolve(a), self.resolve(b));
         match (&a, &b) {
-            // Tipagem gradual: `dyn` aceita qualquer coisa.
-            (Ty::Dyn, _) | (_, Ty::Dyn) => Ok(()),
-
             // Dois iguais concretos: nada a fazer.
             (x, y) if x == y => Ok(()),
 
@@ -124,6 +109,9 @@ impl Infer {
                 self.subst[*i as usize] = Some(other.clone());
                 Ok(())
             }
+
+            // `dyn` aceita qualquer coisa, e o que não se sabe não contradiz nada.
+            (Ty::Dyn | Ty::Unknown(_), _) | (_, Ty::Dyn | Ty::Unknown(_)) => Ok(()),
 
             // Tensores: unifica o elemento; a forma é verificada de modo gradual
             // (só quando AMBAS as formas estão especificadas) — ver `dims_match`.
@@ -148,6 +136,7 @@ impl Infer {
             // Estruturas: unifica recursivamente o interior.
             (Ty::List(x), Ty::List(y)) => self.unify(x, y),
             (Ty::Set(x), Ty::Set(y)) => self.unify(x, y),
+            (Ty::Obj(n, x), Ty::Obj(m, y)) if n == m => self.unify(x, y),
             (Ty::Chan(x), Ty::Chan(y)) => self.unify(x, y),
             (Ty::Optional(x), Ty::Optional(y)) => self.unify(x, y),
             (Ty::Dict(k1, v1), Ty::Dict(k2, v2)) => {

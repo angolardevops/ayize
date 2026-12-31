@@ -47,7 +47,7 @@ fn caret_block(line_text: &str, ident: &str) -> String {
 
 #[test]
 fn e0425_caret_no_uso_e_did_you_mean() {
-    let src = "fn main() {\n    let contagem = 1\n    print(contagem)\n    return contagm\n}\n";
+    let src = "fn main() -> int {\n    let contagem = 1\n    print(contagem)\n    return contagm\n}\n";
     let p = scratch("e0425.az", src);
     let err = run_stderr(&p);
 
@@ -68,7 +68,7 @@ fn e0425_caret_no_uso_e_did_you_mean() {
 
 #[test]
 fn e0431_caret_na_declaracao() {
-    let src = "fn main() {\n    let naousada = 1\n    return 0\n}\n";
+    let src = "fn main() -> int {\n    let naousada = 1\n    return 0\n}\n";
     let p = scratch("e0431.az", src);
     let err = run_stderr(&p);
 
@@ -89,7 +89,7 @@ fn erro_de_runtime_aponta_ao_statement_com_caret_e_funcao() {
     // Fase 4: o erro de RUNTIME (índice fora dos limites, dentro de uma chamada
     // aninhada) desenha o caret a partir do SPAN real do statement — não da antiga
     // heurística do primeiro `.` da linha — e o cabeçalho nomeia a função interna.
-    let src = "fn inner(xs) {\n    return xs[9]\n}\nfn main() {\n    let xs = [1, 2, 3]\n    return inner(xs)\n}\n";
+    let src = "fn inner(xs: list<int>) -> int {\n    return xs[9]\n}\nfn main() -> int {\n    let xs = [1, 2, 3]\n    return inner(xs)\n}\n";
     let p = scratch("rt_index.az", src);
     let err = run_stderr(&p);
 
@@ -106,11 +106,11 @@ fn erro_de_runtime_aponta_ao_statement_com_caret_e_funcao() {
 fn e0433_caret_na_expressao_descartada_e_dica() {
     // Uma função sem `->` não devolve a última expressão (um lambda sim: AEP-0056). O `run` recusa-a e
     // aponta à expressão cujo valor se perde, com a dica.
-    let src = "fn main() {\n    fn f(x) { x * 2 }\n    print(f(3))\n}\n";
+    let src = "fn main() {\n    fn f(x: int) { x * 2 }\n    print(f(3))\n}\n";
     let p = scratch("e0433.az", src);
     let err = run_stderr(&p);
     assert!(err.contains(", line 2\n"), "sem 'line 2' no stderr:\n{err}");
-    let block = caret_block("    fn f(x) { x * 2 }", "x * 2");
+    let block = caret_block("    fn f(x: int) { x * 2 }", "x * 2");
     assert!(err.contains(&block), "caret errado.\nesperava:\n{block}\nstderr:\n{err}");
     assert!(
         err.contains("[E0433] error: expression value is computed but never used"),

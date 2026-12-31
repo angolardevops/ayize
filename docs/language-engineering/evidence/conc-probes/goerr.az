@@ -1,4 +1,4 @@
-fn bad() {
+fn bad() -> int {
     let xs = [1]
     return xs[5]
 }

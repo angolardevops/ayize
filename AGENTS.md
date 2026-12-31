@@ -45,7 +45,7 @@ ayize-lang/
 │   ├── ayize-lexer/      Token + Span (logos)
 │   ├── ayize-parser/     AST: Expr/Stmt/Block (Pratt + recursive descent)
 │   ├── ayize-sema/       resolução de nomes, retornos, contratos, dead code
-│   ├── ayize-typeck/     inferência gradual + shape-check de tensores
+│   ├── ayize-typeck/     inferência de tipos + shape-check de tensores
 │   ├── ayize-interp/     motor de bytecode (vm/) + CSP scheduler (sched.rs, conc.rs)
 │   │   └── modules.rs    ponte stdlib→Value (~7 kloc — MAIOR ficheiro)
 │   ├── ayize-stdlib/     stdlib de IA e utilitários (~45 módulos)
@@ -191,6 +191,7 @@ seguem-se as receitas acima.
 - `clippy::all` tem de passar.
 
 ### Ayize (.az)
+- Funções com nome, métodos e campos de `struct` têm todos os tipos escritos (`E0626`); `ayize fix` ajuda.
 - Segue a gramática actual: `let`, `fn`, `type`, `contract`, `enum`, `struct`, `impl`.
 - Named args para construtores com ≥3 parâmetros.
 - Expressões AI-native (`train`, `infer`, `embed`) em vez de chamadas de método.
@@ -225,7 +226,7 @@ seguem-se as receitas acima.
 - **Plano em vigor:** [`docs/PLANO.md`](docs/PLANO.md). É o único. Lê-o antes de começar trabalho novo.
 - **Estado dos AEPs:** [`docs/aep/README.md`](docs/aep/README.md); **decisões:** [`docs/adr/`](docs/adr/README.md) e
   [`docs/language-engineering/adr/`](docs/language-engineering/adr/README.md)
-- **A seguir:** a F4 da tipagem estática (AEP-0043), que está no ramo `feat/tipagem-estatica-f4` e falta refazer sobre a `develop`
+- **A seguir:** a F4 da tipagem estática (AEP-0043), refeita no ramo `feat/tipagem-f4-develop`; falta juntá-la à `develop`
 - **Keywords v0.3:** `struct`, `impl`, `model`, `@annotations`. `graph`, `dataset` e `checkpoint` ainda se lêem, com aviso
 - **Sem utilizadores ainda:** uma quebra entra já, sem edição de transição (AEP-0043), e escreve-se no `CHANGELOG` com **Muda:**
 

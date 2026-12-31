@@ -7,7 +7,7 @@
 [E0556] error: struct `P` has no field `z`
 [E0510] error: type mismatch: expected int, found string
 [E0510] error: type mismatch: expected (int, string), found (int, int, int)
-[E0510] error: type mismatch: expected fn(int) -> int, found fn(dyn, dyn) -> dyn
+[E0510] error: type mismatch: expected fn(int) -> int, found fn(_, _) -> dyn
 [E0510] error: argument 1 of `soma` expects list<int>, found a list with an element of type string
 [E0503] error: list<int> is indexed by int, but the index is string
 [E0510] error: invalid operation `+` between int and string

@@ -353,14 +353,14 @@ Options:
 
 ```console
 $ cat messy.az
-fn  add(a,b){return a+b}
+fn  add(a:int,b:int)->int{return a+b}
 fn main(){print(add(2,3))}
 
 $ ayize fmt messy.az
 formatted: messy.az
 
 $ cat messy.az
-fn add(a, b) {
+fn add(a: int, b: int) -> int {
     return a + b
 }
 
@@ -745,7 +745,7 @@ Ayize 0.1.112 — REPL.  Escreve uma expressão ou statement.  :help · :quit
 ayize> let x = 21
 ayize> x * 2
 42
-ayize> fn dobro(n) { return n * 2 }
+ayize> fn dobro(n: int) -> int { return n * 2 }
 ayize> dobro(x)
 42
 ayize> :quit

@@ -2,7 +2,7 @@ struct Node { next: any  v: int }
 fn main() {
     let mut i = 0
     while i < 400000 {
-        let m = {"v": i}
+        let m: map<string, dyn> = {"v": i}
         m["self"] = m
         i = i + 1
     }

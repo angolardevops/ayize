@@ -2,7 +2,7 @@
 import json
 import so_tipos
 
-fn le(origem: string) {
+fn le(origem: string) -> Result<(), string> {
     let u = json.parse("{\"name\": \"ana\"}", so_tipos.User)
     print("${origem}: ${u}")
     print(u?.ola())
@@ -12,6 +12,7 @@ fn le(origem: string) {
     print(json.parse("\"Vazio\"", so_tipos.Forma))
     print(json.parse("{\"name\": 1}", so_tipos.User))
     print(reflect(so_tipos.User))
+    return Ok()
 }
 
 fn tarefa(fim: chan<int>) {

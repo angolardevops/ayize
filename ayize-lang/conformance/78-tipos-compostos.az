@@ -38,14 +38,14 @@ fn main() {
     print(topo.vezes(4) + 1)
 
     // `int` serve onde se pede `float`, também dentro de um contentor.
-    let pesos: list<float> = [1, 2.5]
+    let pesos: list<float> = [1.0, 2.5]
     print(pesos[1])
     // Um literal de mapa sem anotação aceita valores de tipos diferentes.
-    let registo = {"nome": "Ana"}
+    let registo: map<string, dyn> = {"nome": "Ana"}
     registo["idade"] = 30
     print(registo["idade"] + 1)
     // Uma lista vazia aceita tudo.
-    let mut ys = []
+    let mut ys: list<dyn> = []
     ys = [1]
     ys.push("dois")
     print(ys)

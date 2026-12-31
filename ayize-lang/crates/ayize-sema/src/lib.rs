@@ -8,6 +8,7 @@ pub mod imports;
 pub mod lints;
 pub mod resolver;
 pub mod returns;
+pub mod signatures;
 pub mod train;
 pub mod type_names;
 
@@ -19,6 +20,7 @@ pub use resolver::Resolver;
 pub use type_names::check_type_names;
 pub use returns::{always_returns, check_function};
 pub use deadcode::check_dead_code;
+pub use signatures::check_signatures;
 pub use train::check_train;
 
 #[cfg(test)]

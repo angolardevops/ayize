@@ -15,29 +15,31 @@ import os
 import time
 import context
 
-fn lento(_req) {
+fn lento(_req: map<string, dyn>) -> dyn {
     time.sleep(0.5)
     return "fim"
 }
 
-fn servidor(l, ctx, out) {
+fn servidor(l: TcpListener, ctx: Context, out: chan<string>) {
     let r = http.serve(l, lento, {"ctx": ctx, "drain_ms": 5000})
     out <- "serve voltou: ${r}"
 }
 
-fn cliente(addr, out) {
+fn cliente(addr: string, out: chan<string>) -> Result<(), string> {
     let r = http.get("http://${addr}/", {"allow_hosts": ["127.0.0.1"]})?
     let h = r["headers"]
     out <- "pedido a meio acabou: ${r["body"]}, connection: ${h["Connection"]}"
+    return Ok()
 }
 
-fn parado(addr, out) {
+fn parado(addr: string, out: chan<string>) -> Result<(), string> {
     let s = net.dial(addr)?
     let r = s.recv(64)?
     out <- "ligação parada fechada pelo servidor: ${len(r) == 0}"
+    return Ok()
 }
 
-fn ms(t0) {
+fn ms(t0: int) -> int {
     return time.unix_millis() - t0
 }
 

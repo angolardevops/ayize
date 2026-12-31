@@ -7,22 +7,22 @@ struct Q { a: int }
 
 impl pecas.Fala for Q {}
 impl pecas.Nada for Q {}
-impl Errado { fn m(self) => 1 }
+impl Errado { fn m(self) -> int => 1 }
 
-fn a(x: pecas.Cort) => x
-fn b(x: outro.P) => x
-fn c(x: data.Frame) => x
-fn d(x: pecas.Tom) => x
-fn e(x: pecas._Oculto) => x
-fn f() => pecas.P { y: 1 }
-fn g() => p.P {}
-fn h() => pecas.Conta { dono: "Ana" }
-fn i(c) => pecas.Conta { ..c, _saldo: 1 }
-fn j(c) => match c { Tom(n) => n, _ => 0 }
-fn k(c) => match c { pecas.Tom => 1, _ => 0 }
-fn l(c) => match c { pecas.LIMITE => 1, _ => 0 }
-fn m(c) => match c { pecas.Conta { _saldo, .. } => _saldo, _ => 0 }
-fn n(c) => match c { pecas.P {} => 1, _ => 0 }
-fn o<T: pecas.P>(x: T) => x
+fn a(x: pecas.Cort) -> dyn => x
+fn b(x: outro.P) -> dyn => x
+fn c(x: data.Frame) -> dyn => x
+fn d(x: pecas.Tom) -> dyn => x
+fn e(x: pecas._Oculto) -> dyn => x
+fn f() -> dyn => pecas.P { y: 1 }
+fn g() -> dyn => p.P {}
+fn h() -> dyn => pecas.Conta { dono: "Ana" }
+fn i(c: dyn) -> dyn => pecas.Conta { ..c, _saldo: 1 }
+fn j(c: dyn) -> dyn => match c { Tom(n) => n, _ => 0 }
+fn k(c: dyn) -> dyn => match c { pecas.Tom => 1, _ => 0 }
+fn l(c: dyn) -> dyn => match c { pecas.LIMITE => 1, _ => 0 }
+fn m(c: dyn) -> dyn => match c { pecas.Conta { _saldo, .. } => _saldo, _ => 0 }
+fn n(c: dyn) -> dyn => match c { pecas.P {} => 1, _ => 0 }
+fn o<T: pecas.P>(x: T) -> dyn => x
 
 fn main() {}

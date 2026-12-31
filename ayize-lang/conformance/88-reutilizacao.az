@@ -1,6 +1,6 @@
 // AEP-0057: uma operação só reaproveita a memória de um valor que ninguém mais vê. Cada caso segura a mesma
 // lista por outro caminho, e a original tem de ficar como estava.
-fn dyn_(x) { return x }
+fn dyn_(x: dyn) -> dyn { return x }
 struct S { xs: [int], n: int }
 fn gasta(xs: [int]) -> [int] { xs.with(0, 99) }
 fn a1(xs: [int]) { let ys = gasta(xs)  print(ys, xs) }
@@ -19,9 +19,9 @@ fn b5(xs: [int]) -> [int] { let mut a = xs  a += a  a += [a.len()]  return a }
 fn b6(xs: [int]) { print(xs[gasta(xs).len() - 1], (fn(k) => k + [1])(xs), xs == gasta(xs)) }
 fn b7(xs: [int]) { let m = {"a": xs}  print(m.with("b", xs + [1]), m, m["a"].with(0, 7), xs)  print(m["a"] + [8], m) }
 fn b8(xs: [int]) { print(xs |> gasta(), xs)  let ys = xs |> gasta()  print(ys) }
-fn c1(m) { print(m.with_all(m), m.with_all({"z": 1}))  print(m.without("a")) }
+fn c1(m: map<string, int>) { print(m.with_all(m), m.with_all({"z": 1}))  print(m.without("a")) }
 fn c2(xs: [int]) { let g = spawn_(xs)  print(g, xs) }
-fn spawn_(xs: [int]) { let c = chan(1)  c <- xs  let r = <- c  return r + [0] }
+fn spawn_(xs: [int]) -> [int] { let c = chan(1)  c <- xs  let r = <- c  return r + [0] }
 // uma travessia de uma lista partilhada, e duas listas no mesmo tuplo
 fn soma(xs: [int], acc: int) -> int { match xs { [] => acc, [x, ..r] => soma(r, acc + x) } }
 fn junta(xs: [int], ys: [int], out: [int]) -> [int] {

@@ -15,16 +15,16 @@ fn cedo() {
     fn troca(x) => x
     troca = fn(x) => x + 1
     print(troca(1))
-    fn ninguem(n) => ninguem(n - 1)
+    fn ninguem(n: int) -> int => ninguem(n - 1)
 }
 
-fn sem_tipo(x) { x + 1 }
+fn sem_tipo(x: int) { x + 1 }
 fn sem_fim(x: int) -> int { if x > 1 { x } }
 fn errado(x: int) -> int { "a" }
 
 fn main() {
     fn local(x: int) -> int { let _y = x }
-    let lambda = fn(x) -> int { let _y = x }
+    let lambda = fn(x: int) -> int { let _y = x }
     fn dobra(x: int) -> string { x * 2 }
     print(local(1), lambda(1))
     print(dobra("a"))

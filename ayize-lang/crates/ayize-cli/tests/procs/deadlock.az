@@ -1,7 +1,7 @@
-fn espera(c) { print(<- c) }
+fn espera(c: chan<dyn>) { print(<- c) }
 fn main() {
     let c = chan()
-    let d = chan()
+    let d: chan<int> = chan()
     spawn espera(c)
     spawn espera(c)
     print(<- d)

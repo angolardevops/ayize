@@ -3,21 +3,23 @@
 // valores (um `recv` que expira é um `Err`, não um hang; um handle fechado também).
 import net
 
-fn atende(conn) {
+fn atende(conn: TcpStream) -> Result<(), string> {
     let pedido = conn.recv(4096)?
     conn.send("eco:".bytes())?
     conn.send(pedido)?
     conn.close()
+    return Ok()
 }
 
-fn aceita(listener, n) {
+fn aceita(listener: TcpListener, n: int) -> Result<(), string> {
     for _ in 0..n {
         let (conn, _par) = listener.accept()?
         spawn atende(conn)
     }
+    return Ok()
 }
 
-fn cliente(addr, k, saida) {
+fn cliente(addr: string, k: int, saida: chan<string>) -> Result<(), string> {
     let c = net.dial(addr)?
     c.set_timeout(5000)?
     c.send("cliente-${k}".bytes())?
@@ -29,11 +31,13 @@ fn cliente(addr, k, saida) {
     }
     c.close()
     saida <- from_bytes(acc)?
+    return Ok()
 }
 
-fn eco_udp(sock) {
+fn eco_udp(sock: UdpSocket) -> Result<(), string> {
     let (dados, de) = sock.recv(2048)?
     sock.send_to(dados, de)?
+    return Ok()
 }
 
 fn main() {

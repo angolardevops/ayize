@@ -14,7 +14,7 @@
 import http
 import net
 
-fn responder(req) {
+fn responder(req: map<string, dyn>) -> dyn {
     let caminho = req["path"]
     if caminho == "/ping" {
         return "pong"
@@ -25,13 +25,14 @@ fn responder(req) {
     return {"status": 404, "body": "not found"}
 }
 
-fn servir(listener) {
+fn servir(listener: TcpListener) -> Result<(), string> {
     http.serve(listener, responder)?
+    return Ok()
 }
 
 // Um pedido HTTP/1.1 com `Connection: close`: o servidor fecha no fim, por isso lê-se
 // até ao fecho e corta-se pelos cabeçalhos.
-fn pedir(addr, cru) {
+fn pedir(addr: string, cru: string) -> Result<string, string> {
     let c = net.dial(addr)?
     c.set_timeout(5000)?
     c.send(cru.bytes())?

@@ -11,7 +11,7 @@ import http
 import time
 
 // Dono do contador: o estado partilhado vive numa tarefa, falada por canal (CSP).
-fn contador(pedidos) {
+fn contador(pedidos: chan<dyn>) {
     let mut n = 0
     while true {
         let resposta = <- pedidos
@@ -20,7 +20,7 @@ fn contador(pedidos) {
     }
 }
 
-fn app(req, pedidos) {
+fn app(req: map<string, dyn>, pedidos: chan<chan<int>>) -> dyn {
     let p = req["path"]
     if p == "/eco" {
         return {"status": 201, "headers": {"X-Metodo": req["method"]}, "body": {
@@ -45,15 +45,16 @@ fn app(req, pedidos) {
     return {"status": 404, "body": "não há ${p}"}
 }
 
-fn servidor(listener) {
+fn servidor(listener: TcpListener) -> Result<(), string> {
     let pedidos = chan(0)
     spawn contador(pedidos)
     http.serve(listener, app, {"args": [pedidos], "idle_ms": 2000})?
+    return Ok()
 }
 
 // Lê UMA resposta: cabeçalhos até à linha vazia e o corpo pelo Content-Length (a um HEAD
 // responde-se com o Content-Length do corpo que SERIA enviado, mas sem corpo).
-fn ler_resposta(conn, sem_corpo) {
+fn ler_resposta(conn: TcpStream, sem_corpo: bool) -> Result<map<string, dyn>, string> {
     let acc = []
     let mut fim = -1
     let mut falta = -1
@@ -94,7 +95,7 @@ fn ler_resposta(conn, sem_corpo) {
     return Ok({"estado": linhas[0], "cab": hs, "corpo": acc.slice(fim + 4, fim + 4 + falta)})
 }
 
-fn pedir(conn, cru) {
+fn pedir(conn: TcpStream, cru: string) -> Result<dyn, string> {
     conn.send(cru.bytes())?
     return ler_resposta(conn, cru.starts_with("HEAD "))
 }

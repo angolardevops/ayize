@@ -97,7 +97,7 @@ ayize-lexer     — tokenização (logos DFA)
 ayize-parser    — AST (Pratt parser)
     │
     ├──▶ ayize-sema    — resolução de nomes + lints
-    ├──▶ ayize-typeck  — verificação de tipos (gradual)
+    ├──▶ ayize-typeck  — verificação de tipos
     │
     ▼
 ayize-interp    — motor de bytecode (caminho primário)

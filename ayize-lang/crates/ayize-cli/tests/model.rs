@@ -31,12 +31,12 @@ fn ayize(cmd: &str, path: &PathBuf) -> (bool, String) {
 
 const MODELS: &str = "struct Both { n: int }
 impl Both {
-    fn predict(self, _x) { return self.n }
-    fn generate(self, _p, _m, _t, _s) { return [self.n] }
+    fn predict(self, _x: dyn) -> int { return self.n }
+    fn generate(self, _p: list<int>, _m: int, _t: float, _s: int) -> list<int> { return [self.n] }
 }
 struct Short { n: int }
-impl Short { fn predict(self) { return self.n } }
-fn typed(m: Predictor) { return infer m on 1 }
+impl Short { fn predict(self) -> int { return self.n } }
+fn typed(m: Predictor) -> dyn { return infer m on 1 }
 ";
 
 /// O `check` e o `run` recusam `line` com `code` e com `text`.
@@ -92,7 +92,7 @@ fn predict_e_generate_no_mesmo_modelo_sao_ambiguos() {
 
 #[test]
 fn o_tipo_declarado_resolve_a_ambiguidade() {
-    let path = file("declarado", &format!("{MODELS}fn text(m: Predictor) {{ return \"${{infer m on 1}}\" }}\nfn main() {{\n    let b: Predictor = Both {{ n: 7 }}\n    print(typed(b), text(b), infer b on 1)\n    print(Short {{ n: 1 }})\n}}\n"));
+    let path = file("declarado", &format!("{MODELS}fn text(m: Predictor) -> string {{ return \"${{infer m on 1}}\" }}\nfn main() {{\n    let b: Predictor = Both {{ n: 7 }}\n    print(typed(b), text(b), infer b on 1)\n    print(Short {{ n: 1 }})\n}}\n"));
     let (ok, out) = ayize("run", &path);
     assert!(ok && out.contains("7 7 7"), "{out}");
 }
@@ -115,7 +115,7 @@ fn os_structs_da_biblioteca_conferem_se_no_check() {
 
 #[test]
 fn um_impl_de_um_contrato_builtin_e_verificado() {
-    let src = "struct A { n: int }\nimpl Trainable for A { fn train(self, _data) { return self.n } }\nfn main() { print(A { n: 1 }) }\n";
+    let src = "struct A { n: int }\nimpl Trainable for A { fn train(self, _data: dyn) -> int { return self.n } }\nfn main() { print(A { n: 1 }) }\n";
     let (ok, out) = ayize("check", &file("impl", src));
     assert!(
         !ok && out.contains("E0560")
@@ -127,7 +127,7 @@ fn um_impl_de_um_contrato_builtin_e_verificado() {
 /// Um tipo do programa com o nome de um contrato builtin ganha-lhe.
 #[test]
 fn um_tipo_do_programa_tapa_o_contrato() {
-    let src = "struct Predictor { n: int }\nfn f(p: Predictor) { return p.n }\nfn main() { print(f(Predictor { n: 4 })) }\n";
+    let src = "struct Predictor { n: int }\nfn f(p: Predictor) -> int { return p.n }\nfn main() { print(f(Predictor { n: 4 })) }\n";
     let (ok, out) = ayize("run", &file("tapado", src));
     assert!(ok && out.contains('4'), "{out}");
 }

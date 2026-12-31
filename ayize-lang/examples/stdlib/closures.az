@@ -3,7 +3,7 @@
 // Uma `fn(params) => expr` (ou `fn(params) { ... }`) é um valor: captura o ambiente onde é
 // criada e pode ser passada, devolvida ou guardada. `map`/`filter` recebem uma destas.
 
-fn apply(f, v) {           // função de ordem superior: recebe outra função
+fn apply(f: fn(int) -> int, v: int) -> int {      // função de ordem superior: recebe outra função
     return f(v)
 }
 

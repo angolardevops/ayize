@@ -3,12 +3,12 @@
 // tarefa atrasava TODAS as outras 1 s.
 import time
 
-fn dorme(c) {
+fn dorme(c: chan<string>) {
     time.sleep(1.0)
     c <- "acordei"
 }
 
-fn rapida(c) {
+fn rapida(c: chan<string>) {
     c <- "rápida"
 }
 

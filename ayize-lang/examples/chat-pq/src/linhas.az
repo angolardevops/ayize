@@ -1,11 +1,11 @@
 // Leitura de linhas de um TcpStream. Uma tarefa por ligação chama `le_todas`.
 // Lê linhas até a ligação fechar e entrega cada uma a `f`. Recusa linhas > 64 KiB.
-fn le_todas(conn, f) {
+fn le_todas(conn: TcpStream, f: fn(string) -> dyn) -> Result<(), string> {
     let mut resto = b""
     loop {
         let bloco = conn.recv_bytes(16384)?
         if len(bloco) == 0 {
-            return Ok(nil)
+            return Ok()
         }
         resto = resto + bloco
         loop {

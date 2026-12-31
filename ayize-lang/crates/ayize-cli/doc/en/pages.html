@@ -53,20 +53,20 @@
 </div>
 </section>
 
-<section class="page" id="intro" data-src="6e66dc8b33754024">
+<section class="page" id="intro" data-src="368503c6aeb2c445">
 <p class="eyebrow">Getting started</p>
 <h1>What Ayize is</h1>
 <p class="lead"><strong>Ayize</strong> is a general-purpose programming language designed for the age of language models. Programs live in <code>.az</code> files and run with a single command: <code>ayize run</code>. The syntax is deliberately simple and readable, for people <em>and</em> for LLMs.</p>
 <p>The central idea is to treat AI as a <strong>first-class concept of the language</strong>. SQL made database operations constructs of a language (<code>SELECT</code>, <code>INSERT</code>, <code>UPDATE</code>) rather than calls to a library. In the same way, Ayize has <code>train</code>, <code>infer</code> and <code>embed</code> as <em>expressions of its own grammar</em>.</p>
 <p>What it focuses on:</p>
-<ul><li><strong>AI in the language</strong>: <code>train</code>, <code>infer</code> and <code>embed</code> are constructs of the grammar, not APIs added on top.</li><li><strong>AI in the standard library</strong>: tensors, reverse-mode autograd, a transformer, optimisers, tokenizers and GPU training, validated by <em>gradient checking</em>.</li><li><strong>Errors as values</strong>: there are no exceptions; a function that can fail returns a <code>Result</code>. <code>nil</code> does exist, and is what <code>pop()</code> gives on an empty list.</li><li><strong>Determinism</strong>: explicit seeds, maps that keep insertion order, checked integer arithmetic.</li><li><strong>Gradual typing</strong>: you annotate types when you want more guarantees; the rest runs as dynamic code.</li><li><strong>Portable</strong>: a single binary, with no external dependencies to install.</li></ul>
+<ul><li><strong>AI in the language</strong>: <code>train</code>, <code>infer</code> and <code>embed</code> are constructs of the grammar, not APIs added on top.</li><li><strong>AI in the standard library</strong>: tensors, reverse-mode autograd, a transformer, optimisers, tokenizers and GPU training, validated by <em>gradient checking</em>.</li><li><strong>Errors as values</strong>: there are no exceptions; a function that can fail returns a <code>Result</code>. <code>nil</code> does exist, and is what <code>pop()</code> gives on an empty list.</li><li><strong>Determinism</strong>: explicit seeds, maps that keep insertion order, checked integer arithmetic.</li><li><strong>Static typing with inference</strong>: you write the types in signatures; inside functions, Ayize works them out.</li><li><strong>Portable</strong>: a single binary, with no external dependencies to install.</li></ul>
 <h2 id="intro-comparacao-com-python-go-e-rust">Compared with Python, Go and Rust</h2>
 <p>Every language has its place. The table shows where they differ, and is not a ranking:</p>
 <table>
   <tr><th> </th><th>Python</th><th>Go</th><th>Rust</th><th>Ayize</th></tr>
   <tr><td>Reading/learning curve</td><td>very gentle</td><td>gentle</td><td>demanding</td><td>gentle</td></tr>
   <tr><td>Error model</td><td>exceptions</td><td>values (<code>err</code>)</td><td><code>Result</code> + <code>?</code></td><td><code>Result</code> + <code>?</code></td></tr>
-  <tr><td>Typing</td><td>dynamic</td><td>static</td><td>strong static</td><td>gradual</td></tr>
+  <tr><td>Typing</td><td>dynamic</td><td>static</td><td>strong static</td><td>static, with inference</td></tr>
   <tr><td>AI in the language</td><td>no (libraries)</td><td>no</td><td>no (crates)</td><td><strong>yes</strong> (<code>train</code>/<code>infer</code>)</td></tr>
   <tr><td>GPU training</td><td>libraries</td><td>—</td><td>crates</td><td>included</td></tr>
   <tr><td>Distribution</td><td>interpreter + packages</td><td>single binary</td><td>single binary</td><td>single binary</td></tr>
@@ -112,7 +112,7 @@
 <p>Incomplete lines (with an open <code>{</code>, <code>(</code> or <code>[</code>) continue on the next line. <code>:help</code> shows the help; <code>:quit</code> (or <kbd>Ctrl-D</kbd>) leaves.</p>
 </section>
 
-<section class="page" id="script-mode" data-src="afb535f9bdfbfb37">
+<section class="page" id="script-mode" data-src="fbe35d1041ef3bae">
 <p class="eyebrow">Getting started</p>
 <h1>Script mode</h1>
 <p class="lead">A file with loose statements runs as it is, without <code>fn main()</code>.</p>
@@ -134,7 +134,7 @@
 <p class="note">Three invariants guarantee it (property tests over the whole conformance corpus): <code>parse(fmt(x)) ≡ parse(x)</code>, <code>fmt(fmt(x)) == fmt(x)</code> (idempotence), and every comment of <code>x</code> appears in <code>fmt(x)</code> <strong>with the same scope</strong> (multiset equality by block depth, not only globally). The explicit form with <code>fn main()</code> is still valid; script mode is surface sugar.</p>
 </section>
 
-<section class="page" id="vir-de" data-src="d2057c4273a70de6">
+<section class="page" id="vir-de" data-src="7822af1a19b92d7c">
 <p class="eyebrow">Getting started</p>
 <h1>If you already program in another language</h1>
 <p class="lead">What is the same, what changes and the most likely surprises, in five minutes.</p>
@@ -169,7 +169,7 @@
 <h3 id="vd-partilha">Lists, maps and structs are shared</h3>
 <p>As in Python and JavaScript: assigning or passing to a function does not copy.</p>
 <h3 id="vd-return"><code>return</code> reads the next line</h3>
-<p>The end of the line does not end a statement. A <code>return</code> without a value returns whatever comes next, if it fits:</p>
+<p>The end of the line does not end a statement. A <code>return</code> without a value returns whatever comes next, if it fits. In a function without <code>-&gt;</code> that is an error:</p>
 <pre data-n="7"></pre>
 <pre data-n="8"></pre>
 <p>To leave a function halfway without a value, write <code>return nil</code>. For the same reason, a line that starts with <code>(</code> or <code>[</code> continues the previous one.</p>
@@ -179,7 +179,7 @@
 <p>Do <a href="#a-erros">lesson 9</a>, on errors, and <a href="#a-tarefas">lesson 10</a>, on tasks. They are where Ayize differs most from Python and JavaScript. Then the <a href="#vars">guide</a> covers each topic in depth.</p>
 </section>
 
-<section class="page" id="m-lista" data-src="d0e018b1eac5d5e1">
+<section class="page" id="m-lista" data-src="162c3c63662edd52">
 <p class="eyebrow">Library · built-in types</p>
 <h1>List methods</h1>
 <p class="lead">A list is a contiguous block of values: reaching a position is immediate, making room in the middle means moving the rest.</p>
@@ -317,7 +317,7 @@
 <ul><li>To join many pieces in a loop, keep them in a list and use <a href="#m-lista-join"><code>join</code></a> at the end: <code>+</code> copies the whole text on every pass.</li><li>For patterns ("a number followed by a hyphen"), use <a href="#regex"><code>regex</code></a>.</li><li>For data that is not text, use <a href="#bytes"><code>bytes</code></a>.</li></ul>
 </section>
 
-<section class="page" id="m-mapa" data-src="c2639938151dc9ea">
+<section class="page" id="m-mapa" data-src="806053547a847389">
 <p class="eyebrow">Library · built-in types</p>
 <h1>Map methods</h1>
 <p class="lead">A map is a <em>hash table</em>: it finds the value by its key without walking through the others.</p>
@@ -441,7 +441,7 @@
 <p>Would you rather understand the ideas first, without code? Read the <a href="#fundamentos">fundamentals</a>.</p>
 <p>Do you already program in another language? Start with <a href="#vir-de">If you already program</a>, which shows only what is different.</p>
 </section>
-<section class="page" id="a-valores" data-src="677e5c8ce0582921">
+<section class="page" id="a-valores" data-src="cccf49979ea46979">
 <p class="eyebrow">Learn · lesson 1</p>
 <h1>Values and variables</h1>
 <p class="lead">Keep a value under a name, do sums with it and show it.</p>
@@ -594,7 +594,7 @@
 <p class="more"><strong>Find out more:</strong> <a href="#flow">Control flow</a></p>
 </section>
 
-<section class="page" id="a-funcoes" data-src="8aec866e028287c8">
+<section class="page" id="a-funcoes" data-src="b1e34be475e7658b">
 <p class="eyebrow">Learn · lesson 4</p>
 <h1>Functions</h1>
 <p class="lead">Give a name to a piece of program and use it wherever you need it.</p>
@@ -607,14 +607,15 @@
 <pre data-n="3"></pre>
 <pre data-n="4"></pre>
 <h2 id="a-funcoes-dizer-que-tipos-esperas">Saying which types you expect</h2>
-<p>Annotations are optional. They serve as documentation and let Ayize catch mistakes before running:</p>
+<p>Each parameter says its type, and <code>-&gt; int</code> says what the function returns. That is how Ayize catches mistakes before running:</p>
 <pre data-n="5"></pre>
 <pre data-n="6"></pre>
 <div class="box erro"><p class="box-t"><span>Common mistake</span>Passing the wrong type</p>
 <pre data-n="7"></pre>
 <pre data-n="8"></pre>
-<p>Notice that <code>opening the shop</code> does not appear: the mistake was caught before the program started. Without the annotations, it would only be found when that line ran.</p>
+<p>Notice that <code>opening the shop</code> does not appear: the mistake was caught before the program started.</p>
 </div>
+<p>A function that returns nothing has no <code>-&gt;</code>. If a type is missing, the error is <a href="#E0626"><code>E0626</code></a>, and <code>ayize fix shop.az</code> writes the ones it can work out.</p>
 <h2 id="a-funcoes-o-que-se-passa-dentro-fica-dentro">What happens inside stays inside</h2>
 <p>A variable created in a function only exists there. So two functions can use the same name without getting in each other's way:</p>
 <pre data-n="9"></pre>
@@ -649,10 +650,10 @@
 <h2 id="a-funcoes-resumo">In short</h2><ul class="recap"><li>a function receives parameters and gives back a value with <code>return</code></li><li>type annotations catch mistakes before running</li><li>the variables of a function do not exist outside it</li><li><code>fn(n) =&gt; n * 2</code> is a function without a name</li></ul>
 <p class="done"><button type="button" class="btn" data-licao="a-funcoes">Mark as done</button></p>
 <p class="more"><strong>The concept behind it:</strong> <a href="#f-funcoes">Functions, scope and the stack</a></p>
-<p class="more"><strong>Find out more:</strong> <a href="#fn">Functions and closures</a> · <a href="#typing">Gradual typing</a></p>
+<p class="more"><strong>Find out more:</strong> <a href="#fn">Functions and closures</a> · <a href="#typing">Static typing</a></p>
 </section>
 
-<section class="page" id="a-listas" data-src="8a31415fcc7658f2">
+<section class="page" id="a-listas" data-src="515138b32d40fef3">
 <p class="eyebrow">Learn · lesson 5</p>
 <h1>Lists</h1>
 <p class="lead">Keep many values in order and work with all of them at once.</p>
@@ -765,7 +766,7 @@
 <p class="more"><strong>Find out more:</strong> <a href="#types">Types</a> · <a href="#collections">collections</a></p>
 </section>
 
-<section class="page" id="a-structs" data-src="1d9a7f3c7881da80">
+<section class="page" id="a-structs" data-src="323d192670e7897a">
 <p class="eyebrow">Learn · lesson 7</p>
 <h1>Structs</h1>
 <p class="lead">Join the data of one thing into a single value, and give it actions.</p>
@@ -810,7 +811,7 @@
 <p class="more"><strong>Find out more:</strong> <a href="#structs">Structs and methods</a> · <a href="#generics">Generics</a></p>
 </section>
 
-<section class="page" id="a-enums" data-src="31da4eaf24206988">
+<section class="page" id="a-enums" data-src="f1ae129a752f3e05">
 <p class="eyebrow">Learn · lesson 8</p>
 <h1>Enums and match</h1>
 <p class="lead">Represent something that can be of several kinds, and handle all of them.</p>
@@ -827,7 +828,7 @@
 <div class="box erro"><p class="box-t"><span>Common mistake</span>Forgetting a variant</p>
 <pre data-n="5"></pre>
 <pre data-n="6"></pre>
-<p>The program ran, but the warning <code>W0025</code> says what is missing. This is the best reason to use an enum: when you add a new variant, Ayize shows you every place to update. The warning only appears when it knows the type, so annotate the parameter.</p>
+<p>The program does not run while a case is missing, and the error says which one. This is the best reason to use an enum: when you add a new variant, Ayize shows you every place to update.</p>
 </div>
 <p><code>match</code> also works for simple values. <code>_</code> catches everything else:</p>
 <pre data-n="7"></pre>
@@ -849,13 +850,13 @@
 <pre data-n="12"></pre>
 </details>
 </div>
-<h2 id="a-enums-resumo">In short</h2><ul class="recap"><li>an enum is one value among several variants</li><li><code>match</code> chooses the arm and names the data</li><li>with the type annotated, Ayize warns when a variant is missing</li></ul>
+<h2 id="a-enums-resumo">In short</h2><ul class="recap"><li>an enum is one value among several variants</li><li><code>match</code> chooses the arm and names the data</li><li>if a variant is missing, the program does not run</li></ul>
 <p class="done"><button type="button" class="btn" data-licao="a-enums">Mark as done</button></p>
 <p class="more"><strong>The concept behind it:</strong> <a href="#f-modelar">Modelling with types</a></p>
 <p class="more"><strong>Find out more:</strong> <a href="#enums">Enums and match</a></p>
 </section>
 
-<section class="page" id="a-erros" data-src="0aa63ba97ff68027">
+<section class="page" id="a-erros" data-src="ce06bcb6dcddb401">
 <p class="eyebrow">Learn · lesson 9</p>
 <h1>When something fails</h1>
 <p class="lead">Handle what can go wrong as one more value.</p>
@@ -907,7 +908,7 @@
 <p class="more"><strong>Find out more:</strong> <a href="#errors">Errors as values</a> · <a href="#erros-explicados">Errors explained</a></p>
 </section>
 
-<section class="page" id="a-tarefas" data-src="de03788eb2520fc4">
+<section class="page" id="a-tarefas" data-src="567dbf3e86f3f686">
 <p class="eyebrow">Learn · lesson 10</p>
 <h1>Several things at once</h1>
 <p class="lead">Start tasks, wait for them and pass values between them.</p>
@@ -955,7 +956,7 @@
 <p class="more"><strong>Find out more:</strong> <a href="#conc">Concurrency</a> · <a href="#parallel">parallel, to use several cores</a> · <a href="#task-mod">task</a></p>
 </section>
 
-<section class="page" id="a-projecto" data-src="8c83cbc309e40f33">
+<section class="page" id="a-projecto" data-src="5fcb87a2a6c3ff8e">
 <p class="eyebrow">Learn · lesson 11</p>
 <h1>Project: sales report</h1>
 <p class="lead">Bring everything together in a program that reads a file, does sums and has tests.</p>
@@ -1053,7 +1054,7 @@
 <p class="more"><strong>The concept behind it:</strong> <a href="#f-aprender">How a model learns</a></p>
 <p class="more"><strong>Find out more:</strong> <a href="#ai-native">train, infer and embed</a> · <a href="#gpt">gpt</a> · <a href="#metrics">metrics</a></p>
 </section>
-<section class="page" id="vars" data-src="b01d4d874be330a0">
+<section class="page" id="vars" data-src="ef03f6e8a8677cac">
 <p class="eyebrow">Language</p>
 <h1>Variables</h1>
 <p class="lead"><code>let</code> declares, <code>let mut</code> allows reassignment. A name that is not declared, or never used, is an error.</p>
@@ -1093,7 +1094,7 @@ optional (<code>const RATE: float = 1</code> stores <code>1.0</code>).</p>
 </ul>
 </section>
 
-<section class="page" id="types" data-src="940395f8829b1f85">
+<section class="page" id="types" data-src="6c5885fa755e69c1">
 <p class="eyebrow">Language</p>
 <h1>Types</h1>
 <p class="lead">Ayize has a small set of types; everything else is built from these.</p>
@@ -1109,10 +1110,10 @@ optional (<code>const RATE: float = 1</code> stores <code>1.0</code>).</p>
 <tr><td><code>decimal</code></td><td><code>let p: decimal = 19.90</code></td><td>exact number in base 10, with 28 digits (see <a href="#types-decimal">exact numbers</a>)</td></tr>
 <tr><td><code>bool</code></td><td><code>true</code>, <code>false</code></td><td> </td></tr>
 <tr><td><code>string</code></td><td><code>"hello"</code></td><td>interpolation <code>${...}</code> and escapes <code>\n \t \" \\</code>; <code>s[i]</code> is O(1); <code>s.repeat(n)</code> above 1 GiB is <code>E0559</code></td></tr>
-<tr><td>list</td><td><code>[1, 2, 3]</code></td><td>can be indexed and iterated; may mix types, except where an annotation such as <code>[int]</code> fixes them; <code>sort()</code> is a total order (<code>NaN</code> goes last) and <code>min()</code>/<code>max()</code> return <code>NaN</code> if any element is one</td></tr>
+<tr><td>list</td><td><code>[1, 2, 3]</code></td><td>can be indexed and iterated; all the elements have the same type, except in a <code>list&lt;dyn&gt;</code>; <code>sort()</code> is a total order (<code>NaN</code> goes last) and <code>min()</code>/<code>max()</code> return <code>NaN</code> if any element is one</td></tr>
 <tr><td>tuple</td><td><code>(1, "a", true)</code></td><td>heterogeneous, fixed size</td></tr>
 <tr><td>map</td><td><code>{ "k": 1 }</code></td><td>string keys, insertion order kept, O(1) access (sets too)</td></tr>
-<tr><td><code>nil</code></td><td><code>nil</code></td><td>a missing optional (<code>?T</code>); only through <code>if let</code></td></tr>
+<tr><td><code>nil</code></td><td><code>nil</code></td><td>a missing optional (<a href="#tipo-opcional"><code>?T</code></a>)</td></tr>
 <tr><td><code>struct</code></td><td><code>Account { ... }</code></td><td>named fields; the methods live in an <a href="#structs"><code>impl</code></a></td></tr>
 </table>
 <pre data-n="1"></pre>
@@ -1243,7 +1244,7 @@ Where Python guesses, Ayize gives an error:</p>
 <p><code>build --native</code> and <code>--jit</code> format with the same function as the interpreter.</p>
 </section>
 
-<section class="page" id="ops" data-src="f526b1b5b2d76f4e">
+<section class="page" id="ops" data-src="cf8f111fd26000e6">
 <p class="eyebrow">Language</p>
 <h1>Operators</h1>
 <p class="lead">Arithmetic, comparison, pipeline and, for tensors, matrix multiplication.</p>
@@ -1274,7 +1275,7 @@ Where Python guesses, Ayize gives an error:</p>
 <p>These operators bind tighter than comparisons: <code>x &amp; 1 == 0</code> is read as <code>(x &amp; 1) == 0</code>, as in Rust and Go.</p>
 </section>
 
-<section class="page" id="flow" data-src="bed3644b894b2372">
+<section class="page" id="flow" data-src="44f3af23f82c5603">
 <p class="eyebrow">Language</p>
 <h1>Control flow</h1>
 <p class="lead"><code>if</code>, <code>match</code>, <code>for</code>, <code>while</code> and <code>loop</code>. The first two also give a value.</p>
@@ -1293,10 +1294,10 @@ Where Python guesses, Ayize gives an error:</p>
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="fn" data-src="c5957fe0c974e5a3">
+<section class="page" id="fn" data-src="918eaafb8624b870">
 <p class="eyebrow">Language</p>
 <h1>Functions and closures</h1>
-<p class="lead">Functions are declared with <code>fn</code>. Type annotations are optional (gradual typing); if you declare the return type, every path has to return (E0317).</p>
+<p class="lead">Functions are declared with <code>fn</code>. Each parameter has a type, and <code>-&gt;</code> says what the function returns; without it, it returns nothing. With it, every path has to return (E0317).</p>
 <p class="see"><a href="#f-funcoes">The concept behind it</a> <a href="#a-funcoes">Learn step by step: lesson 4</a> <a href="#gramatica-programa-e-declaracoes">Exact rule</a></p>
 <pre data-n="1"></pre>
 <p>Anonymous functions (<em>closures</em>) are first-class values: they capture their environment and can be passed, returned and stored. The short form is <code>fn(x) =&gt; expr</code>; the block form is <code>fn(x) { ... }</code>.</p>
@@ -1325,7 +1326,7 @@ Where Python guesses, Ayize gives an error:</p>
 <pre data-n="11"></pre>
 </section>
 
-<section class="page" id="structs" data-src="39be56728640dc2a">
+<section class="page" id="structs" data-src="05701d5ee83869ae">
 <p class="eyebrow">Language</p>
 <h1>Structs and methods</h1>
 <p class="lead">Data lives in the <code>struct</code>, methods in the <code>impl</code>, and a <code>contract</code> says what a type can do.</p>
@@ -1376,7 +1377,7 @@ Where Python guesses, Ayize gives an error:</p>
 <li>In native code, lists are added with <code>+</code>, and <code>with</code> and <code>without</code> work on lists of <code>int</code> and <code>float</code>. Slices compile too, within <a href="#types-fatias">these limits</a>. With the other forms, <code>--jit</code> runs the program in the interpreter and <code>build --native</code> refuses it.</li>
 </ul>
 </section>
-<section class="page" id="funcional" data-src="6ea6853aeed78f96">
+<section class="page" id="funcional" data-src="c6e846ce839d8b59">
 <p class="eyebrow">Language</p>
 <h1>Functional programming</h1>
 <p class="lead">Writing the logic in functions that only compute, and leaving the effects in <code>main</code>.</p>
@@ -1416,13 +1417,13 @@ Where Python guesses, Ayize gives an error:</p>
 <p><code>examples/funcional/</code> has three larger programs: an expression interpreter, a sales report from a CSV, and the preparation and evaluation of a model.</p>
 <h2 id="funcional-limites">Limits</h2>
 <ul>
-<li>The type of a value has to be known to tell which method is called. A parameter that is <code>dyn</code> or has no annotation gives an error when you ask it for a method or a field. The parameters of an anonymous function have a type in <code>xs.map(…)</code>, but in an <code>iter</code> chain you have to write it: <code>fn(s: string) =&gt; s.trim()</code>.</li>
+<li>The type of a value has to be known to tell which method is called. A parameter that is <code>dyn</code> gives an error when you ask it for a method or a field.</li>
 <li>The check trusts the types you write. What is inside a <code>Result</code> or an <code>enum</code> variant is not <a href="#typing">verified at run time</a>: with a wrong type there, a call may end up in another method.</li>
 <li>A pure function may fail, use up memory and never finish.</li>
 <li>The editor only shows <code>E0623</code> in files that import none of your modules. <code>ayize check</code> sees them all.</li>
 </ul>
 </section>
-<section class="page" id="enums" data-src="e475bcbc10807d62">
+<section class="page" id="enums" data-src="1f64f2cd8a44d3f4">
 <p class="eyebrow">Language</p>
 <h1>Enums and pattern matching</h1>
 <p class="lead">An <code>enum</code> is a type whose value is <strong>one of several variants</strong>, each with (or without) fields. Variants are built by name and taken apart with <code>match</code>.</p>
@@ -1458,7 +1459,7 @@ Where Python guesses, Ayize gives an error:</p>
 <p>A pattern that can fail in those places is <a href="#E0624"><code>E0624</code></a>. A list can always fail, because its length is not part of its type. If the value does not have the shape of the pattern, it is <code>E0551</code> or <code>E0552</code> at run time. There, <code>(a, b)</code> also unpacks a list of two elements; in a <code>match</code>, only a tuple.</p>
 <p>In native code only literals, names, simple variants and <code>let (a, b) = …</code> are compiled. With the other patterns, <code>--jit</code> runs the program in the interpreter and <code>build --native</code> refuses it.</p>
 <h2 id="match-exaustivo">Exhaustiveness checked before running</h2>
-<p>When the type of the subject of the <code>match</code> is known (an annotated parameter <code>s: Shape</code>, a variable with a <a href="#tipos-locais">propagated type</a>, a constructor), <code>ayize check</code> checks the arms. An arm that never matches that type, such as a variant the enum does not have (<code>Circel(r)</code>), is error <a href="#E0515"><code>E0515</code></a>. A case left uncovered is the warning <a href="#W0025"><code>W0025</code></a>, with examples of what is missing: the program runs as long as they do not reach the <code>match</code>, so it is not an error in this edition. An arm such as <code>Circle(0.0)</code> covers the variant only in part, and an arm with a guard does not count. With a <code>dyn</code> subject (a parameter without an annotation, like <code>area(s)</code> above), everything is left to run time.</p>
+<p>When the type of the subject of the <code>match</code> is known (an annotated parameter <code>s: Shape</code>, a variable with a <a href="#tipos-locais">propagated type</a>, a constructor), <code>ayize check</code> checks the arms. An arm that never matches that type, such as a variant the enum does not have (<code>Circel(r)</code>), is error <a href="#E0515"><code>E0515</code></a>. A case left uncovered is error <a href="#E0627"><code>E0627</code></a>, with examples of what is missing. An arm such as <code>Circle(0.0)</code> covers the variant only in part, and an arm with a guard does not count. With a <code>dyn</code> subject, everything is left to run time.</p>
 <table>
   <tr><th>Type</th><th>Covered when there is</th></tr>
   <tr><td><code>bool</code></td><td><code>true</code> and <code>false</code></td></tr>
@@ -1472,36 +1473,49 @@ Where Python guesses, Ayize gives an error:</p>
 <pre data-n="7"></pre>
 <p>It is the same with an enum:</p>
 <pre data-n="8"></pre>
-<p>Without the <code>Empty</code> arm, <code>check</code> warns (and the program still runs):</p>
+<p>Without the <code>Empty</code> arm, the program does not run:</p>
 <pre data-n="9"></pre>
 </section>
 
-<section class="page" id="generics" data-src="ba2120929d309f43">
+<section class="page" id="generics" data-src="409e7e057f85028f">
 <p class="eyebrow">Language</p>
 <h1>Generics</h1>
 <p class="lead">A function or a type that works for several types, with the contracts it requires.</p>
 <p class="see"><a href="#f-tipos">The concept behind it</a></p>
 <p>A <code>fn</code>, a <code>struct</code>, an <code>enum</code> or an <code>impl</code> can declare <strong>type parameters</strong> after the name: <code>fn id&lt;T&gt;(x: T) -&gt; T</code>, <code>struct Box&lt;T&gt;</code>, <code>enum Maybe&lt;T&gt;</code>, <code>impl Box&lt;T&gt;</code>. A <em>bound</em> asks for one or more contracts: <code>fn f&lt;T: Show + Eq&gt;(x: T)</code>.</p>
 <pre data-n="1"></pre>
-<p><strong>What is checked, and when.</strong> Generics are <em>erased</em>: the interpreter does not generate one copy per type. At run time, an annotation <code>x: T</code> without a bound accepts any value; with <code>T: Show</code>, the value has to satisfy the contract (otherwise <code>E0554</code>, like any contract annotation); with <code>T: A + B</code>, all of them. The methods of <code>impl Box&lt;T&gt;</code> inherit the bounds declared in <code>struct Box&lt;T: …&gt;</code>. Before running, the <code>typeck</code> binds each <code>T</code> anew on every direct call and refuses what can be proved wrong (<code>E0510</code>): <code>pair(1, "x")</code> (<code>type parameter &#96;T&#96; is int from an earlier argument, found string</code>), a primitive in a <code>T</code> with a bound (<code>show_all</code> expects structs) and the instantiated return (<code>let s: string = id(3)</code>). It is conservative: only concrete primitives fix a <code>T</code> (<code>int</code> and <code>float</code> combine into <code>float</code>); the rest stays gradual.</p>
+<p><strong>What is checked, and when.</strong> Generics are <em>erased</em>: the interpreter does not generate one copy per type. At run time, an annotation <code>x: T</code> without a bound accepts any value; with <code>T: Show</code>, the value has to satisfy the contract (otherwise <code>E0554</code>, like any contract annotation); with <code>T: A + B</code>, all of them. The methods of <code>impl Box&lt;T&gt;</code> inherit the bounds declared in <code>struct Box&lt;T: …&gt;</code>. Before running, the <code>typeck</code> binds each <code>T</code> anew on every direct call and refuses what can be proved wrong (<code>E0510</code>): <code>pair(1, "x")</code> (<code>type parameter &#96;T&#96; is int from an earlier argument, found string</code>), a primitive in a <code>T</code> with a bound (<code>show_all</code> expects structs) and the instantiated return (<code>let s: string = id(3)</code>). <code>pair(1, 2.5)</code> is an error too: an <code>int</code> does not become a <code>float</code> on its own. Inside the body of the function, a value of type <code>T</code> is only checked at run time.</p>
 <p><strong>Limits today.</strong> Type arguments in an annotation (<code>Box&lt;int&gt;</code>, <code>Result&lt;int, string&gt;</code>) are accepted and <code>ayize fmt</code> keeps them, but they are checked like the name alone: <code>Box&lt;int&gt;</code> accepts a <code>Box</code> with any value. The <code>T</code> in the variants of a generic <code>enum</code> is not checked either. There is no explicit instantiation (<code>id&lt;int&gt;(3)</code> reads as comparisons). A bound has to be a <code>contract</code> of the same module (otherwise <code>E0561</code>); a parameter cannot shadow a built-in type, and <code>impl Box&lt;T&gt;</code> has to repeat the names of the <code>struct</code> in the same order (<code>E0613</code>). A program with generic declarations does not compile to native: <code>--jit</code> falls back to the interpreter and <code>build --native</code> refuses it.</p>
 </section>
 
-<section class="page" id="typing" data-src="c6bb73fd80580a3e">
+<section class="page" id="typing" data-src="5e87a1b51383c1cb">
 <p class="eyebrow">Language</p>
-<h1>Gradual typing</h1>
-<p class="lead">Annotate where you want guarantees. What you do not annotate stays dynamic.</p>
+<h1>Static typing</h1>
+<p class="lead">You write the types in signatures and in fields. Inside functions, Ayize works out the others.</p>
 <p class="see"><a href="#f-tipos">The concept behind it</a></p>
-<p>Annotations are optional. The checker is <strong>gradual</strong>: a name whose type is not known is <code>dyn</code>, and only provable conflicts between <strong>concrete</strong> types are reported (e.g. <code>1 + "x"</code> → E0510). A variable initialised with a known type gets that type (see <a href="#tipos-locais">local propagation</a>). Annotating parameters turns on stronger checks (e.g. tensor shape checks).</p>
+<p>A named function and a method say the type of each parameter and, with <code>-&gt;</code>, of what they return. Without <code>-&gt;</code>, they return nothing. A <code>struct</code> field says its type too. Whatever is missing is <a href="#E0626"><code>E0626</code></a>, and <code>ayize fix</code> writes what it can work out from the calls and the body. An anonymous function, <code>fn(x) =&gt; x + 1</code>, needs no annotations when the place where it is says what it receives.</p>
+<p>A conflict between types is <a href="#E0510"><code>E0510</code></a>, and the program does not run. <code>dyn</code> accepts any value: it is for data whose shape is only known at run time, and there the error also only appears at run time.</p>
 <pre data-n="1"></pre>
 <p>In element-wise operators (<code>+ - * /</code>) the annotated shapes <strong>broadcast statically</strong> with the same NumPy rules as at run time: they align on the right, <code>1</code> (or a missing dimension) broadcasts, and two different literals are an E0513 error at compile time: <code>tensor&lt;f32&gt;[2, 3] + tensor&lt;f32&gt;[3]</code> passes (and is <code>[2, 3]</code>), <code>[2, 3] + [2, 4]</code> does not. <code>@</code> also validates n-d matmul (inner dimensions + batch broadcasting). Tensor ⊗ scalar promotes (the result is the tensor). <code>%</code> and <code>**</code> are <strong>rejected</strong> on tensors, because the runtime does not have those kernels. At run time, a mixed <code>Var ⊗ Tensor</code> works: the tensor becomes a <em>constant</em> leaf of the autograd (<code>pred - target</code> does not require the target to be a parameter). Assignment and annotation (<code>let t: tensor&lt;f32&gt;[2, 3] = ...</code>) stay <strong>exact</strong>: broadcasting is a rule of the operators, not of unification.</p>
 <pre data-n="2"></pre>
-<h2 id="tipos-locais">Local type propagation</h2>
-<p>A <code>let x = e</code> (or <code>let mut</code>) without an annotation gets the type of <code>e</code> when that type is known: a literal, a call to a function with an annotated return (generic ones included, with <code>T</code> already bound), a <code>struct</code> or <code>enum</code> constructor, or an operator on known operands. The primitives (<code>int</code>, <code>float</code>, <code>bool</code>, <code>string</code>), the <code>struct</code>/<code>enum</code> types declared in the module and the <a href="#tipos-compostos">compound types</a> are propagated; the rest (tensors, <code>nil</code>, parameters without an annotation) stays <code>dyn</code>. The propagated type feeds the diagnostics that already existed: <code>let a = 1</code> followed by <code>a + "x"</code> is E0510 in <code>ayize check</code>, and so is <code>add(s, 2)</code> with <code>let s = "x"</code> and <code>fn add(a: int, b: int)</code>.</p>
-<p>No false positives: the checker only uses these types where the runtime would certainly fail. <code>int</code> and <code>float</code> mix as at run time (<code>a * 0.5</code> is <code>float</code>), <code>==</code> between different types gives <code>false</code> and is not an error, a <code>struct</code> satisfies a contract annotation, and the variables of a <code>match</code> pattern are <code>dyn</code>. A variable reassigned somewhere in the program only keeps its type if every assignment has that type; a compound assignment (<code>n += 1</code>) makes it <code>dyn</code>. A <code>let mut</code> reassigned with another known type gives the warning <a href="#W0024"><code>W0024</code></a>, which does not block <code>run</code>; to change type on purpose, declare <code>let mut x: dyn</code>.</p>
+<h2 id="tipos-locais">Inferred types</h2>
+<p>A <code>let x = e</code> (or <code>let mut</code>) without an annotation gets the type of <code>e</code>: a literal, a call, a <code>struct</code> or <code>enum</code> constructor, an operator, an <code>if</code> or <code>match</code> with the same type in every branch. After that, <code>let a = 1</code> followed by <code>a + "x"</code> is <code>E0510</code>.</p>
+<p>A variable always keeps the same type: <code>x = "s"</code> after <code>let mut x = 0</code> is an error. To change type on purpose, declare <code>let mut x: dyn</code>. If <code>x</code> starts as <code>nil</code> and further down receives <code>3</code>, it is a <code>?int</code>.</p>
+<p id="tipo-pelo-uso">An empty list or a channel does not say its type yet. The first thing you do with it does:</p>
 <pre data-n="3"></pre>
-<p>Without the <code>: dyn</code>, <code>check</code> warns (and the program still runs):</p>
 <pre data-n="4"></pre>
+<p>If nothing says it, it is <a href="#E0628"><code>E0628</code></a>: write the type. The same happens when types are mixed. Ayize does not choose <code>dyn</code> for you.</p>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<h3 id="tipo-opcional">A value that may be nil</h3>
+<p>A <code>?T</code> cannot be used as a <code>T</code> without first seeing whether it is <code>nil</code>. After <code>if x != nil</code>, inside the block <code>x</code> is a <code>T</code>; after <code>if x == nil { return … }</code>, it is one from there on. <code>&amp;&amp;</code>, <code>||</code>, <code>while</code> and <code>assert(x != nil)</code> count too. If the variable changes again, the question has to be asked again.</p>
+<pre data-n="7"></pre>
+<pre data-n="8"></pre>
+<p>This works for variables. A field or an element, such as <code>r.val_loss</code>, has to be stored in a <code>let</code> first. There are also <code>if let</code>, <code>match</code> with a <code>nil</code> arm, and <code>opt.unwrap_or(x, 0)</code>.</p>
+<p id="int-e-float"><strong><code>int</code> and <code>float</code> do not mix</strong>, neither in a calculation nor in a comparison, and a <code>float</code> does not accept <code>5</code>: write <code>5.0</code>, or <code>float(n)</code> to convert a variable. <code>ayize fix</code> makes that change. <code>==</code> between different types, such as <code>a == "1"</code>, gives <code>false</code>.</p>
+<pre data-n="9"></pre>
+<p>Without the <code>: dyn</code>, it is an error:</p>
+<pre data-n="10"></pre>
 <h2 id="tipos-compostos">Compound types</h2>
 <table>
 <tr><th>Annotation</th><th>Value</th></tr>
@@ -1512,33 +1526,39 @@ Where Python guesses, Ayize gives an error:</p>
 <tr><td><code>?int</code></td><td><code>int</code> or <code>nil</code></td></tr>
 <tr><td><code>()</code></td><td>no value: only as a return type, and it makes <code>return</code> unnecessary</td></tr>
 </table>
-<p>The type flows through indices, fields, methods, comprehensions and <code>for</code>: after <code>let xs = [1, 2]</code>, <code>xs[0]</code> is <code>int</code>, and <code>xs.push("a")</code> is <code>E0510</code> in <code>ayize check</code>. Reading a field that the <code>struct</code> does not have is <code>E0541</code>. A list with elements of different types has <code>dyn</code> elements, and so do the values of a map without an annotation. A type name that does not exist is <code>E0617</code>.</p>
-<pre data-n="5"></pre>
+<p>The type flows through indices, fields, methods, comprehensions and <code>for</code>: after <code>let xs = [1, 2]</code>, <code>xs[0]</code> is <code>int</code>, and <code>xs.push("a")</code> is <code>E0510</code> in <code>ayize check</code>. Reading a field that the <code>struct</code> does not have is <code>E0541</code>. The values of a map have a single type too: after <code>let m = {"a": 1}</code>, <code>m["b"] = "x"</code> is <code>E0510</code>. A type name that does not exist is <code>E0617</code>.</p>
+<pre data-n="11"></pre>
 <h3 id="tipos-de-funcao">The type of a function</h3>
 <p>An anonymous function checks its annotations on every call, like one with a name. Where <code>fn(int) -&gt; int</code> is asked for, parameters without an annotation get the type asked for: in <code>apply(fn(n) =&gt; n + "a", xs)</code>, <code>n</code> is <code>int</code> and the sum is <code>E0510</code> in <code>check</code>. The name of a function is also a value with a type.</p>
-<pre data-n="6"></pre>
-<pre data-n="7"></pre>
+<pre data-n="12"></pre>
+<pre data-n="13"></pre>
 <p>A function fits where another is asked for if it has the same number of parameters, accepts what will be passed to it and returns what is expected. If the type asked for does not say what it returns (<code>fn(int)</code>), it can return anything. A <code>let</code> without an annotation does not generalise: for a function that works on several types, write <code>fn id&lt;T&gt;(x: T) -&gt; T</code>.</p>
 <h2 id="tipos-biblioteca">The types of the library</h2>
 <p>Each function and each method of the <a href="#stdlib">library</a> has a signature, and a call is checked against it before running: the type and number of the arguments, the names, and what is done with the result. So <code>"a,b".split(",")</code> is <code>list&lt;string&gt;</code>, and so is <code>[1, 2].map(fn(x: int) -&gt; string =&gt; str(x))</code>. The signature also tells the lambda what it receives: in <code>[1, 2].map(fn(x) =&gt; x + "a")</code>, <code>x</code> is <code>int</code> and the sum is <code>E0510</code>.</p>
-<pre data-n="8"></pre>
-<pre data-n="9"></pre>
+<pre data-n="14"></pre>
+<pre data-n="15"></pre>
 <p>A library function accepts its arguments by name, like one written in Ayize. A name that it does not have is <code>E0581</code>.</p>
-<pre data-n="10"></pre>
-<p>Results that are only known at run time stay <code>dyn</code>: what comes from <code>json.parse</code>, what can be <code>nil</code> (<code>?T</code>), and what has one type or another (<code>A | B</code>). To see the signatures, hover over the name in the editor, open the parenthesis of the call, or run <code>ayize doc</code>.</p>
+<pre data-n="16"></pre>
+<p>A result that is only known at run time, such as that of <code>json.parse</code>, is <code>dyn</code>. For one that can have one type or another (<code>A | B</code>), you have to say what you expect: <code>let ids: list&lt;int&gt; = m.generate([0, 1], 4, 0.0, 0)</code>. If the other one arrives, it is <code>E0566</code>. To see the signatures, hover over the name in the editor, open the parenthesis of the call, or run <code>ayize doc</code>.</p>
 <h2 id="tipos-limites">Limits</h2>
-<p>The body of an <code>if</code> or <code>match</code> used as an expression is not checked; a value whose type comes from another module (<code>lib.P</code>) is only checked at run time: fields, methods and arguments. The language is moving to static typing (AEP-0043).</p>
+<p><code>dyn</code> only appears when someone writes it: you, or the signature of a library function. But what comes out of a <code>dyn</code> is <code>dyn</code> too, and these cases are still only checked at run time (AEP-0043):</p>
+<ul>
+  <li>a value of type <code>T</code> inside a generic function, or of a contract;</li>
+  <li><code>&lt;- c</code> from a <code>chan&lt;T&gt;</code> is a <code>T</code>, but gives <code>nil</code> after the channel closes;</li>
+  <li>the elements of a <code>Queue</code>, <code>Deque</code> or <code>Heap</code>;</li>
+  <li>a value whose type comes from another module (<code>lib.P</code>): fields, methods and arguments.</li>
+</ul>
 <h2 id="typing-anotacoes-verificadas">Checked annotations</h2>
-<p>An annotation is a <strong>checked promise</strong>, not documentation. When the type is known during static analysis, the error comes before running (<code>E0510</code>, also in <code>ayize check</code>); when it is only known at run time, the call fails at the exact point: <code>E0554</code> (argument), <code>E0555</code> (returned value), <code>E0556</code> (a <code>struct</code> field, in the literal <em>and</em> in every assignment <code>p.x = …</code>) and <code>E0566</code> (<code>let x: T = …</code>, when the value comes from code without annotations). Code without annotations stays dynamic and pays nothing.</p>
+<p>An annotation is a <strong>checked promise</strong>, not documentation. When the type is known during static analysis, the error comes before running (<code>E0510</code>, also in <code>ayize check</code>); when it is only known at run time, the call fails at the exact point: <code>E0554</code> (argument), <code>E0555</code> (returned value), <code>E0556</code> (a <code>struct</code> field, in the literal <em>and</em> in every assignment <code>p.x = …</code>) and <code>E0566</code> (<code>let x: T = …</code>, when the value is <code>dyn</code>). A <code>dyn</code> value in a place that is also <code>dyn</code> pays for no check at all.</p>
 <p><strong>The check goes down to the elements.</strong> <code>[T]</code>/<code>list&lt;T&gt;</code> and <code>set&lt;T&gt;</code> check every element, nested ones too (<code>[[int]]</code>, <code>?[float]</code>), and the message points at the first wrong element. This costs O(n) per check (~0.5 ns per element); in a hot call that does not need it, annotate <code>list</code> or <code>[any]</code>, which is O(1). The stdlib types (<code>Tensor</code>, <code>Frame</code>, <code>Var</code>, <code>Matrix</code>, <code>Regex</code>, …) are checked by the type of the object; a <code>struct</code> with the same name declared in the module takes precedence. <code>tensor&lt;T&gt;[…]</code> accepts a <code>Tensor</code> or a <code>Var</code>, and the shape and dtype are still checked only by static analysis. A tuple is checked position by position, and a <code>map&lt;string, V&gt;</code> in all its values. Limits: <code>Result&lt;…&gt;</code> only checks the outer shape, a function only that it is a function, and <code>chan&lt;T&gt;</code> only that it is a channel.</p>
-<pre data-n="11"></pre>
-<pre data-n="12"></pre>
+<pre data-n="17"></pre>
+<pre data-n="18"></pre>
 <p>Without the <code>dyn</code>, <code>add_up([1, "two"])</code> does not even run: it is <code>E0510</code> in <code>check</code>.</p>
-<pre data-n="13"></pre>
-<p class="note">Rules: <code>int</code> widens to <code>float</code>; <code>?T</code> accepts <code>nil</code>; a <code>contract</code> accepts any value that implements it. A type name that does not exist is <code>E0617</code>.</p>
+<pre data-n="19"></pre>
+<p class="note">Rules: a <code>float</code> does not accept an <code>int</code>; <code>?T</code> accepts <code>nil</code>; a <code>contract</code> accepts any value that implements it. A type name that does not exist is <code>E0617</code>.</p>
 </section>
 
-<section class="page" id="errors" data-src="272f44b24bdbd3b6">
+<section class="page" id="errors" data-src="2a624b88a0c558d2">
 <p class="eyebrow">Language</p>
 <h1>Errors as values</h1>
 <p class="lead">There are no exceptions. A <code>Result</code> is <code>Ok(v)</code> or <code>Err(e)</code>. The suffix operator <code>?</code> unwraps an <code>Ok</code> or <strong>propagates</strong> the <code>Err</code> to the caller.</p>
@@ -1547,13 +1567,13 @@ Where Python guesses, Ayize gives an error:</p>
 <p>In a <code>defer</code>, a name is the variable that existed when the <code>defer</code> was written. If the block later declares another one with the same name as an outer variable, the <code>defer</code> still sees the outer one.</p>
 <p>Error builtins: <code>Ok</code>, <code>Err</code>, <code>is_ok</code>, <code>is_err</code>, <code>unwrap_or</code>, <code>assert</code>. <code>unwrap_or(r, d)</code> is strict: if <code>r</code> is not a <code>Result</code> it gives <code>E0531</code> (it does not silently return <code>d</code>), and without the default value it gives <code>E0533</code>.</p>
 <h2 id="payloads-result">Payloads, <code>Result</code> and <code>nil</code> checked before running</h2>
-<p><code>ayize check</code> checks what is <em>inside</em> enums and <code>Result</code> values when the types are known. What always fails at run time is an error; what the runtime lets through (it does not check the inside) is a warning in this edition, and becomes an error in the next:</p>
+<p><code>ayize check</code> checks what is <em>inside</em> enums and <code>Result</code> values:</p>
 <ul>
-<li>the number of arguments of an enum constructor (<code>Circle(1.0, 2.0)</code> for <code>Circle(float)</code>): error <a href="#E0579"><code>E0579</code></a>, the same one the runtime would give;</li>
-<li>a field with a known type different from the declared one (<code>Circle("large")</code>): warning <a href="#W0026"><code>W0026</code></a> (in a generic enum, <code>Some(T)</code>, the field accepts anything);</li>
-<li>in a function <code>-&gt; Result&lt;T, E&gt;</code>: returning something that is not a <code>Result</code> (<code>return 8080</code>) is error E0510 (the runtime gives E0555); an <code>Ok(..)</code>/<code>Err(..)</code> with the wrong type is the warning W0026;</li>
-<li><code>?</code> on a call <code>-&gt; Result&lt;T, E&gt;</code> gives the <code>T</code> to the rest of the expression. Since the runtime does not check that <code>T</code> (the function may have returned <code>Ok("three")</code>), what is caught with it is the warning W0026, never an error;</li>
-<li><code>nil</code> in a variable of a known non-optional type (<code>let mut a = 1</code> and then <code>a = nil</code>): warning <a href="#W0027"><code>W0027</code></a>. Only a <code>?T</code> (or a <code>dyn</code>) holds <code>nil</code>.</li>
+<li>the number of fields of a constructor (<code>Circle(1.0, 2.0)</code> for <code>Circle(float)</code>): <a href="#E0579"><code>E0579</code></a>;</li>
+<li>the type of each field (<code>Circle("large")</code>): <code>E0510</code>. In a generic enum, <code>Some(T)</code>, the field accepts anything;</li>
+<li>in a function <code>-&gt; Result&lt;T, E&gt;</code>, returning something that is not a <code>Result</code> (<code>return 8080</code>), or an <code>Ok(..)</code>/<code>Err(..)</code> with the wrong type: <code>E0510</code>;</li>
+<li><code>?</code> on a call <code>-&gt; Result&lt;T, E&gt;</code> gives the <code>T</code> to the rest of the expression, and what is done with it is checked;</li>
+<li><code>nil</code> in a variable that is not optional (<code>let mut a = 1</code> and then <code>a = nil</code>): <code>E0510</code>. Only a <code>?T</code> or a <code>dyn</code> holds <code>nil</code>.</li>
 </ul>
 <pre data-n="2"></pre>
 <h2 id="errors-combinadores">Composing failures without <code>match</code></h2>
@@ -1570,7 +1590,7 @@ Where Python guesses, Ayize gives an error:</p>
 <p>An optional (<code>?T</code>) is the value itself or <code>nil</code>, with no wrapper, so it has no methods of its own: use the <a href="#opt"><code>opt</code></a> module.</p>
 </section>
 
-<section class="page" id="conc" data-src="caf72af97328edc3">
+<section class="page" id="conc" data-src="54e9b1a1a06fac99">
 <p class="eyebrow">Language</p>
 <h1>Concurrency</h1>
 <p class="lead">Lightweight tasks that communicate through channels, as in Go. By default, the order is always the same.</p>
@@ -1652,7 +1672,7 @@ Where Python guesses, Ayize gives an error:</p>
 <p class="note"><code>chan</code> is cooperative and, by default, deterministic (one task at a time, reproducible); the <code>queue</code> of <code>spawn go</code> is real M:N parallelism. <a href="#atravessar">Only data and structs</a> cross a channel; a function is error E0571. A <code>spawn go</code> task runs on a copy of the values it uses: a <code>chan</code>, a <code>Task</code> or a <code>struct</code> does not cross into it, and error <code>E0531</code> says which one (e.g. <code>go: the task uses &#96;c&#96;, which is a channel</code>) and points at the alternative: <code>queue</code> to communicate, <code>t.wait()</code> to pass on the result of another task.</p>
 </section>
 
-<section class="page" id="modules" data-src="a1f1a01cb0f79d5e">
+<section class="page" id="modules" data-src="86c104953b419ce0">
 <p class="eyebrow">Language</p>
 <h1>Modules and privacy</h1>
 <p class="lead">Each module owns its types, and whatever starts with <code>_</code> does not leave it.</p>
@@ -1855,7 +1875,7 @@ Where Python guesses, Ayize gives an error:</p>
 <p class="more"><strong>Where to go next:</strong> <a href="#types">Types</a> · <a href="#strings">Strings</a> · <a href="#bytes">bytes</a> · <a href="#math">math</a></p>
 </section>
 
-<section class="page" id="f-valores" data-src="5dbf7c04c0214d1e">
+<section class="page" id="f-valores" data-src="ac4c5665af660c6c">
 <p class="eyebrow">Fundamentals · 4</p>
 <h1>Values, names and sharing</h1>
 <p class="lead">What does <code>let b = a</code> mean? The answer explains a large share of the defects that are hard to find, and it changes from language to language.</p>
@@ -1893,7 +1913,7 @@ let b = a                   ├──►  [1, 2]
 <tr><td>Ayize</td><td>sharing inside a task; copying between tasks</td></tr>
 </table>
 <div class="box porque"><p class="box-t"><span>Decision</span>Why there is no owner, as in Rust</p>
-<p>Rust gives each value an owner and proves, at compile time, that nobody alters what someone else is reading. It is the strongest guarantee of the four. For that, it needs to know every type and how long each value lives, which does not fit a language where types are optional and which has a REPL.</p>
+<p>Rust gives each value an owner and proves, at compile time, that nobody alters what someone else is reading. It is the strongest guarantee of the four. For that, it needs to know every type and how long each value lives, which asks for an effort that Ayize does not want to ask for.</p>
 <p>Ayize keeps the guarantee where it is needed most: between tasks, where an error of this kind is almost impossible to reproduce. Inside a task, sharing is possible and the responsibility is yours. It is a real price.</p>
 <p>Decision record (in Portuguese): <a href="https://github.com/angolardevops/ayize/blob/main/docs/language-engineering/adr/LE-004-ownership-e-referencias.md">LE-004</a>.</p>
 </div>
@@ -1913,7 +1933,7 @@ let b = a                   ├──►  [1, 2]
 <p class="more"><strong>Where to go next:</strong> <a href="#a-listas">Practise: lists</a> · <a href="#vars">Variables</a> · <a href="#semantica-valor-ou-partilha">Exact rule</a></p>
 </section>
 
-<section class="page" id="f-tipos" data-src="ca8858d7407c801d">
+<section class="page" id="f-tipos" data-src="eca3e55471866aa2">
 <p class="eyebrow">Fundamentals · 5</p>
 <h1>What a type is</h1>
 <p class="lead">A type is a promise about a value: what it can be and what can be done with it.</p>
@@ -1937,20 +1957,19 @@ let b = a                   ├──►  [1, 2]
 <p>This question is different from another one it is often confused with: whether the language converts values <strong>behind your back</strong>. In JavaScript, <code>1 + "1"</code> gives <code>"11"</code>. Python is dynamic and refuses that addition. So does Ayize and, since it knows both types, it does not even start running:</p>
 <pre data-n="1"></pre>
 <pre data-n="2"></pre>
-<p>The only automatic conversion in Ayize is from <code>int</code> to <code>float</code> in a calculation that mixes the two. For the same reason, the condition of an <code>if</code> has to be a boolean. In <code>if name { … }</code>, the reader does not know whether the question is "does it exist?" or "is it empty?".</p>
-<h2 id="f-tipos-gradual">Gradual typing</h2>
-<p>Ayize does not force you to pick a side. Without annotations, it checks before running only what it can deduce, as in the addition above; the rest is dynamic. Each annotation you write widens the checked zone, and the two parts live together in the same file. It is called <strong>gradual typing</strong>, an idea formalised by Jeremy Siek and Walid Taha in 2006.</p>
-<p>When the type of the argument is known, the error appears before running:</p>
+<p>Ayize makes no automatic conversion, not even from <code>int</code> to <code>float</code>: you write <code>float(n)</code>. For the same reason, the condition of an <code>if</code> has to be a boolean. In <code>if name { … }</code>, the reader does not know whether the question is "does it exist?" or "is it empty?".</p>
+<h2 id="f-tipos-gradual">Where types are written</h2>
+<p>Ayize is a <strong>statically</strong> typed language, like Go and Rust. You write the types in function signatures and in fields. Inside functions, <strong>inference</strong> works out the others: in <code>let n = 3</code>, <code>n</code> is an <code>int</code>, because <code>3</code> is one. If it cannot work out a type, Ayize asks for it.</p>
+<p>A value of the wrong type is caught before running:</p>
 <pre data-n="3"></pre>
 <pre data-n="4"></pre>
-<p>When it is not known, the promise is checked at the border, at the moment of the call:</p>
+<p>The type of some values is only known at run time, such as what comes from a JSON file. Their type is <code>dyn</code>, and the promise is checked at the border, at the moment of the call:</p>
 <pre data-n="5"></pre>
 <pre data-n="6"></pre>
 <p>The two messages are different: the first comes from the checks, the second from execution. But in neither case did the text get into the function. An annotation is never decoration.</p>
-<p>Those who do not write types are not left without help. <strong>Inference</strong> works some of them out: in <code>let n = 3</code>, <code>n</code> is an <code>int</code>, because <code>3</code> is one.</p>
-<div class="box porque"><p class="box-t"><span>Decision</span>Why gradual</p>
-<p>Forcing everything to be annotated kills experimentation, which is half the work with data and models. Checking nothing leaves the errors for the end of a training run that took hours. The gradual model lets you start loose and tighten what became important.</p>
-<p>The price: a variable without an annotation may carry an unexpected value, and the checker only speaks about what it can prove. A program without warnings is not a proven program.</p>
+<div class="box porque"><p class="box-t"><span>Decision</span>Why static, with inference</p>
+<p>Checking nothing leaves the errors for the end of a training run that took hours. Having to write everything is tiring and fills the code with repetition. The signature is where a type is worth most: it is what someone reads before calling the function. The rest is worked out.</p>
+<p>The price: signatures have to be written even in a quick experiment. <code>ayize fix</code> writes the ones it can work out, and <code>dyn</code> leaves a part unchecked, in plain sight of the reader. Ayize started with optional types; that changed in AEP-0043.</p>
 <p>Decision record (in Portuguese): <a href="https://github.com/angolardevops/ayize/blob/main/docs/language-engineering/adr/LE-002-sistema-de-tipos.md">LE-002</a>.</p>
 </div>
 <h2 id="f-tipos-genericos">Writing once for several types</h2>
@@ -1966,10 +1985,10 @@ let b = a                   ├──►  [1, 2]
 </div>
 <h2 id="f-tipos-resumo">In short</h2>
 <ul class="recap"><li>a type is a set of values with its operations</li><li>checking early catches more; checking late asks for less</li><li>in Ayize, every annotation is checked, before running or at the call</li><li>right types do not prove that the program is right</li></ul>
-<p class="more"><strong>Where to go next:</strong> <a href="#types">Types</a> · <a href="#typing">Gradual typing</a> · <a href="#generics">Generics</a> · <a href="#testing">Testing</a></p>
+<p class="more"><strong>Where to go next:</strong> <a href="#types">Types</a> · <a href="#typing">Static typing</a> · <a href="#generics">Generics</a> · <a href="#testing">Testing</a></p>
 </section>
 
-<section class="page" id="f-funcoes" data-src="26993b3e8593fd21">
+<section class="page" id="f-funcoes" data-src="ece6ed7b82aed76f">
 <p class="eyebrow">Fundamentals · 6</p>
 <h1>Functions, scope and the stack</h1>
 <p class="lead">A function is the unit of thought of a program. Understanding how it is called explains scope, recursion and closures.</p>
@@ -2015,7 +2034,7 @@ main                   ← waiting for the result</code></pre>
 <p class="more"><strong>Where to go next:</strong> <a href="#a-funcoes">Practise: functions</a> · <a href="#fn">Functions and closures</a> · <a href="#semantica-ordem-de-avaliacao">Order of evaluation</a></p>
 </section>
 
-<section class="page" id="f-modelar" data-src="14a8de310baea4f2">
+<section class="page" id="f-modelar" data-src="b9ad5d347b6136b0">
 <p class="eyebrow">Fundamentals · 7</p>
 <h1>Modelling with types</h1>
 <p class="lead">Before writing what a program does, you decide which things exist in it. Good types make meaningless states impossible to write.</p>
@@ -2031,7 +2050,7 @@ main                   ← waiting for the result</code></pre>
 <pre data-n="2"></pre>
 <p>The date only exists inside <code>Paid</code>. There is no way to read it by mistake.</p>
 <h2 id="f-modelar-exaustivo">Handling every case</h2>
-<p><code>match</code> knows which variants exist, and warns when one is missing. The gain comes later: the day you add <code>Refunded</code>, the warning takes you to each place that needs a decision. With a chain of <code>if</code>, you would have to find them by hand.</p>
+<p><code>match</code> knows which variants exist, and the program does not run when one is missing. The gain comes later: the day you add <code>Refunded</code>, the error takes you to each place that needs a decision. With a chain of <code>if</code>, you would have to find them by hand.</p>
 <h2 id="f-modelar-nada">The problem of "nothing"</h2>
 <p>Tony Hoare invented the null reference in 1965 and, many years later, called it his "billion-dollar mistake". The problem is not that a value can be missing. It is that <em>any</em> value can be missing without the type saying so.</p>
 <p>In Ayize, a value that may be missing is written with <code>?</code> in the type, and <code>if let</code> only opens the door if it exists:</p>
@@ -2119,7 +2138,7 @@ main                   ← waiting for the result</code></pre>
 <p class="more"><strong>Where to go next:</strong> <a href="#a-mapas">Practise: maps</a> · <a href="#collections">collections</a> · <a href="#deque">deque and heap</a> · <a href="#profile">Profiling</a></p>
 </section>
 
-<section class="page" id="f-erros" data-src="9757d309837a2fe2">
+<section class="page" id="f-erros" data-src="92c65964f1ddea75">
 <p class="eyebrow">Fundamentals · 9</p>
 <h1>What to do when something fails</h1>
 <p class="lead">Every program fails. The difference is in knowing which failures are expected, who handles them and who sees them.</p>
@@ -2165,7 +2184,7 @@ main                   ← waiting for the result</code></pre>
 <p class="more"><strong>Where to go next:</strong> <a href="#a-erros">Practise: when something fails</a> · <a href="#errors">Errors as values</a> · <a href="#erros-explicados">Errors explained</a></p>
 </section>
 
-<section class="page" id="f-memoria" data-src="64f71f832e6313e1">
+<section class="page" id="f-memoria" data-src="877e27b305c4863d">
 <p class="eyebrow">Fundamentals · 10</p>
 <h1>Memory: who asks for it, who returns it</h1>
 <p class="lead">Each value takes up memory, and someone has to return it when it is no longer needed. Deciding who is one of the choices that shape a language the most.</p>
@@ -2216,7 +2235,7 @@ main                   ← waiting for the result</code></pre>
 <p class="more"><strong>Where to go next:</strong> <a href="#runtime">runtime</a> · <a href="#f-valores">Values and sharing</a> · <a href="#semantica-valor-ou-partilha">Exact rule</a></p>
 </section>
 
-<section class="page" id="f-tarefas" data-src="7ab5df97c219aada">
+<section class="page" id="f-tarefas" data-src="3a256f88848b9ed4">
 <p class="eyebrow">Fundamentals · 11</p>
 <h1>Several things at once</h1>
 <p class="lead">A server handles many clients; a data program uses every core. They are similar problems with different solutions, and with one trap in common.</p>
@@ -2326,7 +2345,7 @@ task B:             reads 10                writes 11</code></pre>
 <p class="more"><strong>Where to go next:</strong> <a href="#a-modelo">Practise: the first model</a> · <a href="#ai-native">train, infer, embed</a> · <a href="#nn">nn</a> · <a href="#llm">Building an LLM</a></p>
 </section>
 
-<section class="page" id="f-decisoes" data-src="aea05f55acf4634a">
+<section class="page" id="f-decisoes" data-src="476035bb580411e1">
 <p class="eyebrow">Fundamentals · 13</p>
 <h1>Why it is this way</h1>
 <p class="lead">The questions people ask most about the design of the language, with what was gained and what was lost in each choice.</p>
@@ -2358,13 +2377,13 @@ task B:             reads 10                writes 11</code></pre>
 <h3 id="f-decisoes-ordem">Why do maps keep their order?</h3>
 <p>So that the same program always shows the same thing. It <a href="#f-coleccoes-escolher">costs</a> a slower removal.</p>
 <h3 id="f-decisoes-nil">If there is no loose <code>null</code>, why does <code>nil</code> exist?</h3>
-<p>Because absence is real: a search may find nothing. The problem with <code>null</code> is that it appears where nobody expects it. An annotated parameter or result only accepts <code>nil</code> if the type says so, with <code>?</code>. In code without annotations that protection does not exist.</p>
+<p>Because absence is real: a search may find nothing. The problem with <code>null</code> is that it appears where nobody expects it. Here, a variable, a parameter or a result only accepts <code>nil</code> if its type says so, with <code>?</code>, and then you have to check it before using the value.</p>
 <h2 id="f-decisoes-erros">Errors and types</h2>
 <h3 id="f-decisoes-excepcoes">Why are there no exceptions?</h3>
 <p>Because they hide where the program can leave. <a href="#f-erros-historia">The comparison</a> shows the three ways of signalling a failure.</p>
 <p class="small">Decision record (in Portuguese): <a href="https://github.com/angolardevops/ayize/blob/main/docs/language-engineering/adr/LE-008-tratamento-de-erros.md">LE-008</a>.</p>
-<h3 id="f-decisoes-gradual">Why are types optional?</h3>
-<p>So that you can start experimenting without ceremony and later tighten what became important. <a href="#f-tipos-gradual">The trade</a> is explained in Types.</p>
+<h3 id="f-decisoes-gradual">Why do signatures need types?</h3>
+<p>So that the error appears before running, and so that whoever calls a function knows what it expects. Inside functions, Ayize works the types out. <a href="#f-tipos-gradual">The trade</a> is explained in Types.</p>
 <p class="small">Decision record (in Portuguese): <a href="https://github.com/angolardevops/ayize/blob/main/docs/language-engineering/adr/LE-002-sistema-de-tipos.md">LE-002</a>.</p>
 <h3 id="f-decisoes-heranca">Why are there no classes or inheritance?</h3>
 <p>A <code>struct</code> holds data, an <code>impl</code> gives it methods and a <code>contract</code> says what can be expected of it. Kept apart, they combine freely. <a href="#f-modelar-contratos">More on this</a>.</p>
@@ -2424,7 +2443,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>Always pass values through the parameter list. Joining them to the SQL text with <code>${...}</code> opens the door to SQL injection.</p>
 </section>
 
-<section class="page" id="r-programas" data-src="11ba3605fd5793b5">
+<section class="page" id="r-programas" data-src="fc6b4f359af5f5b0">
 <p class="eyebrow">How-to</p>
 <h1>Programs, tasks and time</h1>
 <p class="lead">Arguments, commands, deadlines and work in parallel.</p>
@@ -2462,7 +2481,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="16"></pre>
 <p>The same seed gives the same sequence. That is what lets you repeat an experiment and get the same result.</p>
 </section>
-<section class="page" id="ai-native" data-src="faba2034ba7918d8">
+<section class="page" id="ai-native" data-src="bc0cd3fc6750f0ea">
 <p class="eyebrow">AI in the language</p>
 <h1>AI-native expressions</h1>
 <p class="lead"><code>train</code>, <code>infer</code> and <code>embed</code> are part of the grammar.</p>
@@ -2604,7 +2623,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>Use <a href="#metrics"><code>metrics</code></a> to evaluate, <a href="#ai-native-ajuste-fino"><code>train</code> with <code>from:</code></a> to adapt and <a href="#checkpoint"><code>checkpoint</code></a>/<code>gpt.save</code> to persist. Modern architectures (RMSNorm + RoPE + SwiGLU) are in the <code>llama</code> module, with the same training and generation surface as <code>gpt</code> (AEP-0012).</p>
 </section>
 
-<section class="page" id="v03" data-src="7136894912c1d259">
+<section class="page" id="v03" data-src="91128847239661cb">
 <p class="eyebrow">AI in the language</p>
 <h1>Declarations and annotations</h1>
 <p class="lead"><code>struct</code> and <code>impl</code>, <code>model</code>, the <code>@annotations</code>, and the forms that will leave the language.</p>
@@ -2652,7 +2671,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="cli" data-src="0e3591e3d248b684">
+<section class="page" id="cli" data-src="8ea18e0f8622113a">
 <p class="eyebrow">Tools</p>
 <h1>The ayize command</h1>
 <p class="lead">The whole toolchain is the <code>ayize</code> command.</p>
@@ -2670,7 +2689,7 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>ayize fmt [--check]</code></td><td>formats, without loss (keeps comments, order and <code>+=</code>/<code>in</code>), <a href="#cli-project">the whole project</a>, a folder or a file; <code>--check</code> does not write</td></tr>
 <tr><td><code>ayize test</code></td><td>runs the tests of <code>src/</code> and <code>tests/</code>, or of the files and folders you ask for; <a href="#test-escolher"><code>--filter</code>, <code>--tag</code> and <code>--shard</code></a> choose the tests; <a href="#test-paralelo"><code>--jobs</code></a> says how many files run at the same time; <a href="#test-limites"><code>--timeout</code>, <code>--fail-fast</code>, <code>--retries</code> and <code>--watch</code></a>; <code>--leaks</code> fails the ones that leave cycles (E0584); <code>--procs N</code> runs the tasks on <a href="#procs">several cores</a>; <code>--allow-empty</code> accepts having no tests</td></tr>
 <tr><td><code>ayize lint</code></td><td>the same as <code>check</code>, with one diagnostic per line: <code>file:line: [code] …</code></td></tr>
-<tr><td><code>ayize fix [--check]</code></td><td>migrates deprecated forms (record <code>type</code> → <code>struct</code> + <code>impl</code>); <code>--check</code> only shows the diff. <code>--return-nil</code>: see <a href="#fn-valor">the value of a body</a></td></tr>
+<tr><td><code>ayize fix [--check]</code></td><td>writes the types it can work out, <code>5.0</code>, <code>float(n)</code> and <code>list&lt;dyn&gt;</code>, and migrates deprecated forms (record <code>type</code> → <code>struct</code> + <code>impl</code>); <code>--check</code> only shows the diff. <code>--return-nil</code>: see <a href="#fn-valor">the value of a body</a></td></tr>
 <tr><td><code>ayize bench</code></td><td>measures the <code>bench_*</code> functions of a file (<a href="#bench">measuring time</a>)</td></tr>
 <tr><td><code>ayize debug --dap</code></td><td><a href="#debug">debugger</a>, started by the editor</td></tr>
 <tr><td><code>ayize add</code> · <code>remove</code> · <code>update</code> · <code>vendor</code> · <code>tree</code></td><td><a href="#pkgs">dependencies</a>: add, remove, raise versions, copy into the project, see the graph</td></tr>
@@ -2738,7 +2757,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="9"></pre>
 </section>
 
-<section class="page" id="testing" data-src="3d3c0b88a128a32a">
+<section class="page" id="testing" data-src="1d9545995ca00d9c">
 <p class="eyebrow">Tools</p>
 <h1>Testing</h1>
 <p class="lead">A <code>test_*</code> function with an <code>assert</code> is already a test.</p>
@@ -2825,7 +2844,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="19"></pre>
 <pre data-n="20"></pre>
 <h2 id="test-leaks">Memory leaks</h2>
-<p>With <code>ayize test --leaks</code>, a test that passes but leaves containers in reference cycles (unreachable; see <a href="#runtime"><code>runtime</code></a>) fails with <code>E0584</code>. A closure that uses the variable it is stored in also counts (<code>let mut f = nil</code> and then <code>f = fn(n) =&gt; … f(n - 1)</code>).</p>
+<p>With <code>ayize test --leaks</code>, a test that passes but leaves containers in reference cycles (unreachable; see <a href="#runtime"><code>runtime</code></a>) fails with <code>E0584</code>. A closure that uses the variable it is stored in also counts (<code>let mut f: fn(int) -&gt; int = fn(n) =&gt; n</code> and then <code>f = fn(n) =&gt; … f(n - 1)</code>).</p>
 <h2 id="bench">Measuring time</h2>
 <p><code>ayize bench</code> measures the <code>bench_*</code> functions of a file. One that takes a parameter is measured at several sizes. If there is a <code>setup_*</code> with the same name, it prepares the value from the size, outside the measured time:</p>
 <pre data-n="21"></pre>
@@ -3227,7 +3246,7 @@ given by name.</p>
 <pre data-n="8"></pre>
 </section>
 
-<section class="page" id="linalg" data-src="7a7e51c7a8afe2ea">
+<section class="page" id="linalg" data-src="b71a8cdef675eb0e">
 <p class="eyebrow">Library · models and training</p>
 <h1>linalg</h1>
 <p class="lead">N-dimensional tensors, with <code>@</code>, broadcasting and the GPU when it pays off.</p>
@@ -3442,7 +3461,7 @@ stopped.</p>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="dist" data-src="e312de44417c1895">
+<section class="page" id="dist" data-src="b7d7565135aa65a5">
 <p class="eyebrow">Library · models and training</p>
 <h1>dist</h1>
 <p class="lead"><strong>Collective</strong> operations for distributed training, the backbone of <em>data-parallel</em>: each worker computes the gradient on its shard and the collective combines them.</p>
@@ -3487,7 +3506,7 @@ stopped.</p>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="data" data-src="597be76d58390054">
+<section class="page" id="data" data-src="33ca9dab40466465">
 <p class="eyebrow">Library · data</p>
 <h1>data</h1>
 <p class="lead">A semantic layer for training (<code>dataset</code>/<code>example</code>) and a columnar mini-<em>DataFrame</em> (<code>Frame</code>) for tabular data.</p>
@@ -3689,7 +3708,7 @@ corpus and not only its end.</p>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="json" data-src="fbfac48923616d29">
+<section class="page" id="json" data-src="2623291f1141eff1">
 <p class="eyebrow">Library · data</p>
 <h1>json</h1>
 <p class="lead">Reads, writes and repairs JSON.</p>
@@ -3716,7 +3735,7 @@ corpus and not only its end.</p>
   <tr><td><code>?T</code></td><td><code>null</code>, or a missing field, which gives <code>nil</code></td><td>—</td></tr>
   <tr><td><code>list&lt;T&gt;</code>, <code>map&lt;string, T&gt;</code>, <code>tuple&lt;A, B&gt;</code></td><td>array, object, array of the right length</td><td>—</td></tr>
   <tr><td>another <code>struct</code> or <code>enum</code></td><td>recursively</td><td>—</td></tr>
-  <tr><td>without an annotation</td><td>any value (dynamic)</td><td>—</td></tr>
+  <tr><td><code>dyn</code></td><td>any value</td><td>—</td></tr>
 </table>
 <p>Nothing is converted silently. A missing required field is <code>Err</code>; a field that the type does not have is ignored, except with <code>strict: true</code>. The <code>Err</code> gives the path, what was expected and what was received, and the first error stops the reading. A second argument that is not a type is <code>E0531</code>. The types of an imported <code>.az</code> module are used by their qualified name: <code>json.parse(text, lib.User)</code>.</p>
 <pre data-n="2"></pre>
@@ -3864,7 +3883,7 @@ corpus and not only its end.</p>
 <p>For a signed integer, read the bytes and convert them: <code>i16.from_be(r.take(2)?)</code>. A negative size in <code>take</code> or <code>skip</code> is also an <code>Err</code>, because it usually comes from a calculation with a number in the packet. The reader does not cross a channel: send the <code>bytes</code>. It runs only in the interpreter.</p>
 </section>
 
-<section class="page" id="objstore" data-src="de2c15cc72437fdd">
+<section class="page" id="objstore" data-src="3b1ed4338653e590">
 <p class="eyebrow">Library · data</p>
 <h1>objstore and s3://</h1>
 <p class="lead">S3-compatible object storage. <code>data.scan_*</code> and <code>data.sink_*</code> accept <code>s3://bucket/key</code> in place of the path (with <code>*</code>/<code>?</code> in the last component, for <code>scan_*</code>), and <code>objstore</code> lists, reads, writes and copies objects.</p>
@@ -3946,7 +3965,7 @@ corpus and not only its end.</p>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="http" data-src="fe3fc52bb98afe52">
+<section class="page" id="http" data-src="5a2d88d97978b359">
 <p class="eyebrow">Library · system and network</p>
 <h1>http</h1>
 <p class="lead">HTTP client and server, safe by default (SSRF defence, timeouts, validated TLS in the client, HTTPS in the server).</p>
@@ -4074,7 +4093,7 @@ corpus and not only its end.</p>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="context" data-src="8be8892fb0072988">
+<section class="page" id="context" data-src="f0feaf2a7e95a3f6">
 <p class="eyebrow">Library · system and network</p>
 <h1>context</h1>
 <p class="lead">A deadline and a cancellation for whoever is waiting, as in Go.</p>
@@ -4084,7 +4103,7 @@ corpus and not only its end.</p>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="time" data-src="cc3b1708002d2dec">
+<section class="page" id="time" data-src="590629f574f8081a">
 <p class="eyebrow">Library · system and network</p>
 <h1>time</h1>
 <p class="lead">Clock, pauses, timers and stopwatches.</p>
@@ -4328,7 +4347,7 @@ corpus and not only its end.</p>
 <p><code>g</code> has to be a top-level function, as in <code>spawn</code>, and is passed separately from its arguments: <code>s.spawn(g, x)</code>. <code>s</code> does not cross into another task and stops working when the scope ends (<code>E0575</code>).</p>
 </section>
 
-<section class="page" id="parallel" data-src="c1ddd933ea4c81f8">
+<section class="page" id="parallel" data-src="68fa0932bb372ec5">
 <p class="eyebrow">Library · tasks and runtime</p>
 <h1>parallel, queue and retry</h1>
 <p class="lead">Real data parallelism (M:N, Go style), native queues and retries with backoff.</p>
@@ -4347,7 +4366,7 @@ corpus and not only its end.</p>
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="runtime" data-src="b532674f66967d52">
+<section class="page" id="runtime" data-src="55881f70d1360bc2">
 <p class="eyebrow">Library · tasks and runtime</p>
 <h1>runtime</h1>
 <p class="lead">Memory, cycle collector, tasks and metrics of the running program.</p>
@@ -4438,7 +4457,7 @@ corpus and not only its end.</p>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="iter" data-src="e04d084c4d1f2d9b">
+<section class="page" id="iter" data-src="e62c96a4175714a1">
 <p class="eyebrow">Library · collections and text</p>
 <h1>iter, func and opt</h1>
 <p class="lead"><code>iter</code> gives <strong>lazy</strong> iterators: <code>map</code>/<code>filter</code>/… run nothing, they only build the pipeline. Each element goes all the way through when a <em>terminal</em> asks for it, one at a time. That allows infinite sources, stopping early and not creating intermediate lists. The rules:</p>
@@ -4491,7 +4510,7 @@ corpus and not only its end.</p>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="regex" data-src="efe7168bda939598">
+<section class="page" id="regex" data-src="bb8f2fc4510ee625">
 <p class="eyebrow">Library · collections and text</p>
 <h1>regex</h1>
 <p class="lead">Regular expressions in linear time over the text, safe with patterns you do not control.</p>
@@ -4522,7 +4541,7 @@ corpus and not only its end.</p>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="math" data-src="a4cc793868c338b3">
+<section class="page" id="math" data-src="fe708c54d9a19850">
 <p class="eyebrow">Library · mathematics</p>
 <h1>math</h1>
 <p class="lead">Scalar numeric functions (they accept <code>int</code> or <code>float</code>).</p>
@@ -4543,7 +4562,7 @@ corpus and not only its end.</p>
 <pre data-n="1"></pre>
 <pre data-n="2"></pre>
 <pre data-n="3"></pre>
-<p>An argument too many or too few is the error <code>E0533</code>: <code>math.sqrt(4.0, 9)</code> does not ignore the <code>9</code>.</p>
+<p>An argument too many or too few is an error before the program runs: <code>math.sqrt(4.0, 9)</code> gives <code>E0581</code>. For a function kept as <code>dyn</code> it is only known at run time, and is <code>E0533</code>.</p>
 </section>
 
 <section class="page" id="random" data-src="87bbdf3022dc6df0">
@@ -4700,7 +4719,7 @@ corpus and not only its end.</p>
 </ul>
 </section>
 
-<section class="page" id="semantica" data-src="acf862566e58efa7">
+<section class="page" id="semantica" data-src="537dc22cb6a293cf">
 <p class="eyebrow">Reference</p>
 <h1>Evaluation and values</h1>
 <p class="lead">What happens when a program runs: order, equality, sharing, scope and failures.</p>
@@ -4902,7 +4921,7 @@ corpus and not only its end.</p>
 <p class="note">Note: <code>model</code> is <strong>not</strong> deprecated. It stays as a configuration struct that you reach by name (the way to give it real AI semantics is left for later).</p>
 </section>
 
-<section class="page" id="error-codes" data-src="b04da137e8d40831">
+<section class="page" id="error-codes" data-src="4c5b45c4b233f19b">
 <p class="eyebrow">Reference</p>
 <h1>Error codes</h1>
 <p class="lead">Each error has a code, and the message points at the cause. This is a selection of the most common ones.</p>
@@ -4922,7 +4941,7 @@ corpus and not only its end.</p>
   <tr id="E0434"><td><code>E0434</code></td><td>reassigning (<code>x = ..</code>, <code>x += ..</code>) a binding declared without <code>mut</code> (it used to be the warning <code>W0017</code>)</td></tr>
   <tr id="E0502"><td><code>E0502</code></td><td>a position or slice out of the bounds of a list, string or <code>bytes</code></td></tr>
   <tr id="E0503"><td><code>E0503</code></td><td>a position or slice bound of the wrong type, or a value that cannot be sliced</td></tr>
-  <tr id="E0510"><td><code>E0510</code></td><td>conflict between concrete types (for example, <code>1 + "x"</code>, or <code>a + "x"</code> after <code>let a = 1</code>)</td></tr>
+  <tr id="E0510"><td><code>E0510</code></td><td>the types do not match: <code>1 + "x"</code>, <code>int</code> with <code>float</code>, a variable, a field or a <code>return</code> with a value of another type, <code>nil</code> outside a <code>?T</code></td></tr>
   <tr id="E0513"><td><code>E0513</code></td><td>shape mismatch in an <code>@</code> with annotated shapes</td></tr>
   <tr id="E0515"><td><code>E0515</code></td><td>a <code>match</code> arm that never matches: a variant that the enum of the target does not have, the wrong number of fields, or a pattern of another type (only when the type of the target is known); or a variant without a prefix that no <code>enum</code> of the file has (<a href="#modules-nomear">one from a module</a> is written <code>lib.Tom</code>)</td></tr>
   <tr id="E0521"><td><code>E0521</code></td><td>a number that does not fit in its type: overflow in a calculation, <code>let x: u8 = 300</code>, a conversion, or a bit shift larger than the type</td></tr>
@@ -4961,6 +4980,9 @@ corpus and not only its end.</p>
   <tr id="E0623"><td><code>E0623</code></td><td>a <a href="#funcional"><code>@pure</code></a> function that changes a value, has an effect, or uses something that is not pure or whose type is not known</td></tr>
   <tr id="E0624"><td><code>E0624</code></td><td>a pattern that may not match in a <code>let</code>, parameter, <code>for</code> or comprehension: use <code>match</code></td></tr>
   <tr id="E0625"><td><code>E0625</code></td><td>the names of a pattern: repeated, or different (name or type) between the alternatives of <code>|</code></td></tr>
+  <tr id="E0626"><td><code>E0626</code></td><td>incomplete signature: a parameter or a <code>struct</code> field without a type, or a function that returns a value without <code>-&gt;</code> (<code>ayize fix</code> writes the ones it can work out)</td></tr>
+  <tr id="E0627"><td><code>E0627</code></td><td>a <code>match</code> over a known type that does not cover every case, and has no <code>_</code> (it gives examples of what is missing)</td></tr>
+  <tr id="E0628"><td><code>E0628</code></td><td>the type of a variable, or of a parameter of an anonymous function, cannot be worked out: nothing says it (<code>let xs = []</code> with no further use), or there is more than one (<code>[1, "a"]</code>). Write it; <code>ayize fix</code> writes <code>list&lt;dyn&gt;</code> where types are mixed</td></tr>
   <tr id="E0629"><td><code>E0629</code></td><td>invalid <code>const</code>: the value is not constant (a list, a call), the name is bound again in a <code>let</code>, parameter or <code>for</code>, it depends on itself, or it is a <code>float</code> in a <code>match</code> pattern (see <a href="#const">Constants</a>)</td></tr>
   <tr id="E0630"><td><code>E0630</code></td><td>an <code>infer</code> on a model that has both <code>predict</code> and <code>generate</code>: which one to call is not known. Call the method, or declare the type of the model: <code>m: Predictor</code> or <code>m: Generator</code></td></tr>
   <tr id="E0631"><td><code>E0631</code></td><td>the <code>train</code>, <code>predict</code>, <code>generate</code> or <code>embed</code> of a model returned an <code>Err</code> with no code. The message is the one of the model; to handle the error, call the method or use <code>task.guard</code></td></tr>
@@ -4968,10 +4990,6 @@ corpus and not only its end.</p>
   <tr id="E0640"><td><code>E0640</code></td><td>a result or a literal that does not fit in a <a href="#types-decimal"><code>decimal</code></a> without rounding</td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>warning: record <code>type</code> is deprecated; <code>ayize fix</code> rewrites it into <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>warning: <code>graph</code>, <code>dataset</code> or <code>checkpoint</code>, <a href="#keywords-deprecated">deprecated</a></td></tr>
-  <tr id="W0024"><td><code>W0024</code></td><td>warning: a <code>let mut</code> with a known type is reassigned with another known type (<code>let mut x = 0</code> and then <code>x = "s"</code>); declare <code>let mut x: dyn</code> if it is on purpose</td></tr>
-  <tr id="W0025"><td><code>W0025</code></td><td>warning: a <code>match</code> over a known type that does not cover every case, and has no <code>_</code> (it gives examples of what is missing)</td></tr>
-  <tr id="W0026"><td><code>W0026</code></td><td>warning: a field of an enum constructor, or the <code>Ok</code>/<code>Err</code> of a function <code>-&gt; Result&lt;T, E&gt;</code>, with a known type different from the declared one; or a conflict that comes from the <code>T</code> of a <code>?</code> (the runtime does not check the inside)</td></tr>
-  <tr id="W0027"><td><code>W0027</code></td><td>warning: <code>nil</code> assigned to a variable of a known non-optional type (use <code>?T</code>)</td></tr>
   <tr id="W0028"><td><code>W0028</code></td><td>warning: <code>s.bytes()</code> (with <code>s</code> provably a string), <code>bytes(s)</code> or <code>io.read_bytes(p)</code> return a list of integers; use <a href="#bytes"><code>bytes</code></a> (<code>ayize fix</code>)</td></tr>
   <tr id="W0029"><td><code>W0029</code></td><td>warning: statements outside <code>fn main()</code>, which never run (see <a href="#script-mode-com-main">Script mode</a>)</td></tr>
   <tr id="W0030"><td><code>W0030</code></td><td>warning: <code>finetune m { … }</code> is the old spelling of <a href="#kw-train"><code>train m { … }</code></a> (<code>ayize fix</code> replaces the word)</td></tr>
@@ -4980,7 +4998,7 @@ corpus and not only its end.</p>
 <p class="note"><strong>Runtime</strong> errors share the same renderer: the traceback brings <code>line:column</code> and a caret under the exact statement (from the real span of each frame), and the hint is chosen by the <strong>code</strong> of the error, no longer by the old heuristic that underlined the first <code>.</code> of the line. The header names the inner function (<code>File "…", line 2, in inner</code>).</p>
 </section>
 
-<section class="page" id="palavras" data-src="397a4f461ecb4f62">
+<section class="page" id="palavras" data-src="1dbd656eba495bd9">
 <p class="eyebrow">Reference</p>
 <h1>Glossary of reserved words</h1>
 <p class="lead">Each word of the language: what it is for, a complete program that you can copy and the words it usually goes with.</p>
@@ -5275,7 +5293,7 @@ corpus and not only its end.</p>
 <p>For the exact rule of each construct, see the <a href="#gramatica-completa">full grammar</a>.</p>
 </section>
 
-<section class="page" id="erros-explicados" data-src="59ed1c836b993d10">
+<section class="page" id="erros-explicados" data-src="eb37a5b7aaf8cdde">
 <p class="eyebrow">Reference</p>
 <h1>Errors explained</h1>
 <p class="lead">The errors that beginners meet most often: what they mean, why they happen and how to solve them.</p>
@@ -5310,10 +5328,10 @@ corpus and not only its end.</p>
 <pre data-n="13"></pre>
 <pre data-n="14"></pre>
 <p>Upper and lower case matter. Use <code>get</code> when the key may not be there.</p>
-<h2 id="x-E0540">E0540: using what does not exist</h2>
+<h2 id="x-nil">E0510: using what may be nil</h2>
 <pre data-n="15"></pre>
 <pre data-n="16"></pre>
-<p><code>find</code> returned <code>nil</code> because it found nothing. Handle both cases with <code>if let f = fruits.find(...) { ... } else { ... }</code>.</p>
+<p><code>find</code> returns <code>nil</code> when it finds nothing, and Ayize says so before the program runs. Handle both cases with <code>if let f = fruits.find(...) { ... } else { ... }</code>.</p>
 <h2 id="x-E0581">E0581: wrong number of arguments</h2>
 <pre data-n="17"></pre>
 <pre data-n="18"></pre>
@@ -5340,7 +5358,7 @@ corpus and not only its end.</p>
 <pre data-n="29"></pre>
 </section>
 
-<section class="page" id="glossario" data-src="5b532e3fb86154b5">
+<section class="page" id="glossario" data-src="0099535b3512699d">
 <p class="eyebrow">Reference</p>
 <h1>Glossary</h1>
 <p class="lead">The technical words of this documentation, in plain language.</p>
@@ -5360,7 +5378,7 @@ corpus and not only its end.</p>
 <tr><td>epoch</td><td>one pass through all the training examples</td></tr>
 <tr><td>expression</td><td>code that gives a value, such as <code>2 + 3</code></td></tr>
 <tr><td>gradient</td><td>the direction in which each number of the model should change for the error to go down</td></tr>
-<tr><td>gradual typing</td><td>being able to annotate types only where they help (<a href="#typing">typing</a>)</td></tr>
+<tr><td>static typing</td><td>types are checked before the program runs (<a href="#typing">types</a>)</td></tr>
 <tr><td>immutable</td><td>that cannot be altered once created</td></tr>
 <tr><td>inference</td><td>using a model that is already trained to get an answer</td></tr>
 <tr><td>iterate</td><td>go through the elements one by one</td></tr>
@@ -5474,7 +5492,7 @@ corpus and not only its end.</p>
 </table>
 </section>
 
-<section class="page" id="roadmap" data-src="3caceb27a2634fb3">
+<section class="page" id="roadmap" data-src="013e7db49dee11cb">
 <p class="eyebrow">Reference</p>
 <h1>Roadmap</h1>
 <p class="lead">What is done and tested, and what is still a plan.</p>
@@ -5494,7 +5512,7 @@ corpus and not only its end.</p>
 <table>
   <tr><th>Area</th><th>Already works</th><th>Missing</th><th>AEPs</th></tr>
   <tr><td><strong>Native compiler</strong></td><td><code>ayize build --native</code> produces a binary with the core of the language and a large part of the standard library; <code>--jit</code> compiles what it can and leaves the rest to the interpreter.</td><td>Fixed-size numbers, bit operators, generics, <code>parallel.map</code> and <code>print</code> with several arguments. Today, <code>build --native</code> rejects these programs with an error.</td><td>19, 22, 25, 43</td></tr>
-  <tr><td><strong>Static types</strong></td><td>Compound annotations, fixed-size numbers and signatures for the whole standard library.</td><td>Mandatory signatures, checking the body of closures and fixed-size lists.</td><td>43</td></tr>
+  <tr><td><strong>Static types</strong></td><td>Compound annotations, fixed-size numbers, signatures for the whole standard library, mandatory signatures and <code>dyn</code> only where it is written.</td><td>Types of imported modules, the body of generic functions and fixed-size lists.</td><td>43</td></tr>
   <tr><td><strong>Tasks</strong></td><td>Each <code>spawn</code> is a coroutine; <code>task.scope</code> and <code>task.guard</code>. <code>AYIZE_PROCS</code> turns on several cores.</td><td>Using several cores by default.</td><td>29, 30, 31, 42</td></tr>
   <tr><td><strong>GPU</strong></td><td>Matrix multiplication, attention and its gradient on wgpu and CUDA; <code>f16</code> and <code>bf16</code> on CUDA.</td><td>Blocks tuned to each GPU, <code>f16</code> on wgpu and a padding mask on the GPU.</td><td>20, 24</td></tr>
   <tr><td><strong>Several machines</strong></td><td>Collective operations over TCP, and over MPI in a build with the <code>mpi</code> feature; <code>shuffle</code> and <code>gather</code> of the Frame over TCP.</td><td>NCCL, for several GPUs, and the Frame over MPI. The tests use several processes on the same machine.</td><td>21, 23, 36</td></tr>

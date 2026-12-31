@@ -11,7 +11,7 @@ impl Conta {
     fn resumo(self) -> string { return "${self.dono}: ${self.saldo}" }
 }
 
-fn transfere(de, para, valor) {
+fn transfere(de: string, para: string, valor: int) -> string {
     return "${de} -> ${para}: ${valor}"
 }
 

@@ -33,7 +33,7 @@ fn test_clean_closure() {
 }
 
 // Uma `fn` local vê-se a si própria sem se capturar (AEP-0056).
-fn uma(n) {
+fn uma(n: int) -> int {
     fn f(k: int) -> int { if k == 0 { 0 } else { [k].map(fn(z) => f(z - 1))[0] } }
     return f(n)
 }

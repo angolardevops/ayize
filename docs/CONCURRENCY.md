@@ -48,7 +48,7 @@ correm com `ayize run`.
 programa em produtores/consumidores sem o não-determinismo das threads.
 
 ```ayize
-fn producer(c, n) {
+fn producer(c: chan<int>, n: int) {
     for i in 0..n { c <- i * i }     // 0, 1, 4, 9, 16
     close(c)                         // sinaliza o fim do stream
 }
@@ -70,7 +70,7 @@ sum of squares = 30
 Para esperar por uma tarefa e receber o resultado, guarda o que o `spawn` devolve:
 
 ```ayize
-fn busca(n) {
+fn busca(n: int) -> Result<int, string> {
     if n < 0 { return Err("negativo: ${n}") }
     return Ok(n * 10)
 }
@@ -95,11 +95,11 @@ ou o fim do prazo (`timeout:`, em segundos), manda parar as outras e o próprio 
 import task
 import time
 
-fn busca(nome, secs) {
+fn busca(nome: string, secs: float) -> Result<string, string> {
     time.sleep(secs)
     return Ok("dados de ${nome}")
 }
-fn falha() { return Err("sem rede") }
+fn falha() -> Result<string, string> { return Err("sem rede") }
 
 fn main() {
     // espera pelas duas
@@ -133,7 +133,7 @@ nessa mesma tarefa e devolve um `Err` em vez de a terminar:
 ```ayize
 import task
 
-fn dona(entrada, saida) {
+fn dona(entrada: chan<int>, saida: chan<dyn>) {
     let estado = {"n": 0}
     for m in entrada {
         let r = task.guard(fn() {
@@ -149,7 +149,7 @@ fn dona(entrada, saida) {
 
 fn main() {
     let entrada = chan(1)
-    let saida = chan(1)
+    let saida: chan<dyn> = chan(1)
     spawn dona(entrada, saida)
     for m in [1, 2, 4] {
         entrada <- m
@@ -174,11 +174,11 @@ continuar viva, ou numa biblioteca que corre código de quem a usa. Se a tarefa 
 dos casos na fonte). Com um braço `default`, não bloqueia — é uma **sondagem**.
 
 ```ayize
-fn responde(c) { c <- 42 }
+fn responde(c: chan<int>) { c <- 42 }
 
 fn main() {
     let a = chan(1)
-    let b = chan(1)
+    let b: chan<int> = chan(1)
     spawn responde(a)
     select {
         case v = <- a: { print("a pronto: ${v}") }
@@ -214,7 +214,7 @@ por *snapshot* (não partilha memória mutável com a thread-mãe). A comunicaç
 por `queue`.
 
 ```ayize
-fn fib(n) {
+fn fib(n: int) -> int {
     if n < 2 { return n }
     return fib(n - 1) + fib(n - 2)
 }
@@ -242,7 +242,7 @@ a `queue` aceita **exatamente os mesmos operadores** de um canal — `q <- v`,
 ```ayize
 import queue
 
-fn produce(q, n) {
+fn produce(q: Queue, n: int) {
     for i in 0..n { q <- i * i }      // mesmos operadores de um canal
     close(q)
 }
@@ -291,12 +291,12 @@ Cada etapa lê de um canal de entrada e escreve no de saída; ao terminar, fecha
 canal de saída. O `for v in c` propaga o fim do stream naturalmente.
 
 ```ayize
-fn generate(out, n) {
+fn generate(out: chan<int>, n: int) {
     for i in 1..n + 1 { out <- i }
     close(out)
 }
 
-fn square(inp, out) {
+fn square(inp: chan<int>, out: chan<dyn>) {
     for v in inp { out <- v * v }    // lê até `inp` fechar, depois fecha `out`
     close(out)
 }
@@ -324,7 +324,7 @@ de resultados partilhado (fan-in). Fechar o canal de trabalho faz cada worker
 terminar (recebe `nil`).
 
 ```ayize
-fn worker(jobs, results) {
+fn worker(jobs: chan<int>, results: chan<int>) {
     loop {
         let j = <- jobs
         if j == nil { return }        // canal fechado → termina
@@ -377,7 +377,7 @@ Uma `queue`, o `spawn go` e o `parallel.*` copiam para outro interpretador, e a�
 Enviar uma **closure** é um erro:
 
 ```ayize
-fn worker(c) {
+fn worker(c: chan<fn(dyn) -> dyn>) {
     let f = fn(x) => x + 1     // closure
     c <- f                     // tentar enviar uma closure
 }
@@ -407,7 +407,7 @@ deadlock** e reporta `E0576` — nunca pendura para sempre.
 
 ```ayize
 fn main() {
-    let c = chan()
+    let c: chan<int> = chan()
     let v = <- c          // ninguém envia: deadlock
     print("${v}")
 }

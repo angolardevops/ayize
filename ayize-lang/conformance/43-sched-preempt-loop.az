@@ -9,7 +9,7 @@ fn gira() {
     }
 }
 
-fn produz(c) {
+fn produz(c: chan<int>) {
     c <- 42
 }
 

@@ -4,7 +4,7 @@ import task
 import tarefas
 import tarefas as t2
 
-fn quem(c) {
+fn quem(c: chan<string>) {
     c <- "programa"
 }
 

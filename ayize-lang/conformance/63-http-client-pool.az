@@ -7,12 +7,13 @@
 import http
 import net
 
-fn quem(req) {
+fn quem(req: map<string, dyn>) -> dyn {
     return req["remote"]
 }
 
-fn servidor(l) {
+fn servidor(l: TcpListener) -> Result<(), string> {
     http.serve(l, quem)?
+    return Ok()
 }
 
 fn main() {
@@ -25,7 +26,7 @@ fn main() {
     let b = http.request("GET", url, opts)?
     let c = http.request("POST", url, {"allow_hosts": ["127.0.0.1"], "body": "x"})?
     print("mesma ligação nos 3 pedidos:", a["body"] == b["body"] && b["body"] == c["body"])
-    let fecha = {"allow_hosts": ["127.0.0.1"], "headers": {"Connection": "close"}}
+    let fecha: map<string, dyn> = {"allow_hosts": ["127.0.0.1"], "headers": {"Connection": "close"}}
     let d = http.request("GET", url, fecha)?
     print("Connection: close usa a ligação parada:", d["body"] == a["body"])
     let e = http.request("GET", url, opts)?

@@ -2,7 +2,7 @@
 // saem do escalonador, as suas threads são libertadas e o env de cada uma é
 // desmontado. Antes, a memória e o tempo cresciam com o nº de tarefas já criadas
 // (60k spawns: 1,4 GB e 10 s; agora: memória plana e ~1 s).
-fn trabalho(i, done) {
+fn trabalho(i: int, done: chan<int>) {
     done <- i * 2
 }
 

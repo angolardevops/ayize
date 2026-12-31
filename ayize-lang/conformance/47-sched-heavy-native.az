@@ -4,7 +4,7 @@
 // o matmul começa recebem o token LOGO (round-robin), antes de `main` retomar.
 import linalg
 
-fn vigia(arranque, feito) {
+fn vigia(arranque: chan<int>, feito: chan<int>) {
     let n = <- arranque
     feito <- n + 1
 }

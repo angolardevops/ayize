@@ -1,7 +1,7 @@
 [E0510] error: invalid operation `+` between int and string
 [E0510] error: type mismatch: expected string, found int
 [E0510] error: invalid operation `+` between int and string
-[E0510] error: argument 1 of `list.try_map` expects fn(int) -> Result<dyn, dyn>, found fn(int) -> int
+[E0510] error: argument 1 of `list.try_map` expects fn(int) -> Result<_, _>, found fn(int) -> int
 [E0510] error: argument 1 of `list.partition` expects fn(int) -> bool, found fn(int) -> int
 [E0510] error: invalid operation `+` between int and string
 [E0581] error: `iter.iterate` expects 2 argument(s), got 1

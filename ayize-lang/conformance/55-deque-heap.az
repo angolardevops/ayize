@@ -10,7 +10,7 @@ import heap
 struct Task { name: str, prio: int }
 
 // BFS numa grelha: a deque é a fronteira (push_back / pop_front).
-fn bfs(grid, start, goal) {
+fn bfs(grid: list<list<string>>, start: (int, int), goal: (int, int)) -> int {
     let rows = len(grid)
     let cols = len(grid[0])
     let seen = set{start}
@@ -34,7 +34,7 @@ fn bfs(grid, start, goal) {
 }
 
 // Dijkstra: a heap guarda (distância, nó); `pop_with_priority` devolve os dois.
-fn dijkstra(graph, src) {
+fn dijkstra(graph: map<string, list<(string, int)>>, src: string) -> map<string, int> {
     let dist = {src: 0}
     let pq = heap.min()
     pq.push(src, 0)
@@ -121,7 +121,8 @@ fn main() {
 
     // ── sem prioridade: o item é a própria prioridade (heapsort estável) ──
     let nums = heap.min()
-    for x in [5, 3.5, 9, 1, 3.5, -2] {
+    let misturados: list<dyn> = [5, 3.5, 9, 1, 3.5, -2]
+    for x in misturados {
         nums.push(x)
     }
     print(nums.to_list())

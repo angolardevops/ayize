@@ -28,7 +28,8 @@ impl Linear {
     fn train(self, data: list<(list<float>, float)>, config: TrainConfig) -> Result<TrainResult, string> {
         // Every step uses all the data, so one epoch is one step.
         let steps = if config.steps != nil { config.steps } else { config.epochs }
-        let rate = if config.lr != nil { config.lr } else { 0.1 }
+        let lr = config.lr
+        let rate = if lr != nil { lr } else { 0.1 }
         let y = linalg.matrix(data.len(), 1, data.map(fn(d) => d[1]))?
         let opt = nn.adam(nn.params(self), rate)
         let losses = []
@@ -49,7 +50,7 @@ impl Linear {
 // Mostra o que o `train` lhe dá.
 struct Probe { name: string }
 impl Trainable for Probe {
-    fn train(self, data, config: TrainConfig) {
+    fn train(self, data: dyn, config: TrainConfig) -> TrainResult {
         print(data, config)
         return TrainResult { loss: 1, first_loss: 2, final_loss: 1, steps: 1, epochs: 1 }
     }
@@ -57,24 +58,24 @@ impl Trainable for Probe {
 
 struct Both { n: int }
 impl Both {
-    fn predict(self, input) { return "predict ${input}" }
-    fn generate(self, prompt, max_tokens, temperature, seed) { return [max_tokens, temperature, seed] }
-    fn embed(self, input) { return [1.0, 2.0] }
+    fn predict(self, input: dyn) -> string { return "predict ${input}" }
+    fn generate(self, prompt: list<int>, max_tokens: int, temperature: float, seed: int) -> list<dyn> { return [max_tokens, temperature, seed] }
+    fn embed(self, input: dyn) -> list<float> { return [1.0, 2.0] }
 }
 
 struct Short { n: int }
-impl Short { fn predict(self) { return 1 } }
+impl Short { fn predict(self) -> int { return 1 } }
 
-fn by_type(m: Predictor) { return infer m on 1 }
-fn by_generator(m: Generator) { return infer m on [1] }
-fn by_bound<T: Predictor>(m: T) { return [1, 2].map(fn(x) => infer m on x) }
+fn by_type(m: Predictor) -> dyn { return infer m on 1 }
+fn by_generator(m: Generator) -> dyn { return infer m on [1] }
+fn by_bound<T: Predictor>(m: T) -> list<dyn> { return [1, 2].map(fn(x) => infer m on x) }
 
 fn accuracy(m: Predictor, examples: list<(dyn, dyn)>) -> float {
     let hits = examples.filter(fn(e) => (infer m on e[0]) == e[1])
-    return hits.len() * 1.0 / examples.len()
+    return float(hits.len()) * 1.0 / float(examples.len())
 }
 
-fn fails(f) {
+fn fails(f: fn() -> dyn) {
     match task.guard(f) {
         Ok(v) => print("ok", v),
         Err(e) => print(e.lines()[0]),
@@ -102,7 +103,7 @@ fn main() {
     print(accuracy(clf, [([1, 2], label), ([1, 2], label + 1)]))
 
     // Recusas.
-    let any = [b, Short { n: 1 }, p, 3]
+    let any: list<dyn> = [b, Short { n: 1 }, p, 3]
     fails(fn() => infer any[0] on 1)
     fails(fn() => infer any[1] on 1)
     fails(fn() => infer any[2] on 1)

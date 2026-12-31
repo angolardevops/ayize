@@ -30,7 +30,7 @@ fn ouve<T: formas.Fala>(x: T) -> string => x.fala()
 fn talvez(p: ?formas.P) -> int => match p { nil => { -1 }, formas.P { x } => { x } }
 
 // As duas `Tom` são variantes diferentes.
-fn qual(c) => match c { Tom(_) => { "daqui" }, formas.Tom(_) => { "do módulo" }, _ => { "outra" } }
+fn qual(c: dyn) -> string => match c { Tom(_) => { "daqui" }, formas.Tom(_) => { "do módulo" }, _ => { "outra" } }
 
 fn main() {
     let q = Quadro { cor: formas.Tom(3), pontos: [formas.P { x: 1 }, formas.novo(2)] }

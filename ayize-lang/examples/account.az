@@ -10,13 +10,13 @@ struct Account {
 
 impl Account {
     /// Deposita um valor e devolve o novo saldo.
-    fn deposit(self, amount) {
+    fn deposit(self, amount: int) -> int {
         self.balance = self.balance + amount
         return self.balance
     }
 }
 
-fn main() {
+fn main() -> int {
     let a = Account { owner: "Ana", balance: 100 }
     a.deposit(50)
     return a.deposit(25)   // 175

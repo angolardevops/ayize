@@ -1,8 +1,7 @@
 # Especificação da linguagem Ayize
 
 Especificação **normativa** do Ayize: a gramática léxica e sintática (EBNF), a
-semântica operacional do núcleo, e o sistema de tipos gradual com o enunciado da
-*gradual guarantee*. É a fonte de verdade que separa a **linguagem** da sua
+semântica operacional do núcleo, e o sistema de tipos. É a fonte de verdade que separa a **linguagem** da sua
 *implementação de referência* ([`ARCHITECTURE.md`](ARCHITECTURE.md)). Onde esta spec e
 a implementação divergirem, **a spec é a norma** e a divergência é um *bug*.
 
@@ -59,7 +58,7 @@ enum_decl   = 'enum' ident '{' variant { ',' variant } '}' ;
 variant     = ident [ '(' type { ',' type } ')' ] ;
 
 name        = [ ident '.' ] ident ;                    (* `lib.P`: o tipo, contrato ou variante de um módulo importado *)
-type        = name [ '<' type { ',' type } '>' ]   (* genéricos: parseados, graduais *)
+type        = name [ '<' type { ',' type } '>' ]   (* genéricos *)
             | '[' type ']'                            (* lista *)
             | '?' type                                (* opcional *)
             | '(' [ type { ',' type } ] ')'           (* tuplo; `(T)` só agrupa *)
@@ -202,7 +201,7 @@ um valor normal): mesmo programa + mesmas *seeds* ⇒ mesmo resultado. Ver
 
 ---
 
-## 5. Sistema de tipos gradual
+## 5. Sistema de tipos
 
 Tipos: `τ ::= int | float | i8 | i16 | i32 | u8 | u16 | u32 | u64 | f32 | decimal | bool | string | bytes | nil | [τ] | set<τ> | map<string, τ> | (τ…) |
 fn(τ…) -> τ | ?τ | Nome | dyn`. `()` é o tuplo vazio: o retorno de quem não devolve valor. O
@@ -212,26 +211,29 @@ tipo desconhecido `dyn` é **consistente** (`~`) com qualquer tipo:
 τ ~ τ        dyn ~ τ        τ ~ dyn        [τ]~[σ] se τ~σ        (compatibilidade)
 ```
 
-`ayize-typeck` verifica o que está anotado, e as chamadas à biblioteca contra as assinaturas dela, e
-atribui `dyn` ao resto. As regras são
-*standard* para uma linguagem gradual (Siek–Taha): onde o tipo estático é conhecido,
-verifica-se; nas fronteiras com `dyn`, a verificação é adiada para o runtime, que
-**nunca** corrompe — uma incompatibilidade é um erro `E0xxx` explícito.
+**Assinaturas.** Uma função com nome e um método declaram o tipo de cada parâmetro e o do retorno; sem `->`,
+o retorno é `()`. Um campo de `struct` declara o seu. O que faltar é `E0626`. Na `main`, um `?` não obriga a
+um `->`.
 
-**Invariante de soundness gradual.** A correção dinâmica **não depende** do
-verificador: remover todas as anotações de um programa que corre não muda o seu
-resultado (apenas remove verificações estáticas). Formalmente, enunciamos a
+**Inferência.** Um `let`, um parâmetro de uma função anónima e um argumento de tipo genérico têm o tipo que
+o valor ou o contexto dão. Se o valor não o diz por inteiro (`[]`, `{}`, `nil`, `chan()`), diz-o o uso que se faz
+da variável. Um tipo que fica por saber, ou um literal com valores de tipos diferentes, é `E0628`: `dyn` nunca é
+inferido. Uma variável tem um só tipo: atribuir-lhe um valor de outro é `E0510`.
 
-> **Gradual guarantee** (Siek et al. 2015). Seja `e ⊑ e'` "`e'` é `e` com algumas
-> anotações substituídas por `dyn`" (menos preciso). Então: (i) se `e` tipa, `e'`
-> tipa; e (ii) se `e ⇓ v` então `e' ⇓ v'` com `v ⊑ v'` (e vice-versa em termos de
-> terminação/erro), i.e. **tornar os tipos menos precisos nunca introduz nem remove
-> erros de runtime, só de verificação estática**.
+**Sem conversões implícitas.** Os dois operandos de `+ - * / % **` e das comparações de ordem têm o mesmo
+tipo; `int` com `float` é `E0510`. Um literal inteiro não é um `float`. `==` compara valores de qualquer tipo.
 
-O *status* desta garantia é: **enunciada e respeitada por construção** (o runtime é
-independente do typechecker, validado por testes que correm programas com e sem
-anotações e comparam saídas); uma prova mecanizada é trabalho futuro
-([`ROADMAP.md`](ROADMAP.md)).
+**Cobertura.** Um `match` sobre um tipo conhecido cobre todos os valores dele (`E0627`).
+
+**Opcionais.** Um `?T` não serve onde se pede um `T` (`E0510`). Uma variável `?T` é um `T` onde a condição o
+garante: no ramo de `x != nil`, à direita de `x != nil &&` e de `x == nil ||`, e depois de um `if x == nil` que
+não chega ao fim. Uma atribuição desfaz a garantia, e uma closure não a tem para uma variável `mut`.
+
+**Fronteira com `dyn`.** Um valor `dyn` passa na análise e é verificado em execução, quando entra num sítio com
+tipo (`E0554`, `E0555`, `E0556`, `E0566`) ou numa operação. Uma incompatibilidade é sempre um erro explícito.
+
+**Por cumprir.** A implementação de referência só verifica em execução um valor de tipo `T` dentro de uma função
+genérica, um valor visto por um contrato, e o de um tipo de outro módulo ([AEP-0043](aep/AEP-0043.md)).
 
 ---
 

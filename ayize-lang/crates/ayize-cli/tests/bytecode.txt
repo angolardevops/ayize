@@ -1,11 +1,11 @@
-print(1 + 2 * 3 - 4 / 3 % 2, 2 ** 10, 1.5 * 2, 3 / 2.0, "a" + "b", -5, !true)
+print(1 + 2 * 3 - 4 / 3 % 2, 2 ** 10, 1.5 * 2.0, 3.0 / 2.0, "a" + "b", -5, !true)
 --- output ---
 6 1024 3.0 1.5 ab -5 false
 nil
 exit 0
 
 === case ===
-print(1 == 1.0, "a" == 1, nil == nil, [1] == [1], 2 != 3, 1 < 2.5)
+print(id(1) == 1.0, "a" == 1, nil == nil, [1] == [1], 2 != 3, id(1) < 2.5)
 --- output ---
 true false true true true true
 nil
@@ -243,13 +243,13 @@ nil
 exit 0
 
 === case ===
-let mut v = match 3 { 1 => 1, 2 => 2 }
+let mut v = match id(3) { 1 => 1, 2 => 2 }
 print(v)
 --- output ---
 Traceback (most recent call last):
   File "<case>", line 34, in body
-    let mut v = match 3 { 1 => 1, 2 => 2 }
-    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    let mut v = match id(3) { 1 => 1, 2 => 2 }
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 [E0547] no match arm matched the value (add a `_` arm)
 exit 1
 
@@ -496,18 +496,18 @@ nil
 exit 0
 
 === case ===
-let mut c = chan(-1)
+let mut c: chan<int> = chan(-1)
 print(c)
 --- output ---
 Traceback (most recent call last):
   File "<case>", line 34, in body
-    let mut c = chan(-1)
-    ^^^^^^^^^^^^^^^^^^^^
+    let mut c: chan<int> = chan(-1)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 [E0574] channel capacity must be a non-negative integer, got integer
 exit 1
 
 === case ===
-let mut c = chan()
+let mut c: chan<int> = chan()
 print(<- c)
 --- output ---
 Traceback (most recent call last):
@@ -711,12 +711,12 @@ exit 1
 
 === case ===
 let mut xs = [1, 2]
-xs[1] += xs.pop()
+xs[1] += or0(xs.pop())
 --- output ---
 Traceback (most recent call last):
   File "<case>", line 35, in body
-    xs[1] += xs.pop()
-    ^^^^^^^^^^^^^^^^^
+    xs[1] += or0(xs.pop())
+    ^^^^^^^^^^^^^^^^^^^^^^
 [E0502] index 1 out of range: the list shrank to 1 elements while evaluating the right-hand side of the compound assignment
   hint: list indices start at 0; use negative indices to count from the end (-1 = last)
 exit 1
@@ -725,7 +725,7 @@ exit 1
 let mut m = {"a": 1}
 m["b"] = 2
 m["a"] += 5
-m["a"] += m.remove("a")
+m["a"] += or0(m.remove("a"))
 print(m)
 --- output ---
 {b: 2, a: 12}
@@ -998,12 +998,12 @@ nil
 exit 0
 
 === case ===
-match 5 { 1 => print(1) }
+match id(5) { 1 => print(1) }
 --- output ---
 Traceback (most recent call last):
   File "<case>", line 34, in body
-    match 5 { 1 => print(1) }
-    ^^^^^^^^^^^^^^^^^^^^^^^^^
+    match id(5) { 1 => print(1) }
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 [E0547] no match arm matched the value (add a `_` arm)
 exit 1
 
@@ -1073,8 +1073,8 @@ print(liar("s"))
 1
 Traceback (most recent call last):
   File "<case>", line 17, in liar
-    fn liar(n) -> int { return n }
-                        ^^^^^^^^
+    fn liar(n: dyn) -> int { return n }
+                             ^^^^^^^^
 [E0555] `liar` is declared to return int, but returned string
 exit 1
 
@@ -1132,7 +1132,7 @@ nil
 exit 0
 
 === case ===
-let mut fs = [fn(x) => x + 1, id]
+let mut fs = [fn(x: int) => x + 1, id]
 print(fs[0](1), fs[1](2))
 --- output ---
 2 2
@@ -1140,7 +1140,7 @@ nil
 exit 0
 
 === case ===
-let mut add = fn(a) => fn(b) => a + b
+let mut add = fn(a: int) => fn(b: int) => a + b
 let mut inc = add(1)
 let mut t = 0
 for i in 0..10 { t += inc(i) }
@@ -1177,8 +1177,8 @@ print(forever(0))
 --- output ---
 Traceback (most recent call last):
   File "<case>", line 20, in forever
-    fn forever(n) { return 1 + forever(n + 1) }
-                    ^^^^^^^^^^^^^^^^^^^^^^^^^
+    fn forever(n: int) -> int { return 1 + forever(n + 1) }
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^
 [E0522] recursion limit exceeded (10000); possible infinite recursion
   note: this call to `forever` is not a tail call: `+` still needs its result
 exit 1
@@ -1189,8 +1189,8 @@ print(ping(0))
 Traceback (most recent call last):
   … 2 tail calls not shown
   File "<case>", line 21, in ping
-    fn ping(n) { return [n].map(fn(x) => pong(x + 1)) }
-                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    fn ping(n: int) -> list<dyn> { return [n].map(fn(x) => pong(x + 1)) }
+                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 [E0522] recursion limit exceeded (10000); possible infinite recursion
 exit 1
 
@@ -1261,7 +1261,7 @@ nil
 exit 0
 
 === case ===
-let fat = fn(n, me) => if n < 2 { 1 } else { n * me(n - 1, me) }
+let fat = fn(n: int, me: dyn) => if n < 2 { 1 } else { n * me(n - 1, me) }
 print(fat(10, fat))
 --- output ---
 3628800
@@ -1271,7 +1271,7 @@ exit 0
 === case ===
 let x = 3
 let f = fn(y) { let z = x + y
- return fn(w) => [x, y, z, w] }
+ return fn(w: int) => [x, y, z, w] }
 print(f(1)(2))
 --- output ---
 [3, 1, 4, 2]
@@ -1617,8 +1617,8 @@ print(forever(0))
 say d
 Traceback (most recent call last):
   File "<case>", line 20, in forever
-    fn forever(n) { return 1 + forever(n + 1) }
-                    ^^^^^^^^^^^^^^^^^^^^^^^^^
+    fn forever(n: int) -> int { return 1 + forever(n + 1) }
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^
 [E0522] recursion limit exceeded (10000); possible infinite recursion
   note: this call to `forever` is not a tail call: `+` still needs its result
 exit 1
@@ -1703,7 +1703,7 @@ exit 0
 
 === case ===
 let v = if true { spawn count(3) } else { nil }
-print(v.wait())
+if v != nil { print(v.wait()) }
 --- output ---
 Ok(3)
 nil
@@ -1723,7 +1723,7 @@ nil
 exit 0
 
 === case ===
-let c = chan(3)
+let c: chan<int> = chan(3)
 let d = chan(3)
 for i in 0..3 { d <- i }
 close(d)
@@ -1757,7 +1757,7 @@ Traceback (most recent call last):
 exit 1
 
 === case ===
-let c = chan()
+let c: chan<int> = chan()
 select { case v = <- c: { print(v) } }
 --- output ---
 Traceback (most recent call last):
@@ -1887,7 +1887,7 @@ nil
 exit 0
 
 === case ===
-for i in 0..2 { let xs = [1, 2, 3, 4, -5, 6.5, nil, true, "a", 10]
+for i in 0..2 { let xs: list<dyn> = [1, 2, 3, 4, -5, 6.5, nil, true, "a", 10]
  xs.push(i)
  xs[0] = i
  print(xs) }

@@ -30,7 +30,7 @@ struct Oferta {
 }
 
 // O nome entra em caminhos de ficheiros e no que se assina.
-fn _nome(n: string) {
+fn _nome(n: string) -> Result<string, string> {
     let letras = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
     if n == "" || n.len() > 32 || n.chars().any(fn(c) => !letras.contains(c)) {
         return Err("nome inválido: usa até 32 letras sem acento, números, `-` e `_`")
@@ -38,7 +38,7 @@ fn _nome(n: string) {
     return Ok(n)
 }
 
-fn _identidade(eu: string) {
+fn _identidade(eu: string) -> Result<SignSecret, string> {
     let caminho = "chaves/${eu}.sec"
     if !fs.exists(caminho) {
         fs.create_dir_all("chaves")?
@@ -55,7 +55,7 @@ fn _identidade(eu: string) {
     return crypto.sign_secret(cifra.de_b64(io.read_to_string(caminho)?.trim())?)
 }
 
-fn _publica(nome: string) {
+fn _publica(nome: string) -> Result<VerifyKey, string> {
     let caminho = "chaves/${nome}.pub"
     if !fs.exists(caminho) {
         return Err("falta ${caminho}: pede a chave pública a ${nome} por um meio de confiança")
@@ -63,7 +63,7 @@ fn _publica(nome: string) {
     return crypto.verify_key(cifra.de_b64(io.read_to_string(caminho)?.trim())?)
 }
 
-fn _rede(conn, fila) {
+fn _rede(conn: TcpStream, fila: chan<(string, string)>) {
     let r = linhas.le_todas(conn, fn(l) {
         fila <- ("rede", l)
     })
@@ -73,20 +73,21 @@ fn _rede(conn, fila) {
     }
 }
 
-fn _teclado(fila, espera: float) {
+fn _teclado(fila: chan<(string, string)>, espera: float) -> Result<(), string> {
     loop {
         let l = io.read_line()?
         if l == nil {
             time.sleep(espera)
             fila <- ("fim", "até já")
-            return
+            return Ok()
         }
         fila <- ("tecla", l.trim())
     }
+    return Ok()
 }
 
 // Um campo de texto do envelope. O que vem da rede pode ter qualquer forma.
-fn _campo(q, nome: string) {
+fn _campo(q: dyn, nome: string) -> Result<string, string> {
     let v = q.get(nome)
     if v == nil || str(v) != v {
         return Err("falta o campo `${nome}`")
@@ -94,7 +95,7 @@ fn _campo(q, nome: string) {
     return Ok(v)
 }
 
-fn corre(endereco: string, eu: string, par: string, espera: float) {
+fn corre(endereco: string, eu: string, par: string, espera: float) -> Result<(), string> {
     if eu == par {
         return Err("EU e COM têm de ser diferentes")
     }
@@ -131,7 +132,7 @@ fn corre(endereco: string, eu: string, par: string, espera: float) {
         if origem == "fim" {
             print("* ${l}")
             conn.close()
-            return Ok(nil)
+            return Ok()
         }
         if origem == "tecla" {
             if l != "" {
@@ -173,7 +174,7 @@ fn corre(endereco: string, eu: string, par: string, espera: float) {
                                 print("* sessão cifrada com ${par} (X-Wing: X25519 + ML-KEM-768)")
                             }
                         }
-                    } else if q["t"] == "kem" && !menor {
+                    } else if q["t"] == "kem" && !menor && oferta != nil {
                         match oferta.secreta.decapsulate(q["d"]) {
                             Err(e) => {
                                 print("! recusado: ${e}")
@@ -199,19 +200,20 @@ fn corre(endereco: string, eu: string, par: string, espera: float) {
             por_enviar = []
         }
     }
+    return Ok()
 }
 
-fn _sessao(segredo: SharedSecret, eu: string, par: string, tr: bytes) {
+fn _sessao(segredo: SharedSecret, eu: string, par: string, tr: bytes) -> Sessao {
     return Sessao { envia: cifra.deriva(segredo, eu, par, tr), recebe: cifra.deriva(segredo, par, eu, tr), n_env: 0, n_rec: 0 }
 }
 
 // O lado do menor: um segredo novo para a chave do outro.
-fn _responde(chave, desafio, eu: string, par: string, as_duas) {
+fn _responde(chave: bytes, desafio: bytes, eu: string, par: string, as_duas: bytes) -> Result<(bytes, Sessao), string> {
     let (ct, segredo) = crypto.kem_public(chave)?.encapsulate()?
     return Ok((ct, _sessao(segredo, eu, par, desafio + chave + ct + as_duas)))
 }
 
-fn _mostra(sessao, dados, par: string) {
+fn _mostra(sessao: ?Sessao, dados: bytes, par: string) {
     if sessao == nil {
         print("! recusado: mensagem sem sessão")
         return
@@ -236,7 +238,7 @@ fn _mostra(sessao, dados, par: string) {
 }
 
 // Valida o formato, o destinatário e a assinatura. Ok(nil): não é para nós.
-fn _recebe(l: string, eu: string, par: string, dele: VerifyKey, ligado) {
+fn _recebe(l: string, eu: string, par: string, dele: VerifyKey, ligado: map<string, dyn>) -> Result<?map<string, dyn>, string> {
     if !l.starts_with("{") {
         return Err("linha sem formato")
     }
@@ -265,7 +267,7 @@ fn _env(nome: string, omissao: string) -> string {
     return if v == nil { omissao } else { v }
 }
 
-fn _corre_ou_cria() {
+fn _corre_ou_cria() -> Result<(), string> {
     let eu = _env("EU", "")
     let com = _env("COM", "")
     if eu == "" {
@@ -275,7 +277,7 @@ fn _corre_ou_cria() {
     if com == "" {
         _identidade(eu)?
         print("identidade de ${eu} em chaves/${eu}.pub")
-        return Ok(nil)
+        return Ok()
     }
     return corre(_env("RELAY", "127.0.0.1:7001"), eu, _nome(com)?, 1.0)
 }

@@ -22,42 +22,42 @@ a(b({status: 400, headers: {}, body: bad request: the path is not valid percent-
 a(b({status: 404, body: não há /nada}))
 Err([E0562] routes `GET /users/:id` and `GET /users/:nome` match the same paths: keep one, or make one of them more specific
   traceback (most recent call last):
-    main (line 102)
-    <lambda> (line 102))
-Err([E0562] routes `GET /files/*p` and `GET /files/*resto` match the same paths: keep one, or make one of them more specific
-  traceback (most recent call last):
-    main (line 103)
-    <lambda> (line 103))
-Err([E0562] route pattern `users`: it must start with `/`
-  traceback (most recent call last):
-    main (line 104)
-    <lambda> (line 104))
-Err([E0562] route pattern `/f/*p/x`: `*p` takes the rest of the path, so it must be the last segment
-  traceback (most recent call last):
     main (line 105)
     <lambda> (line 105))
-Err([E0562] route pattern `/f/:x/:x`: the parameter `x` appears twice
+Err([E0562] routes `GET /files/*p` and `GET /files/*resto` match the same paths: keep one, or make one of them more specific
   traceback (most recent call last):
     main (line 106)
     <lambda> (line 106))
-Err([E0562] router.mount: a router cannot be mounted inside itself
+Err([E0562] route pattern `users`: it must start with `/`
   traceback (most recent call last):
     main (line 107)
     <lambda> (line 107))
-Err([E0562] router.mount: the prefix must look like `/api` (no `/` at the end, no `*rest`); got `/api/`
+Err([E0562] route pattern `/f/*p/x`: `*p` takes the rest of the path, so it must be the last segment
   traceback (most recent call last):
     main (line 108)
     <lambda> (line 108))
-Err([E0562] router.handle: the method must be upper case, like "GET"; got "get"
+Err([E0562] route pattern `/f/:x/:x`: the parameter `x` appears twice
   traceback (most recent call last):
     main (line 109)
     <lambda> (line 109))
-Err([E0531] router.get: the handler must be a function, got integer
+Err([E0562] router.mount: a router cannot be mounted inside itself
   traceback (most recent call last):
     main (line 110)
     <lambda> (line 110))
+Err([E0562] router.mount: the prefix must look like `/api` (no `/` at the end, no `*rest`); got `/api/`
+  traceback (most recent call last):
+    main (line 111)
+    <lambda> (line 111))
+Err([E0562] router.handle: the method must be upper case, like "GET"; got "get"
+  traceback (most recent call last):
+    main (line 112)
+    <lambda> (line 112))
+Err([E0531] router.get: the handler must be a function, got integer
+  traceback (most recent call last):
+    main (line 113)
+    <lambda> (line 113))
 Err([E0562] routes `GET /users/:id` and `GET /users/:id` match the same paths: keep one, or make one of them more specific
   traceback (most recent call last):
-    main (line 114)
-    <lambda> (line 114))
+    main (line 117)
+    <lambda> (line 117))
 8

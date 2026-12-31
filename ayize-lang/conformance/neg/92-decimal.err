@@ -1,4 +1,4 @@
-[E0510] error: type mismatch: expected decimal, found float
+[E0510] error: return type mismatch: the function is declared to return Result<decimal, string>, but this returns Result<float, dyn>
 [E0510] error: invalid operation `*` between decimal and float: the result would not be exact (write the number as a literal, or convert it: `x.to_decimal(dp: 2)`)
 [E0510] error: invalid operation `==` between decimal and float: the result would not be exact (write the number as a literal, or convert it: `x.to_decimal(dp: 2)`)
 [E0510] error: invalid operation `in` between float and decimal: the result would not be exact (write the number as a literal, or convert it: `x.to_decimal(dp: 2)`)

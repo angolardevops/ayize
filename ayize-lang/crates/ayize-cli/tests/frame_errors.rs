@@ -4,24 +4,24 @@
 
 use std::process::Command;
 
-/// Funções com parâmetros por anotar: o `check` não sabe o que recebem.
-const DYN: &str = "fn dia() { return data.column([\"2024-01-05\", nil]).cast(\"datetime\") }
-fn dyn_and(a, b) { return a && b }
-fn dyn_bits(a, b) { return a & b }
-fn dyn_if(c) { if c { return 1 }  return 0 }
-fn dyn_at(t, i) { return t[i] }
-fn dyn_set(t) { t[\"x\"] = 1  return t }
-fn dyn_filter(t, m) { return t.filter(m) }
-fn dyn_concat(ts) { return data.concat(ts) }
-fn dyn_plot(v) { return plot.heatmap(v) }
-fn dyn_save(p, path) { return p.save(path) }";
+/// Funções com parâmetros `dyn`: o `check` não sabe o que recebem.
+const DYN: &str = "fn dia() -> dyn { return data.column([\"2024-01-05\", nil]).cast(\"datetime\") }
+fn dyn_and(a: dyn, b: dyn) -> dyn { return a && b }
+fn dyn_bits(a: dyn, b: dyn) -> dyn { return a & b }
+fn dyn_if(c: dyn) -> dyn { if c { return 1 }  return 0 }
+fn dyn_at(t: dyn, i: dyn) -> dyn { return t[i] }
+fn dyn_set(t: dyn) -> dyn { t[\"x\"] = 1  return t }
+fn dyn_filter(t: dyn, m: dyn) -> dyn { return t.filter(m) }
+fn dyn_concat(ts: dyn) -> dyn { return data.concat(ts) }
+fn dyn_plot(v: dyn) -> dyn { return plot.heatmap(v) }
+fn dyn_save(p: dyn, path: dyn) -> dyn { return p.save(path) }";
 
 /// Corre `expr` sobre uma tabela com texto, inteiros e um nulo, e devolve a saída de erro. O `df` chega
-/// por um parâmetro sem anotação: sabendo o tipo, o `check` recusava vários destes casos antes de correr.
+/// por um parâmetro `dyn`: sabendo o tipo, o `check` recusava vários destes casos antes de correr.
 fn error_of(name: &str, expr: &str) -> String {
     let path = std::env::temp_dir().join(format!("ayize_frame_{}_{name}.az", std::process::id()));
     let src = format!(
-        "import data\nimport plot\n{DYN}\nfn main() {{\n  let df = data.from_csv(\"loja,qtd\\nA,3\\nB,\\n\")\n  print(probe(df))\n}}\nfn probe(df) {{\n  return {expr}\n}}\n"
+        "import data\nimport plot\n{DYN}\nfn main() {{\n  let df = data.from_csv(\"loja,qtd\\nA,3\\nB,\\n\")\n  print(probe(df))\n}}\nfn probe(df: dyn) -> dyn {{\n  return {expr}\n}}\n"
     );
     std::fs::write(&path, src).expect("write");
     let out = Command::new(env!("CARGO_BIN_EXE_ayize")).arg("run").arg(&path).output().expect("run");

@@ -54,7 +54,7 @@ fn main() {
     let nome = "Ayize"         // string
     print("n=${n} pi=${pi} ok=${ok} nome=${nome}")
     print("idade: ${str(n)}")
-    print("tipos juntos: ${n} e ${pi} dão ${n + pi}")
+    print("tipos juntos: ${n} e ${pi} dão ${float(n) + pi}")
 }
 ```
 
@@ -65,7 +65,7 @@ idade: 42
 tipos juntos: 42 e 3.14 dão 45.14
 ```
 
-Repara que `42 + 3.14` promove o `int` a `float` (45.14). Misturar tipos
+Repara no `float(n)`: um `int` e um `float` não se somam sem o dizer. Misturar tipos
 incompatíveis (`1 + "x"`) é um **erro** (`E0510`), não um resultado errado em
 silêncio.
 
@@ -113,7 +113,7 @@ Dois nomes ligados à mesma lista vêem a mesma mudança. Os métodos `sort`, `r
 
 ## Funções e closures
 
-`fn nome(params) { ... }` declara uma função. Se anotares o tipo de retorno
+`fn nome(x: int) -> int { ... }` declara uma função, com os tipos escritos. Se houver tipo de retorno
 (`-> int`), o compilador exige que **todos os caminhos retornem** (senão `E0317`).
 
 Funções anónimas (*closures*) são **valores**: `fn(x) => expr` (forma concisa) ou
@@ -149,7 +149,7 @@ $ ayize run funcoes.az
 valor do ramo escolhido.
 
 ```ayize
-fn classify(n) {
+fn classify(n: int) -> string {
     if n < 0 {
         return "negativo"
     } else if n == 0 {
@@ -204,12 +204,12 @@ A Ayize **não tem exceções**. Uma função que pode falhar devolve um `Result
 ou **propaga** o `Err` para quem chamou — sem `if err != nil` repetido.
 
 ```ayize
-fn parse_port(s) {
+fn parse_port(s: int) -> Result<int, string> {
     if s < 0 { return Err("negative port") }
     return Ok(s)
 }
 
-fn setup(p) {
+fn setup(p: int) -> Result<int, string> {
     let port = parse_port(p)?      // propaga o Err se houver
     return Ok(port + 1)
 }
@@ -237,11 +237,14 @@ Para diagnóstico mais profundo, ver [DEBUGGING.md](DEBUGGING.md).
 `self` (a instância).
 
 ```ayize
-type Account {
+struct Account {
     owner: string
     balance: int
 
-    fn deposit(self, amount) {
+}
+
+impl Account {
+    fn deposit(self, amount: int) -> int {
         self.balance = self.balance + amount
         return self.balance
     }
@@ -274,7 +277,7 @@ enum Shape {
     Empty
 }
 
-fn area(s) {
+fn area(s: Shape) -> float {
     match s {
         Circle(r)  => { return 3.14159 * r * r }
         Rect(w, h) => { return w * h }    // liga w e h aos campos da variante

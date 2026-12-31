@@ -130,7 +130,7 @@ chamadas em cauda, `pow_mod`…). O AEP-1 exige-o para `Final`.
 | 36 — shuffle do `Frame` | F1, F2 por TCP | F3: MPI |
 | 38 — editions | F1, F2 | F3: a primeira regra por edição; F4: rever o `COMPATIBILITY.md` |
 | 42 — `task.guard` | F1, F2 | F3: JIT e AOT |
-| 43 — tipagem estática | F1 a F3 | **F4: escrita no ramo `feat/tipagem-estatica-f4`, por refazer sobre a `develop`**; F5, F6 |
+| 43 — tipagem estática | F1 a F3 | **F4: refeita no ramo `feat/tipagem-f4-develop`, por juntar à `develop`**; F5, F6 |
 | 46 — ciclo de treino | F1, F2 | F3 (confirmar o que o 69 já deu), F4 |
 | 47 — tensores do dia-a-dia | F1 | F2, F3 |
 | 48 — ergonomia | F1 a F3 | F4 a F6 |

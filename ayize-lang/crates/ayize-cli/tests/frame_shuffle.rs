@@ -45,7 +45,7 @@ fn main() {
     let vendas = data.from_cols({
         "id": ids,
         "user": ids.map(fn(i) => "u${(i * i) % 13}"),
-        "valor": ids.map(fn(i) => 0.1 * i),
+        "valor": ids.map(fn(i) => 0.1 * float(i)),
     }).shard(RANK, WORLD)
     let somas = vendas.shuffle(by: ["user"], transport: t).group_by(["user"], {"valor": "sum"})
     let tudo = somas.gather(root: 0, transport: t)

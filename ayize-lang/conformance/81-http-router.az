@@ -5,27 +5,27 @@
 import http
 import task
 
-fn lista(_req) { return "lista" }
-fn eu(_req) { return "eu" }
-fn ver(req) { return "ver ${req["path_params"]["id"]}" }
-fn ficheiro(req) { return "ficheiro ${req["path_params"]["p"]}" }
-fn criar(_req) { return {"status": 201, "body": "criado"} }
-fn rota(req) { return "${req["route"]}" }
+fn lista(_req: map<string, dyn>) -> dyn { return "lista" }
+fn eu(_req: map<string, dyn>) -> dyn { return "eu" }
+fn ver(req: map<string, dyn>) -> dyn { return "ver ${req["path_params"]["id"]}" }
+fn ficheiro(req: map<string, dyn>) -> dyn { return "ficheiro ${req["path_params"]["p"]}" }
+fn criar(_req: map<string, dyn>) -> dyn { return {"status": 201, "body": "criado"} }
+fn rota(req: map<string, dyn>) -> dyn { return "${req["route"]}" }
 
-fn a(req, next) { return "a(${next(req)})" }
-fn b(req, next) { return "b(${next(req)})" }
-fn so_com_token(req, next) {
+fn a(req: map<string, dyn>, next: fn(dyn) -> dyn) -> dyn { return "a(${next(req)})" }
+fn b(req: map<string, dyn>, next: fn(dyn) -> dyn) -> dyn { return "b(${next(req)})" }
+fn so_com_token(req: map<string, dyn>, next: fn(dyn) -> dyn) -> dyn {
     if req["headers"].get("x-token") != "ok" {
         return {"status": 401, "body": "sem token"}
     }
     return next(req)
 }
 
-fn pedido(m, p) {
+fn pedido(m: string, p: string) -> map<string, dyn> {
     return {"method": m, "path": p, "headers": {"x-token": "ok"}}
 }
 
-fn permutacoes(xs) {
+fn permutacoes(xs: list<(string, string, fn(dyn) -> dyn)>) -> list<dyn> {
     if xs.len() <= 1 { return [xs] }
     let out = []
     for i in 0..xs.len() {
@@ -39,7 +39,10 @@ fn permutacoes(xs) {
     return out
 }
 
-fn regista(r, rotas) {
+// O literal já não passava no `check`.
+fn nao_e_funcao() -> dyn { return 3 }
+
+fn regista(r: Router, rotas: list<(string, string, fn(dyn) -> dyn)>) {
     for x in rotas {
         r.handle(x[0], x[1], x[2])
     }
@@ -107,7 +110,7 @@ fn main() {
     print(task.guard(fn() => r.mount("/x", r)))
     print(task.guard(fn() => r.mount("/api/", api)))
     print(task.guard(fn() => r.handle("get", "/x", lista)))
-    print(task.guard(fn() => r.get("/x", 3)))
+    print(task.guard(fn() => r.get("/x", nao_e_funcao())))
     // um conflito entre o router e um montado também
     let outro = http.router()
     outro.get("/:id", ver)

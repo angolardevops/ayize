@@ -8,18 +8,18 @@ struct Temperatura { celsius: float }
 impl Temperatura {
     /// Calculada: não há campo `fahrenheit`.
     @property
-    fn fahrenheit(self) {
+    fn fahrenheit(self) -> float {
         return self.celsius * 9.0 / 5.0 + 32.0
     }
 
     /// Escrever em °F actualiza o campo em °C.
     @setter
-    fn fahrenheit(self, f) {
+    fn fahrenheit(self, f: float) {
         self.celsius = (f - 32.0) * 5.0 / 9.0
     }
 
     @property
-    fn estado(self) {
+    fn estado(self) -> string {
         if self.celsius <= 0.0 {
             return "gelo"
         }
@@ -29,7 +29,7 @@ impl Temperatura {
         return "água"
     }
 
-    fn aquecer(self, graus) {
+    fn aquecer(self, graus: float) {
         self.celsius += graus
     }
 }
@@ -40,12 +40,12 @@ struct Conta { saldo_cent: int }
 
 impl Conta {
     @property
-    fn saldo(self) {
+    fn saldo(self) -> dyn {
         return self.saldo_cent / 100
     }
 
     @setter
-    fn saldo(self, euros) {
+    fn saldo(self, euros: int) {
         if euros < 0 {
             return Err("saldo negativo")
         }

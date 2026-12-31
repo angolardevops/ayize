@@ -11,7 +11,7 @@ fn _contexto(passo: string, de: string, para: string) -> string {
     return "chat-pq/2|${passo}|${de}|${para}"
 }
 
-fn assina(eu: SignSecret, passo: string, de: string, para: string, dados: bytes) {
+fn assina(eu: SignSecret, passo: string, de: string, para: string, dados: bytes) -> Result<bytes, string> {
     return eu.sign(dados, context: _contexto(passo, de, para))
 }
 
@@ -25,11 +25,11 @@ fn deriva(segredo: SharedSecret, de: string, para: string, transcricao: bytes) -
 }
 
 // O número vai dentro da cifra: ninguém o muda, e uma repetição conhece-se por ele.
-fn cifra(chave: SealKey, n: int, texto: string) {
+fn cifra(chave: SealKey, n: int, texto: string) -> Result<bytes, string> {
     return crypto.seal(chave, "${n} ${texto}".to_bytes())
 }
 
-fn decifra(chave: SealKey, dados: bytes) {
+fn decifra(chave: SealKey, dados: bytes) -> Result<(int, string), string> {
     let claro = crypto.open(chave, dados)?.to_str()?
     let i = claro.index_of(" ")
     if i < 1 {
@@ -38,7 +38,7 @@ fn decifra(chave: SealKey, dados: bytes) {
     return Ok((claro.slice(0, i).to_int()?, claro.slice(i + 1, claro.len())))
 }
 
-fn acaso() {
+fn acaso() -> Result<bytes, string> {
     return Ok(bytes.from(crypto.rand_bytes(32)?))
 }
 
@@ -46,6 +46,6 @@ fn b64(b: bytes) -> string {
     return encoding.base64_encode(b)
 }
 
-fn de_b64(t: string) {
+fn de_b64(t: string) -> Result<bytes, string> {
     return Ok(bytes.from(encoding.base64_decode(t)?))
 }

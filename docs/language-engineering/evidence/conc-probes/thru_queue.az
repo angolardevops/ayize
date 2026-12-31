@@ -1,5 +1,5 @@
 import queue
-fn prod(q, n) {
+fn prod(q: Queue, n: int) {
     for i in 0..n { q <- i }
     close(q)
 }

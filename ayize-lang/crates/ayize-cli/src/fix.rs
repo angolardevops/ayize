@@ -122,6 +122,181 @@ pub fn return_nil(src: &str) -> Result<(String, usize), String> {
     Ok((apply(src, edits.collect())?, n))
 }
 
+/// Escreve as anotações que faltam nas assinaturas e se conseguem inferir (E0626). Devolve a fonte nova,
+/// quantas escreveu e quantas ficam por fazer à mão.
+pub fn rewrite_signatures(src: &str) -> Result<(String, usize, usize), String> {
+    let toks = tokenize(src).map_err(|e| format!("a fonte não lexa: {e:?}"))?;
+    let parse = |toks| ayize_parser::Parser::new(toks).parse_script().map_err(|e| format!("a fonte não parseia: {}", e.msg));
+    let prog = parse(toks.clone())?;
+    if ayize_sema::check_signatures(&prog).is_empty() {
+        return Ok((src.to_string(), 0, 0));
+    }
+    let edits: Vec<Edit> = ayize_typeck::signatures::infer_signatures(&prog, &toks)
+        .into_iter()
+        .map(|i| {
+            // Um statement novo antes de um `}`: em linha própria, se o `}` a tem.
+            let line = src[..i.at].rfind('\n').map_or(0, |n| n + 1);
+            let indent = &src[line..i.at];
+            let text = match i.text.starts_with("return") {
+                true if indent.trim().is_empty() && line > 0 => format!("    {}\n{indent}", i.text),
+                true => format!("{} ", i.text),
+                false => i.text,
+            };
+            Edit { start: i.at, end: i.at, text }
+        })
+        .collect();
+    let n = edits.len();
+    let out = apply(src, edits)?;
+    let left = ayize_sema::check_signatures(&parse(tokenize(&out).map_err(|e| format!("{e:?}"))?)?).len();
+    Ok((out, n, left))
+}
+
+/// Os erros de tipo de `src`; `None` se nem sequer se analisa.
+fn type_errors(src: &str) -> Option<Vec<ayize_sema::Diagnostic>> {
+    let diags = ayize_driver::analyse(src).ok()?;
+    Some(diags.into_iter().filter(|d| d.is_error()).collect())
+}
+
+/// Escreve `list<dyn>` ou `map<string, dyn>` numa variável que junta valores de tipos diferentes (E0628): é o que
+/// ela já era. Devolve a fonte nova e quantas mudou; o tipo das outras tem de o dizer quem as escreveu.
+pub fn rewrite_mixed(src: &str) -> Result<(String, usize), String> {
+    let toks = tokenize(src).map_err(|e| format!("a fonte não lexa: {e:?}"))?;
+    let edits: Vec<Edit> = type_errors(src)
+        .unwrap_or_default()
+        .iter()
+        .filter(|d| d.code == "E0628")
+        .filter_map(|d| {
+            let (name, ty) = d.msg.split_once("or write `let ")?.1.trim_end_matches('`').split_once(": ")?;
+            let from = toks.partition_point(|(_, s)| s.start < d.span_start.unwrap_or(usize::MAX));
+            let (_, at) = toks[from..].iter().take(3).find(|(t, _)| matches!(t, Token::Ident(n) if n == name))?;
+            Some(Edit { start: at.end, end: at.end, text: format!(": {ty}") })
+        })
+        .collect();
+    let n = edits.len();
+    Ok((if n == 0 { src.to_string() } else { apply(src, edits)? }, n))
+}
+
+/// `true` se o erro é um `int` onde se pede um `float`, ou os dois na mesma operação.
+fn mixes_numbers(d: &ayize_sema::Diagnostic) -> bool {
+    let has = |w: &str| d.msg.split(|c: char| !c.is_alphanumeric()).any(|x| x == w);
+    has("int") && has("float")
+}
+
+/// Escreve `5.0` em vez de `5`, e `float(x)`, onde um `int` se mistura com um `float` (E0510). A AST não diz
+/// onde está cada operando; por isso experimenta-se cada um do statement, e fica o que tira o erro sem criar
+/// outro. Devolve a fonte nova e quantos statements mudou; os outros continuam a ser erro no `check`.
+pub fn rewrite_numbers(src: &str) -> Result<(String, usize), String> {
+    let (mut out, mut n, mut from) = (src.to_string(), 0, 0);
+    let Some(mut errors) = type_errors(&out) else { return Ok((out, 0)) };
+    // Cada volta resolve um statement ou passa à frente dele.
+    while let Some((start, end)) = errors
+        .iter()
+        .filter(|d| mixes_numbers(d))
+        .filter_map(|d| Some((d.span_start?, d.span_end?)))
+        .filter(|(s, _)| *s >= from)
+        .min()
+    {
+        match repair(&out, start..end, errors.len())? {
+            Some((fixed, left)) => {
+                (out, errors) = (fixed, left);
+                n += 1;
+            }
+            None => from = start + 1,
+        }
+    }
+    Ok((out, n))
+}
+
+/// A primeira troca no statement `at` que deixa menos de `before` erros, e os que ficam.
+fn repair(src: &str, at: std::ops::Range<usize>, before: usize) -> Result<Option<(String, Vec<ayize_sema::Diagnostic>)>, String> {
+    let toks = tokenize(src).map_err(|e| format!("a fonte não lexa: {e:?}"))?;
+    let inside: Vec<_> = toks.iter().filter(|(_, s)| s.start >= at.start && s.end <= at.end).collect();
+    let literal = |s: &ayize_lexer::Span| src[s.clone()].bytes().all(|b| b.is_ascii_digit() || b == b'_');
+    let edits = |swaps: &[&Swap]| {
+        let all = swaps.iter().flat_map(|s| s.iter());
+        all.map(|(s, t)| Edit { start: s.start, end: s.end, text: t.clone() }).collect::<Vec<_>>()
+    };
+    let literals: Vec<Swap> = inside
+        .iter()
+        .filter(|(t, s)| matches!(t, Token::Int(_)) && literal(s))
+        .map(|(_, s)| (s.end..s.end, ".0"))
+        .map(|(s, t)| vec![(s, t.to_string())])
+        .collect();
+    let values: Vec<Swap> = operands(&inside)
+        .into_iter()
+        .map(|s| vec![(s.start..s.start, "float(".to_string()), (s.end..s.end, ")".to_string())])
+        // O nome de um `let` não é um valor.
+        .filter(|s| apply(src, edits(&[s])).is_ok())
+        .collect();
+    let attempt = |swaps: &[&Swap]| {
+        let out = apply(src, edits(swaps)).ok()?;
+        let left = type_errors(&out)?;
+        (left.len() < before).then_some((out, left))
+    };
+    if let Some(found) = literals.iter().chain(&values).find_map(|s| attempt(&[s])) {
+        return Ok(Some(found));
+    }
+    // `[1, 2, 3.5]`: são precisos vários. Tiram-se depois os que não fazem falta.
+    for all in [&literals, &values] {
+        let mut keep: Vec<&Swap> = all.iter().collect();
+        let Some(mut best) = attempt(&keep) else { continue };
+        for s in all {
+            let fewer: Vec<&Swap> = keep.iter().copied().filter(|k| *k != s).collect();
+            if let Some(found) = attempt(&fewer).filter(|f| f.1.len() <= best.1.len()) {
+                (keep, best) = (fewer, found);
+            }
+        }
+        return Ok(Some(best));
+    }
+    Ok(None)
+}
+
+/// As inserções de uma troca.
+type Swap = Vec<(std::ops::Range<usize>, String)>;
+
+/// Os valores do statement a que se pode chamar `float(…)`: `x`, `xs.len()`, `m["a"][0]`, `(i % 7)`.
+fn operands(toks: &[&(Token, ayize_lexer::Span)]) -> Vec<ayize_lexer::Span> {
+    let closed = |from: usize| {
+        let mut depth = 0;
+        toks.iter().enumerate().skip(from).find_map(|(i, (t, _))| {
+            match t {
+                Token::LParen | Token::LBracket => depth += 1,
+                Token::RParen | Token::RBracket => depth -= 1,
+                _ => {}
+            }
+            (depth == 0).then_some(i)
+        })
+    };
+    let mut out = Vec::new();
+    for (i, (t, s)) in toks.iter().enumerate() {
+        let before = i.checked_sub(1).map(|i| &toks[i].0);
+        let mut last = match (t, before) {
+            (Token::Ident(_), Some(Token::Dot)) => continue,
+            (Token::Ident(_), _) => i,
+            // Depois de um valor, um `(` é uma chamada.
+            (Token::LParen, Some(Token::Ident(_) | Token::RParen | Token::RBracket | Token::Question)) => continue,
+            (Token::LParen, _) => match closed(i) {
+                Some(end) => end,
+                None => continue,
+            },
+            _ => continue,
+        };
+        loop {
+            match toks.get(last + 1).map(|(t, _)| t) {
+                Some(Token::Dot) if matches!(toks.get(last + 2), Some((Token::Ident(_), _))) => last += 2,
+                Some(Token::LParen | Token::LBracket) => match closed(last + 1) {
+                    Some(end) => last = end,
+                    None => break,
+                },
+                Some(Token::Question) => last += 1,
+                _ => break,
+            }
+        }
+        out.push(s.start..toks[last].1.end);
+    }
+    out
+}
+
 /// Aplica os edits (disjuntos) e exige que o resultado volte a parsear.
 fn apply(src: &str, mut edits: Vec<Edit>) -> Result<String, String> {
     // Da direita para a esquerda, para não invalidar offsets.
@@ -395,5 +570,39 @@ mod tests {
         assert!(out.contains("struct A {") && out.contains("impl A {"));
         assert!(out.contains("struct B {"));
         runs_and_parses(&out);
+    }
+
+    #[test]
+    fn assinaturas_que_se_inferem() {
+        let src = "fn dobro(n) { return n * 2 }\nfn diz(s) { print(\"${s}\") }\nfn main() { print(dobro(4))  diz(\"a\") }\n";
+        let (out, written, left) = rewrite_signatures(src).unwrap();
+        assert_eq!(out, "fn dobro(n: int) -> int { return n * 2 }\nfn diz(s: string) { print(\"${s}\") }\nfn main() { print(dobro(4))  diz(\"a\") }\n");
+        assert_eq!((written, left), (3, 0));
+        assert_eq!(rewrite_signatures(&out).unwrap(), (out.clone(), 0, 0));
+    }
+
+    #[test]
+    fn a_assinatura_que_nao_se_sabe_fica_por_escrever() {
+        let src = "fn eco(x) { print(x) }\nfn main() { }\n";
+        let (out, written, left) = rewrite_signatures(src).unwrap();
+        assert_eq!((out.as_str(), written, left), (src, 0, 1));
+    }
+
+    #[test]
+    fn valores_de_tipos_diferentes() {
+        let src = "fn main() {\n    let xs = [1, \"a\"]\n    let mut m = {\"n\": \"Ana\", \"i\": 3}\n    let c = chan()\n    print(xs, m)\n}\n";
+        let (out, n) = rewrite_mixed(src).unwrap();
+        assert_eq!(n, 2, "veio:\n{out}");
+        assert!(out.contains("let xs: list<dyn> = [") && out.contains("let mut m: map<string, dyn> = {"), "veio:\n{out}");
+        assert!(out.contains("let c = chan()"), "o que não se sabe não se escreve");
+    }
+
+    #[test]
+    fn int_com_float() {
+        let src = "fn media(soma: int, n: float) -> float { return soma / n }\nfn main() { print(1 + 2.5)  print(media(3, 2.0)) }\n";
+        let (out, n) = rewrite_numbers(src).unwrap();
+        assert_eq!(n, 2, "veio:\n{out}");
+        assert!(out.contains("return float(soma) / n") && out.contains("print(1.0 + 2.5)"), "veio:\n{out}");
+        assert_eq!(rewrite_numbers(&out).unwrap(), (out.clone(), 0));
     }
 }

@@ -2,7 +2,7 @@
 import iter
 import task
 
-fn par(n) { return n % 2 == 0 }
+fn par(n: int) -> bool { return n % 2 == 0 }
 
 fn main() {
     let xs = [1, 2, 3]

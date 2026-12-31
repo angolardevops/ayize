@@ -4,12 +4,12 @@
 import linalg
 import nn
 
-fn vigia(arranque, feito) {
+fn vigia(arranque: chan<int>, feito: chan<int>) {
     let n = <- arranque
     feito <- n + 1
 }
 
-fn espreita(feito, o_que) {
+fn espreita(feito: chan<int>, o_que: string) {
     select {
         case v = <- feito: {
             print(o_que, "não bloqueou a vigia:", v)
@@ -21,7 +21,7 @@ fn espreita(feito, o_que) {
 }
 
 // Põe uma vigia pronta e devolve o canal onde ela responde.
-fn prepara(n) {
+fn prepara(n: int) -> chan<int> {
     let arranque = chan(1)
     let feito = chan(1)
     spawn vigia(arranque, feito)

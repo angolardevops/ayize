@@ -5,7 +5,7 @@ struct Ponto {
     x: int
 }
 
-fn dobra(c, n: int) {
+fn dobra(c: chan<int>, n: int) {
     c <- _duas_vezes(n)
 }
 
@@ -13,34 +13,34 @@ fn soma(a: int, b: int) -> int {
     return a + b
 }
 
-fn falha() {
+fn falha() -> int {
     return 1 / 0
 }
 
 // O programa também tem uma `quem`: `spawn quem(c)` corre a do ficheiro onde está escrito.
-fn quem(c) {
+fn quem(c: chan<string>) {
     c <- "tarefas"
 }
 
-fn chama_quem(c) {
+fn chama_quem(c: chan<string>) {
     spawn quem(c)
 }
 
 // Uma função privada não se vê de fora, mas o módulo pode lançá-la.
-fn chama_privada(c) {
+fn chama_privada(c: chan<string>) {
     spawn _privada(c)
 }
 
-fn _privada(c) {
+fn _privada(c: chan<string>) {
     c <- "privada"
 }
 
 // Um módulo que lança uma função de outro.
-fn chama_passo(c, n: int) {
+fn chama_passo(c: chan<int>, n: int) {
     spawn passo.anda(c, n)
 }
 
-fn tipo(c) {
+fn tipo(c: chan<int>) {
     let p = Ponto { x: 7 }
     c <- p.x
 }

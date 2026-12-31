@@ -1,5 +1,5 @@
 // O que o lint afirma tem de ser o que o programa faz: "always" só quando é certo.
-fn f(x) {
+fn f(x: dyn) -> dyn {
     print(x == x, x != x, x < x)
     print(1 == 1)
     return x / 0

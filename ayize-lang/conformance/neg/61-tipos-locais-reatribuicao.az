@@ -1,0 +1,7 @@
+// Um `let mut` reatribuído com outro tipo: uma variável guarda sempre o mesmo
+// (AEP-0043). Quem quer os dois declara-a `dyn`.
+fn main() {
+    let mut estado = 0
+    estado = "pronto"
+    print(estado)
+}

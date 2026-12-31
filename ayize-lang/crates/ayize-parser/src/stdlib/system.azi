@@ -175,16 +175,16 @@ module regex
 // As rotas de um servidor (AEP-0050). Um padrão é `/users/:id` ou `/files/*rest`; o handler recebe
 // o pedido, com os parâmetros em `params`.
 @impure type Router
-fn get(pattern: string, handler: function)
-fn post(pattern: string, handler: function)
-fn put(pattern: string, handler: function)
-fn patch(pattern: string, handler: function)
-fn delete(pattern: string, handler: function)
-fn options(pattern: string, handler: function)
-fn handle(method: string, pattern: string, handler: function)
-fn use(middleware: function)
+fn get(pattern: string, handler: fn(dyn) -> dyn)
+fn post(pattern: string, handler: fn(dyn) -> dyn)
+fn put(pattern: string, handler: fn(dyn) -> dyn)
+fn patch(pattern: string, handler: fn(dyn) -> dyn)
+fn delete(pattern: string, handler: fn(dyn) -> dyn)
+fn options(pattern: string, handler: fn(dyn) -> dyn)
+fn handle(method: string, pattern: string, handler: fn(dyn) -> dyn)
+fn use(middleware: fn(dyn, fn(dyn) -> dyn) -> dyn)
 fn mount(prefix: string, router: Router)
-fn not_found(handler: function)
+fn not_found(handler: fn(dyn) -> dyn)
 fn routes() -> list<string>
 
 type Regex

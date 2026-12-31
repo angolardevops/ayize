@@ -1,24 +1,24 @@
 // `let t = spawn f(x)`: esperar por uma tarefa e receber o resultado (AEP-0030 F1).
 import time
 
-fn dobro(x) { return x * 2 }
+fn dobro(x: int) -> int { return x * 2 }
 
-fn busca(x) {
+fn busca(x: int) -> Result<int, string> {
     if x < 0 { return Err("negativo: ${x}") }
     return Ok(x + 1)
 }
 
-fn divide(a, b) { return a / b }
+fn divide(a: int, b: int) -> int { return a / b }
 
-fn devolve_funcao() { return fn() => 1 }
+fn devolve_funcao() -> fn() -> int { return fn() => 1 }
 
-fn dorme(c) {
+fn dorme(c: chan<string>) -> string {
     time.sleep(0.01)
     c <- "a meio"
     return "acordou"
 }
 
-fn soma(x, y) {
+fn soma(x: int, y: int) -> Result<dyn, dyn> {
     let a = spawn busca(x)
     let b = spawn busca(y)
     return Ok(a.wait()? + b.wait()?)
@@ -42,8 +42,8 @@ fn main() {
     print(is_err((spawn devolve_funcao()).wait()))
 
     // No fim de um ramo, o `spawn` é o valor dele.
-    let m = match 1 { 1 => spawn dobro(4) _ => nil }
-    let s = if m.done() { nil } else { spawn dobro(5) }
+    let m = match 1 { 1 => spawn dobro(4) _ => spawn dobro(0) }
+    let s = if m.done() { m } else { spawn dobro(5) }
     print(m.wait(), s.wait())
 
     let c = chan()

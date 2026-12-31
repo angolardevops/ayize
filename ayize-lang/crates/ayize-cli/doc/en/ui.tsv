@@ -61,7 +61,7 @@ Dados que não mudam	Data that does not change
 Programação funcional	Functional programming
 Enums e match	Enums and match
 Genéricos	Generics
-Tipagem gradual	Gradual typing
+Tipagem estática	Static typing
 Erros como valores	Errors as values
 Concorrência	Concurrency
 Módulos	Modules

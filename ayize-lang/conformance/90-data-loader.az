@@ -6,14 +6,14 @@ import gpt
 import iter
 import task
 
-fn erro(f) {
+fn erro(f: fn() -> dyn) -> string {
     return match task.guard(f) {
         Ok(v) => "Ok(${v})"
         Err(e) => str(e).split("\n")[0]
     }
 }
 
-fn main() {
+fn main() -> Result<int, dyn> {
     // 10 tokens, seq_len 4: janelas em 0 e 4, e uma alinhada ao fim (5) para o último alvo.
     let ids = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     let dl = data.loader(ids, seq_len: 4, batch_size: 2)

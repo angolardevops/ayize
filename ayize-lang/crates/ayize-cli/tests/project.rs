@@ -215,8 +215,8 @@ fn com_erros(name: &str) -> Dir {
     d.write("app/Ayize.toml", &app("", ""));
     d.write("app/src/main.az", MAIN);
     d.write("app/src/mau.az", "fn f( {\n");
-    d.write("app/src/sub/x.az", "fn f(a) {\n    let mut t = a\n    return t\n}\n");
-    d.write("app/tests/t.az", "fn test_a() { return naoexiste }\n");
+    d.write("app/src/sub/x.az", "fn f(a: int) -> int {\n    let mut t = a\n    return t\n}\n");
+    d.write("app/tests/t.az", "fn test_a() { print(naoexiste) }\n");
     d.write("app/vendor/v/src/v.az", "fn f( {\n");
     d.write("app/build/b.az", "fn f( {\n");
     d
@@ -276,7 +276,7 @@ fn um_import_que_nao_existe_e_erro_no_check_e_no_lint() {
     let d = Dir::new("imports");
     d.lib("c", "", "");
     d.write("app/Ayize.toml", &app("", "[dependencies]\nc = { path = \"../c\" }\n"));
-    d.write("app/src/util.az", "fn dobro(n) { return n * 2 }\n");
+    d.write("app/src/util.az", "fn dobro(n: int) -> int { return n * 2 }\n");
     // stdlib, vizinho, dependência (com alias), e um teste que importa de `src/`: tudo existe, num clone limpo.
     let main = "import math\nimport util\nimport c as k\nfn main() { print(math.floor(1.5), util.dobro(1), k.v()) }\n";
     d.write("app/src/main.az", main);
@@ -299,7 +299,7 @@ fn um_ficheiro_que_se_importa_a_si_proprio_e_e0427_em_todos_os_comandos() {
     let d = Dir::new("ciclo_proprio");
     d.write("app/Ayize.toml", &app("", ""));
     d.write("app/src/main.az", MAIN);
-    d.write("app/src/calc.az", "fn dobro(x) {\n    return x + x\n}\n");
+    d.write("app/src/calc.az", "fn dobro(x: int) -> int {\n    return x + x\n}\n");
     let test = "import calc\n\nfn test_dobro() {\n    assert(calc.dobro(3) == 6)\n}\n";
     d.write("app/tests/calc.az", test);
     let msg = "circular import of module `calc`: `tests/calc.az` imports itself";
@@ -364,7 +364,7 @@ fn format_json_tem_um_objecto_por_linha_e_o_resumo_no_fim() {
     d.write("app/src/a.az", "fn f() {\n    print(\"é\", b)\n}\n");
     d.write("app/src/fim.az", "fn f() {\n    print(1)\n");
     d.write("app/src/nota.az", "@zz\nfn f() {}\n");
-    d.write("app/src/w.az", "fn f(a) {\n    let mut t = a\n    return t\n}\n");
+    d.write("app/src/w.az", "fn f(a: int) -> int {\n    let mut t = a\n    return t\n}\n");
     std::fs::write(d.0.join("app/src/x.az"), [0xff]).unwrap();
     for cmd in ["check", "lint"] {
         let (ok, lines) = json_lines(&d, &[cmd, "--format", "json"]);

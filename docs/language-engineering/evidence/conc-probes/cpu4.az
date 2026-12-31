@@ -1,4 +1,4 @@
-fn work(n) {
+fn work(n: int) -> int {
     let mut s = 0
     let mut i = 0
     while i < n {
@@ -7,7 +7,7 @@ fn work(n) {
     }
     return s
 }
-fn wk(c, n) { c <- work(n) }
+fn wk(c: chan<int>, n: int) { c <- work(n) }
 fn main() {
     let c = chan(4)
     for _k in 0..4 { spawn wk(c, 3000000) }

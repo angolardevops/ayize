@@ -3,29 +3,29 @@ import queue
 import task
 import time
 
-fn dobro(x) { return x * 2 }
+fn dobro(x: int) -> int { return x * 2 }
 
-fn falha(x) { return Err("falhou ${x}") }
+fn falha(x: dyn) -> Result<dyn, string> { return Err("falhou ${x}") }
 
-fn divide(a, b) { return a / b }
+fn divide(a: int, b: int) -> int { return a / b }
 
-fn eterna(c) { return <- c }
+fn eterna(c: chan<int>) -> int { return <- c }
 
-fn dorme(secs) {
+fn dorme(secs: float) -> string {
     time.sleep(secs)
     return "acordou"
 }
 
-fn da_fila(q) { return <- q }
+fn da_fila(q: chan<int>) -> int { return <- q }
 
 fn gira() {
     let mut n = 0
     while true { n = n + 1 }
 }
 
-fn envia(c, v) { c <- v }
+fn envia(c: chan<string>, v: string) { c <- v }
 
-fn com_defer(c, fim) {
+fn com_defer(c: chan<dyn>, fim: chan<string>) -> dyn {
     defer envia(fim, "arrumado")
     return <- c
 }
@@ -57,7 +57,7 @@ fn main() {
         s.spawn(dorme, 30)
         return <- c
     }, timeout: 0.02))
-    print(inicio.elapsed().secs_f64() < 10)
+    print(inicio.elapsed().secs_f64() < 10.0)
 
     // Um scope dentro de outro: o de fora pára o de dentro.
     print(task.scope(fn(_s) {
@@ -75,7 +75,7 @@ fn main() {
     }))
 
     // Um prazo que sobra não faz nada, e a tarefa continua depois do scope.
-    print(task.scope(fn(s) => s.spawn(dobro, 5).wait()?, timeout: 60))
+    print(task.scope(fn(s) => s.spawn(dobro, 5).wait()?, timeout: 60.0))
 
     // `cancel`: o `defer` corre, e o `wait` diz que a tarefa foi cancelada.
     let fim = chan(1)

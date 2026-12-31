@@ -1,0 +1,5 @@
+[E0510] error: return type mismatch: the function is declared to return Result<int, string>, but this returns Result<dyn, int>
+[E0510] error: return type mismatch: the function is declared to return Result<int, string>, but this returns Result<string, dyn>
+[E0510] error: invalid operation `+` between int and string
+[E0510] error: field 1 of `Circulo` (enum `Forma`) is declared float, but this is string
+[E0510] error: `total` is declared as int, but is assigned nil; only an optional (`?int`) holds nil (declare it `let mut total: ?int`)

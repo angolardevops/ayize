@@ -25,13 +25,13 @@ fn cauda(b: bytes) -> bytes {
     return b[1..b.len()]
 }
 
-fn texto(b: bytes) {
+fn texto(b: bytes) -> Result<int, string> {
     let s = b.to_str()?
     print("texto: ${s}")
     return Ok(0)
 }
 
-fn ficheiro(p: string) {
+fn ficheiro(p: string) -> Result<bytes, string> {
     let b = bytes.read(p)?
     print(b.len())
     print(b[0])

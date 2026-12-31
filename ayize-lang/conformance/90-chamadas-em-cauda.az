@@ -56,7 +56,7 @@ fn num_ciclo(n: int) -> int {
 }
 
 // Continuações: cada uma chama a seguinte no fim.
-fn soma_k(n, k) {
+fn soma_k(n: int, k: fn(int) -> int) -> int {
     if n == 0 {
         return k(0)
     }
@@ -72,7 +72,7 @@ fn primeira(n: int) -> int {
     return segunda(n)
 }
 
-fn segunda(n: int) {
+fn segunda(n: int) -> dyn {
     if n == 0 {
         return mente("texto")
     }
@@ -105,7 +105,7 @@ fn com_defer(n: int) -> int {
 
 fn conta(xs: list<int>) -> int => match xs { [] => { 0 }, [_, ..r] => { conta(r) + 1 } }
 
-fn mostra(r) {
+fn mostra(r: Result<dyn, dyn>) {
     // As duas primeiras linhas e, do traceback, a nota das que não se mostram.
     match r {
         Ok(v) => {
@@ -135,7 +135,7 @@ fn main() {
     fn local(n: int, s: string) -> string => if n == 0 { s } else { local(n - 1, s) }
     print(local(100_000, "local"))
 
-    let tabela = {"f": nil}
+    let tabela: map<string, dyn> = {"f": nil}
     tabela["f"] = fn(n) => if n == 0 { "closure" } else { tabela["f"](n - 1) }
     print(tabela["f"](50_000))
     let desce = Passo { por: 2 }.desce

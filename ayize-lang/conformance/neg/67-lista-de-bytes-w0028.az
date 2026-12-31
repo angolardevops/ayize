@@ -3,11 +3,11 @@
 import hash
 import io
 
-fn digest(s: str) {
+fn digest(s: str) -> string {
     return hash.sha256_hex(s.bytes())
 }
 
-fn outro(q) {
+fn outro(q: dyn) -> dyn {
     return q.bytes()
 }
 

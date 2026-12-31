@@ -9,9 +9,10 @@ impl Ponto { fn soma(self) -> int { return self.x + self.vizinhos.map(fn(p) => p
 
 struct Conn { sock: TcpStream, id: int, log: list<string> }
 impl Conn {
-    fn diz(self, t: string) {
+    fn diz(self, t: string) -> Result<(), string> {
         self.sock.send(t.to_bytes())?
         self.log.push(t)
+        return Ok()
     }
 }
 struct Par { a: Conn, b: Conn }
@@ -21,7 +22,7 @@ fn dobra(p: Ponto, saida: chan<Ponto>) {
     p.x *= 2
     saida <- p
 }
-fn ouve(l: TcpListener, saida: chan<string>) {
+fn ouve(l: TcpListener, saida: chan<string>) -> Result<(), string> {
     let (s, _) = l.accept()?
     while true {
         let b = s.recv_bytes(100)?
@@ -29,17 +30,18 @@ fn ouve(l: TcpListener, saida: chan<string>) {
         saida <- b.to_str()?
     }
     close(saida)
+    return Ok()
 }
 fn usa(c: Conn, volta: chan<Conn>, ouvido: chan<string>) {
     c.diz("da tarefa")
     print("ouvido:", <- ouvido)
     volta <- c
 }
-fn falha() { return Err(Erro { msg: "repetido", tipo: Outro("email"), etiquetas: set{"a", "b"} }) }
-fn abre(addr: string) { return Ok(Conn { sock: net.dial(addr)?, id: 9, log: [] }) }
+fn falha() -> Result<dyn, Erro> { return Err(Erro { msg: "repetido", tipo: Outro("email"), etiquetas: set{"a", "b"} }) }
+fn abre(addr: string) -> Result<Conn, string> { return Ok(Conn { sock: net.dial(addr)?, id: 9, log: [] }) }
 
 // A primeira linha do erro de `f`.
-fn recusa(f) {
+fn recusa(f: fn() -> dyn) {
     match task.guard(f) {
         Err(e) => print(e.split("\n")[0])
         Ok(v) => print("aceite:", v)
@@ -67,7 +69,7 @@ fn main() {
     let outro_nome = c
     c.diz("da main")
     print("ouvido:", <- ouvido)
-    let volta = chan(0)
+    let volta: chan<dyn> = chan(0)
     spawn usa(c, volta, ouvido)
     let v = <- volta
     print(v.id, v.log)

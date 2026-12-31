@@ -3,19 +3,19 @@
 //   ayize run examples/result.az   →   Int(8081)
 
 /// Valida uma porta. Devolve Ok(porta) ou Err(mensagem) — o erro é um valor.
-fn parse_port(s) {
+fn parse_port(s: int) -> Result<int, string> {
     if s < 0 { return Err("porta negativa") }
     return Ok(s)
 }
 
 /// Usa `?`: se parse_port devolver Err, `setup` retorna esse Err imediatamente
 /// (propagação) — sem `if err != nil` repetido em cada passo.
-fn setup(p) {
+fn setup(p: int) -> Result<int, string> {
     let port = parse_port(p)?
     return Ok(port + 1)
 }
 
-fn main() {
+fn main() -> int {
     // unwrap_or extrai o Ok, ou usa o default se for Err.
     return unwrap_or(setup(8080), 0 - 1)   // 8081
     // setup(0 - 8080) daria Err("porta negativa") → unwrap_or → -1

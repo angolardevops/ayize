@@ -1,15 +1,15 @@
 import util
 
-fn cria(n: int) => util.novo(n)
+fn cria(n: int) -> util.T => util.novo(n)
 
-fn le(t) => util.le(t)
+fn le(t: util.T) -> int => util.le(t)
 
-fn tom(n: int) => util.tom(n)
+fn tom(n: int) -> util.Cor => util.tom(n)
 
-fn nivel(c) => util.nivel(c)
+fn nivel(c: util.Cor) -> int => util.nivel(c)
 
-fn tipo() => util.T
+fn tipo() -> dyn => util.T
 
-fn envia(c, n: int) {
+fn envia(c: chan<dyn>, n: int) {
     c <- util.novo(n).mostra()
 }

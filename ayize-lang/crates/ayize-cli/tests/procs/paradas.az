@@ -1,5 +1,5 @@
-fn dorme(c) { let _v = <- c }
-fn eco(p, r) { loop { let v = <- p  if v == nil { break }  r <- v + 1 } }
+fn dorme(c: chan<dyn>) { let _v = <- c }
+fn eco(p: chan<int>, r: chan<int>) { loop { let v = <- p  if v == nil { break }  r <- v + 1 } }
 fn main() {
     let c = chan()
     for _i in 0..4000 { spawn dorme(c) }

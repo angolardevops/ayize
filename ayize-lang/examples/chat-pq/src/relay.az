@@ -8,7 +8,7 @@ import json
 import time
 import linhas
 
-fn hub(eventos) {
+fn hub(eventos: chan<dyn>) {
     let ligados = {}
     for e in eventos {
         let (tipo, id, valor, nome) = e
@@ -39,7 +39,7 @@ fn hub(eventos) {
     }
 }
 
-fn escreve(conn, saida) {
+fn escreve(conn: TcpStream, saida: chan<dyn>) {
     for l in saida {
         match conn.send((l + "\n").to_bytes()) {
             Ok(_) => {
@@ -59,7 +59,7 @@ fn destino(l: string) -> string {
     return match json.parse(l) { Ok(q) => { str(q.get("para")) }, Err(_) => { "" } }
 }
 
-fn atende(conn, id: string, eventos, tipo_fixo) {
+fn atende(conn: TcpStream, id: string, eventos: chan<(string, string, ?chan<dyn>, string)>, tipo_fixo: ?string) {
     let saida = chan(4096)
     spawn escreve(conn, saida)
     let mut registado = false
@@ -91,7 +91,7 @@ fn atende(conn, id: string, eventos, tipo_fixo) {
     conn.close()
 }
 
-fn liga_a(par: string, eventos) {
+fn liga_a(par: string, eventos: chan<dyn>) {
     loop {
         match net.dial(par) {
             Ok(c) => {
@@ -111,7 +111,7 @@ fn liga_a(par: string, eventos) {
     }
 }
 
-fn corre(porta: string, pares) {
+fn corre(porta: string, pares: list<string>) -> Result<(), string> {
     let l = net.listen(porta)?
     let eventos = chan(1024)
     spawn hub(eventos)
@@ -123,6 +123,7 @@ fn corre(porta: string, pares) {
         let (conn, de) = l.accept()?
         spawn atende(conn, de, eventos, nil)
     }
+    return Ok()
 }
 
 // ESCUTA=endereço  PARES=outros relays, separados por vírgulas

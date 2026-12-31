@@ -2,7 +2,7 @@
 // bytes. Um limite fora de `0..=len`, ou o início depois do fim, é E0502: não se corta em silêncio.
 import task
 
-fn erro(f) {
+fn erro(f: fn() -> dyn) -> string {
     return match task.guard(f) {
         Ok(v) => "Ok(${v})"
         Err(e) => str(e).split("\n")[0]

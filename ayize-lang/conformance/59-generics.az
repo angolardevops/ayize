@@ -55,7 +55,7 @@ impl Caixa<T> {
         return self.valor
     }
 
-    fn mapa(self, f) {
+    fn mapa(self, f: fn(dyn) -> dyn) -> Caixa {
         return Caixa { valor: f(self.valor) }
     }
 }

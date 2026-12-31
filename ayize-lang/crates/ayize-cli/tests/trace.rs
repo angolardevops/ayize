@@ -96,7 +96,7 @@ impl Trace {
 #[test]
 fn produtor_consumidor_mostra_as_esperas_no_canal() {
     let src = "import time\n\
-        fn produz(c) {\n for i in [1, 2, 3] {\n time.sleep(0.005)\n c <- i\n }\n close(c)\n}\n\
+        fn produz(c: chan<int>) {\n for i in [1, 2, 3] {\n time.sleep(0.005)\n c <- i\n }\n close(c)\n}\n\
         fn main() {\n let c = chan(0)\n spawn produz(c)\n let mut t = 0\n for v in c { t = t + v }\n print(t)\n}\n";
     for sched in ["threads", "green"] {
         let t = run("canal", sched, src);
@@ -133,7 +133,7 @@ fn spans_aninhados_com_atributos_e_falhas() {
 
 #[test]
 fn o_ficheiro_sai_quando_o_programa_falha() {
-    let t = run("erro", "threads", "fn w() {\n let xs = [1]\n print(xs[5])\n}\nfn main() {\n let c = chan(0)\n spawn w()\n <-c\n}\n");
+    let t = run("erro", "threads", "fn w() {\n let xs = [1]\n print(xs[5])\n}\nfn main() {\n let c: chan<int> = chan(0)\n spawn w()\n <-c\n}\n");
     assert!(!t.out.status.success());
     let end = object(&t.named("task.end")[0]["args"]);
     assert!(end["ok"] == Json::Bool(false) && matches!(&end["error"], Json::Str(e) if e.contains("E0502")), "{end:?}");

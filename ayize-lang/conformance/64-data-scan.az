@@ -2,7 +2,7 @@
 import data
 import iter
 
-fn parte(i: int) {
+fn parte(i: int) -> Frame {
     let ids = iter.range(i * 5, i * 5 + 5).collect()
     return data.from_cols({"id": ids, "nome": ids.map(fn(x) => "n${x}")})
 }
@@ -20,12 +20,12 @@ fn main() {
 
     // columns: só essas colunas, por essa ordem.
     let primeiro = data.scan_csv("/tmp/ayize_conf_64_a.csv", columns: ["nome"], batch_rows: 3).first()
-    print(primeiro.columns(), primeiro.nrows())
+    if primeiro != nil { print(primeiro.columns(), primeiro.nrows()) }
 
     // um glob no nome do ficheiro lê os ficheiros por ordem alfabética.
     let total = data.scan_csv("/tmp/ayize_conf_64_?.csv")
         .map(fn(df) => df["id"].sum())
-        .reduce(fn(a, b) => a + b)
+        .reduce(fn(a, b) => if a == nil || b == nil { nil } else { a + b })
     print(total)
 
     // preguiçoso: take(1) só lê o primeiro lote.

@@ -23,7 +23,7 @@ Do básico ao avançado. Todos os exemplos correm com `ayize run`. Para a teoria
 - [Tensores e o operador `@`](#tensores-e-o-operador-)
 - [Argumentos nomeados](#argumentos-nomeados)
 - [Expressões AI-nativas](#expressões-ai-nativas)
-- [Tipagem gradual](#tipagem-gradual)
+- [Tipos](#tipos)
 - [REPL](#repl)
 - [Testes](#testes)
 
@@ -155,10 +155,10 @@ efeitos (literais, nomes, aritmética, comparações, campos, índices, literais
 lista/mapa/struct); chamadas, `|>`, `&&`/`||`, `<-` e `?` nunca disparam.
 
 ```ayize
-fn f(x) { x * 2 }              // erro E0433: o valor de `x * 2` nunca é usado
+fn f(x: int) { x * 2 }              // erro E0433: o valor de `x * 2` nunca é usado
 fn g(x: int) -> int { x * 2 }  // ok: devolve a última expressão
-fn h(x) => x * 2               // ok: a forma concisa
-let k = fn(x) { x * 2 }        // ok: um lambda devolve-a sempre
+fn h(x: int) -> int => x * 2               // ok: a forma concisa
+let k = fn(x: int) { x * 2 }        // ok: um lambda devolve-a sempre
 ```
 
 Uma chamada em **posição de cauda** (o resultado dela é, sem mais nada, o da função) não gasta pilha, seja à
@@ -211,7 +211,7 @@ especificações de formato, e `"${x:.2f}"` é erro em vez de ignorar o `:.2f` (
 
 ```ayize
 let m = { "lang": "Ayize" }
-fn saud(n) { return "olá, ${n}" }
+fn saud(n: string) -> string { return "olá, ${n}" }
 
 fn main() {
     let v = 1
@@ -299,7 +299,7 @@ de `sort_by(f)` seguem a mesma regra; o resto (misturas, tuplos, booleanos, `nil
 ```ayize
 let r = [5, 3, 8, 1].filter(fn(x) => x > 2).sort().reverse()   // [8, 5, 3]
 print("${[1, 2, 3, 4].sum()}")                                  // 10
-let pessoas = [{"n": "Bo", "idade": 20}, {"n": "Ana", "idade": 30}]
+let pessoas: list<map<string, dyn>> = [{"n": "Bo", "idade": 20}, {"n": "Ana", "idade": 30}]
 let mais_novo = pessoas.sort_by(fn(p) => p["idade"]).first()    // {n: Bo, …}
 for (i, x) in ["a", "b"].enumerate() { print("${i}: ${x}") }    // 0: a / 1: b
 ```
@@ -365,13 +365,11 @@ Num ramo usado como expressão **não** se pode `return`/`break`/`continue` (err
 ## Funções
 
 ```ayize
-fn soma(a, b) { return a + b }
-
-// anotações de tipo são opcionais (tipagem gradual)
-fn dobro(n: int) -> int { return n * 2 }
+fn soma(a: int, b: int) -> int { return a + b }
+fn mostra(n: int) { print(n) }          // sem `->`: não devolve nada
 ```
 
-Se uma função declara tipo de retorno, **todos os caminhos têm de retornar**
+Cada parâmetro tem um tipo (`E0626`). Se uma função declara tipo de retorno, **todos os caminhos têm de retornar**
 (senão `E0317`, em compile time).
 
 ### Funções anónimas (closures)
@@ -414,18 +412,20 @@ mapa ou um campo. Pode religar uma `let mut` sua. Uma função que recebe outra 
 ## Structs e métodos
 
 ```ayize
-type Conta {
+struct Conta {
     owner: string
     balance: int
+}
 
+impl Conta {
     /// Deposita e devolve o novo saldo.
-    fn deposit(self, amount) {
+    fn deposit(self, amount: int) -> int {
         self.balance = self.balance + amount
         return self.balance
     }
 }
 
-fn main() {
+fn main() -> int {
     let a = Conta { owner: "Ana", balance: 100 }
     a.deposit(50)
     return a.deposit(25)   // 175
@@ -442,10 +442,15 @@ contract Stringer {
     fn to_string(self) -> string
 }
 
-type User : Stringer {
+struct User {
     name: string
+}
+
+impl User {
     fn to_string(self) -> string { return self.name }
 }
+
+impl Stringer for User {}
 ```
 
 Satisfazer um contrato é ter os métodos dele, com o mesmo número de argumentos: não é preciso declará-lo. Os
@@ -466,7 +471,7 @@ enum Shape {
     Empty
 }
 
-fn area(s) {
+fn area(s: Shape) -> float {
     match s {
         Circle(r)  => { return 3.14159 * r * r }
         Rect(w, h) => { return w * h }   // liga w e h aos campos
@@ -474,7 +479,7 @@ fn area(s) {
     }
 }
 
-fn main() {
+fn main() -> float {
     return area(Rect(3.0, 4.0))   // 12
 }
 ```
@@ -506,7 +511,7 @@ let Ponto { x, .. } = p                     // também em parâmetros, `for` e c
 pares.map(fn((k, v)) => "${k}=${v}")
 ```
 
-Com o tipo do alvo conhecido, `ayize check` avisa do que falta cobrir (`W0025`).
+Com o tipo do alvo conhecido, um caso por cobrir é erro (`E0627`).
 
 ## Erros como valores
 
@@ -514,17 +519,17 @@ Não há exceções. Um `Result` é `Ok(v)` ou `Err(e)`. O operador sufixo `?`
 desempacota um `Ok` ou **propaga** o `Err` para o chamador.
 
 ```ayize
-fn parse_port(s) {
+fn parse_port(s: int) -> Result<int, string> {
     if s < 0 { return Err("porta negativa") }
     return Ok(s)
 }
 
-fn setup(p) {
+fn setup(p: int) -> Result<int, string> {
     let port = parse_port(p)?     // se Err, setup retorna esse Err já
     return Ok(port + 1)
 }
 
-fn main() {
+fn main() -> int {
     return unwrap_or(setup(8080), 0 - 1)   // 8081
 }
 ```
@@ -548,12 +553,12 @@ communicating"*.
 - `for v in c` — itera o canal como um **stream**, até fechar.
 
 ```ayize
-fn produtor(c, n) {
+fn produtor(c: chan<int>, n: int) {
     for i in 0..n { c <- i * i }
     close(c)
 }
 
-fn main() {
+fn main() -> int {
     let c = chan(2)
     spawn produtor(c, 5)
     let mut soma = 0
@@ -590,12 +595,12 @@ Para **paralelismo real** (vários núcleos ao mesmo tempo, estilo Go), use **`s
 - `t.done()` — `true` se já terminou (não bloqueia).
 
 ```ayize
-fn fib(n) {
+fn fib(n: int) -> int {
     if n < 2 { return n }
     return fib(n - 1) + fib(n - 2)
 }
 
-fn main() {
+fn main() -> int {
     let a = spawn go fib(30)        // corre em paralelo...
     let b = spawn go fib(31)        // ...com esta
     return a.wait() + b.wait()      // 832040 + 1346269
@@ -621,12 +626,12 @@ operadores de um canal:
 ```ayize
 import queue
 
-fn produz(q, n) {
+fn produz(q: Queue, n: int) {
     for i in 0..n { q <- i * i }    // mesmos operadores de um canal...
     close(q)
 }
 
-fn main() {
+fn main() -> int {
     let q = queue.new()
     let t = spawn go produz(q, 5)   // ...mas o produtor corre em PARALELO (OS-thread)
     let mut soma = 0
@@ -652,7 +657,7 @@ Desempacota um tuplo ou lista em vários nomes (a aridade tem de bater, senão
 `E0552`):
 
 ```ayize
-fn minmax(xs) { ... return (lo, hi) }
+fn minmax(xs: list<int>) -> (int, int) { ... return (lo, hi) }
 
 let (lo, hi) = minmax([3, 1, 4])
 let (a, b, c) = [10, 20, 30]
@@ -902,10 +907,10 @@ struct Mean { value: list<float> }
 
 impl Mean {
     fn train(self, data: list<float>, _config: TrainConfig) -> TrainResult {
-        self.value[0] = data.sum() / data.len()
+        self.value[0] = data.sum() / float(data.len())
         return TrainResult { loss: 0.0, first_loss: 0.0, final_loss: 0.0, steps: 1, epochs: 1 }
     }
-    fn predict(self, _input) -> float { return self.value[0] }
+    fn predict(self, _input: dyn) -> float { return self.value[0] }
 }
 
 let m = Mean { value: [0.0] }
@@ -968,13 +973,15 @@ let gen = base.generator()                   // geração de texto
 let emb = base.embedder()                    // extração de embeddings
 ```
 
-## Tipagem gradual
+## Tipos
 
-As anotações são opcionais. O verificador é **gradual**: mapeia nomes sem
-anotação para `dyn` e só reporta conflitos entre tipos **concretos** demonstráveis
-(ex.: `1 + "x"` → `E0510`; `let t: int = nil` → `E0510`). Código dinâmico legítimo
-passa sem ruído. Anotar parâmetros ativa verificações mais fortes (ex.: shape-check
-de tensores).
+As funções com nome, os métodos e os campos de `struct` dizem os seus tipos (senão `E0626`); sem `->`, uma
+função não devolve nada. Dentro das funções os tipos deduzem-se: `let a = 1` é `int`, e `a + "x"` é `E0510`.
+Uma variável guarda sempre o mesmo tipo. `ayize fix` escreve as assinaturas que consegue deduzir.
+
+`int` e `float` não se misturam: `n * 0.5` escreve-se `float(n) * 0.5`, e um `float` pede `5.0`.
+
+`dyn` aceita qualquer valor, e aí o erro só aparece a correr.
 
 O tipo de um valor flui por listas, tuplos, índices, campos, métodos e `for`: depois de
 `let xs = [1, 2]`, `xs[0]` é `int` e `xs.push("a")` é `E0510`. Um nome de tipo que não existe é
@@ -993,10 +1000,21 @@ As funções e os métodos da biblioteca têm assinaturas, e cada chamada é ver
 `math.sqrt("4")` é `E0510`, `fs.existe(p)` é `E0544`, `"a".upperr()` é `E0542`, e um argumento a mais ou
 um nome que a função não tem é `E0581`. Os argumentos também se passam por nome
 (`stats.var(xs, sample: true)`). São `dyn` os resultados que só se conhecem a correr, como o de
-`json.parse`, e os que podem ser `nil` ou ter um tipo ou outro. `ayize doc` escreve todas as assinaturas.
+`json.parse`. `ayize doc` escreve todas as assinaturas.
 
-A linguagem está a passar a estática ([AEP-0043](aep/AEP-0043.md)): as anotações vão deixar de ser
-opcionais nas assinaturas.
+O tipo de `let xs = []` ou de `chan()` vem da primeira coisa que se faz com eles. Se nada o disser, ou se
+houver valores de tipos diferentes, é `E0628`: o `dyn` só aparece quando alguém o escreve. Um `?T` não se usa
+como um `T` sem ver primeiro se é `nil`:
+
+```ayize
+fn dobro_do_maior(xs: [int]) -> int {
+    let m = xs.max()             // ?int
+    if m == nil { return 0 }
+    return m * 2                 // aqui, m é um int
+}
+```
+
+Dentro de uma função genérica, um valor de tipo `T` só se verifica a correr ([AEP-0043](aep/AEP-0043.md)).
 
 ## REPL
 
@@ -1008,7 +1026,7 @@ por fechar. `:help`, `:quit` (ou Ctrl-D).
 ```console
 $ ayize repl
 ayize> let x = 21
-ayize> fn dobro(n) { return n * 2 }
+ayize> fn dobro(n: int) -> int { return n * 2 }
 ayize> dobro(x)
 42
 ```
@@ -1020,7 +1038,7 @@ Um erro não derruba a sessão — mostra-se e o estado mantém-se.
 Funções chamadas `test_*` com `assert` correm via `ayize test`:
 
 ```ayize
-fn dobro(n) { return n * 2 }
+fn dobro(n: int) -> int { return n * 2 }
 
 fn test_dobro() {
     assert(dobro(3) == 6, "dobro de 3")

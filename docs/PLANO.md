@@ -40,24 +40,11 @@ Só o mantenedor pode fazer os passos marcados com **M**.
    `ayize toolchain add` não tem o que descarregar (AEP-0034).
 5. Instalar com JIT e GPU, e publicar a extensão 0.2.14.
 
-## 1. A F4 da tipagem estática (AEP-0043): primeiro
+## 1. A F4 da tipagem estática (AEP-0043): por aprovar
 
-**É o único trabalho escrito que não entrou na `develop`.** Está no ramo `feat/tipagem-estatica-f4`, completo e testado
-contra a `main` de 2026-12-26. Desde então o verificador de tipos ganhou a pureza, os operadores entre colunas, o `decimal` e os
-tipos entre módulos, e os dois lados mudaram o mesmo código de maneiras diferentes. São 45 ficheiros em conflito, com
-cerca de 3000 linhas.
-
-Vem primeiro porque muda a linguagem: cada exemplo escrito antes dela é mais um para migrar. O AEP-0075 F3 e o
-AEP-0043 F5 esperam por ela.
-
-| Passo | O que fazer | Pronto quando |
-|---|---|---|
-| 1.1 | `ty.rs`: juntar `Unknown`, `Obj` e `Chan` da F4 com `Decimal` e `map_named` | o crate compila |
-| 1.2 | `check.rs` e `native.rs`: tirar o modo *soft* e `is_known_expr`; refazer por cima as colunas, o `decimal` e as chaves secretas | testes do `ayize-typeck` verdes |
-| 1.3 | A pureza (`trusting`, `open`, `memo`) sobre os tipos novos: onde ela lia `dyn`, passa a ler `Unknown` | `pureza` verde |
-| 1.4 | `program.rs`: as voltas de inferência com vários módulos (AEP-0075) | conformance `93` e `94` verdes |
-| 1.5 | `ayize fix` por todo o corpus; anotar à mão o resto (cerca de 7300 linhas de exemplos novas desde o ramo) | conformance, exemplos, doc e tutor verdes, sem `dyn` implícito |
-| 1.6 | JIT e AOT, doc em inglês, `CHANGELOG` | `jit_equivalence` e `aot_native` verdes |
+Está refeita sobre a `develop`, no ramo `feat/tipagem-f4-develop`. O ramo antigo, `feat/tipagem-estatica-f4`, já não serve.
+Falta o mantenedor aprovar a junção na `develop`. Vem primeiro porque muda a linguagem: cada exemplo escrito antes dela é
+mais um para migrar. O AEP-0075 F3 e o AEP-0043 F5 esperam por ela.
 
 ## 2. Faixas em paralelo
 
@@ -117,7 +104,7 @@ AEP-0043 F5 esperam por ela.
 
 Não se apagou nenhum ramo.
 
-- **Por usar:** `feat/tipagem-estatica-f4` (fase 1) e `release/v0.55.0` (notas da versão).
+- **Por usar:** `feat/tipagem-f4-develop` (fase 1) e `release/v0.55.0` (notas da versão). `feat/tipagem-estatica-f4` ficou substituído.
 - **Já contidos na `develop`:** `feat/test-model`, `feat/test-assercoes`, `feat/frame-texto-rolling`, `fix/gc-cycles-estavel`,
   `feat/plot`, `feat/add-por-url`, `docs/aep-0075`, `feat/aep-0075-f2`, `feat/chat-pq`, `feat/cripto-*`,
   `feat/aep-0074-f1-decimal` e `feat/aep-0066-f2-linguagem`. Deste último ficou de fora a resolução de tipos de módulos, que

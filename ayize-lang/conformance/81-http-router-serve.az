@@ -3,10 +3,10 @@
 import net
 import http
 
-fn ver(req) { return {"body": {"id": req["path_params"]["id"], "rota": req["route"]}} }
-fn ola(_req) { return {"body": "olá"} }
-fn criar(req) { return {"status": 201, "body": "criado: ${req["body"]}"} }
-fn marca(req, next) {
+fn ver(req: map<string, dyn>) -> dyn { return {"body": {"id": req["path_params"]["id"], "rota": req["route"]}} }
+fn ola(_req: map<string, dyn>) -> dyn { return {"body": "olá"} }
+fn criar(req: map<string, dyn>) -> dyn { return {"status": 201, "body": "criado: ${req["body"]}"} }
+fn marca(req: map<string, dyn>, next: fn(dyn) -> dyn) -> dyn {
     // acrescenta um cabeçalho à resposta do handler (ou do 404/405 do router)
     let r = next(req)
     let mut h = {}
@@ -16,18 +16,20 @@ fn marca(req, next) {
     return r
 }
 
-fn servidor(l) {
+fn servidor(l: TcpListener) -> Result<(), string> {
     let r = http.router()
     r.use(marca)
     r.get("/users/:id", ver)
     r.post("/users", criar)
     r.get("/", ola)
     http.serve(l, r)?
+    return Ok()
 }
 
-fn mostra(nome, res) {
+fn mostra(nome: string, res: Result<map<string, dyn>, string>) -> Result<(), string> {
     let r = res?
     print("${nome}: ${r["status"]} ${r["headers"].get("X-Via")} ${r["headers"].get("Allow")} ${r["body"]}")
+    return Ok()
 }
 
 fn main() {
@@ -36,9 +38,9 @@ fn main() {
     spawn servidor(l)
     let base = "http://${addr}"
     let deixa = {"allow_hosts": ["127.0.0.1"]}
-    mostra("GET /users/42", http.get("${base}/users/42", deixa))
-    mostra("POST /users", http.post("${base}/users", "ana", deixa))
-    mostra("DELETE /users", http.request("DELETE", "${base}/users", deixa))
-    mostra("GET /", http.get("${base}/", deixa))
-    mostra("GET /nada", http.get("${base}/nada", deixa))
+    mostra("GET /users/42", http.get("${base}/users/42", deixa))?
+    mostra("POST /users", http.post("${base}/users", "ana", deixa))?
+    mostra("DELETE /users", http.request("DELETE", "${base}/users", deixa))?
+    mostra("GET /", http.get("${base}/", deixa))?
+    mostra("GET /nada", http.get("${base}/nada", deixa))?
 }
