@@ -24,6 +24,12 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - `ayize fix` escreve as assinaturas que consegue deduzir, `list<dyn>`, `5.0` e `float(n)`, e diz quantas ficam por escrever.
 - O nativo compila `float(n)`, `dyn` e assinaturas com enums, funções e `?T`.
 
+### Fixed — structs devolvidos por uma função, no código compilado
+
+- `ayize run --jit` e `ayize build --native` davam números ao acaso quando uma função ou um método devolvia um
+  struct só com campos `int`, `float` e `bool`, como em `p = passo(p, 1)`. O struct ficava na pilha da função que
+  acabava. Um struct que alguma função cria e devolve passa a viver no heap; os outros ficam na pilha, como antes.
+
 ### Language — structs entre tarefas (AEP-0066, F2)
 
 - Um `struct`, um `enum`, um `set` e um `Result` atravessam um canal, os argumentos de um `spawn` e o resultado de

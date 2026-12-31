@@ -34,7 +34,8 @@ enum To {
 }
 
 /// Trata as chamadas em cauda de `p`. Devolve os structs que têm de passar para o heap: criados na função,
-/// morriam com o frame que a chamada em cauda deita fora. Nesse caso `p` não mudou, e tem de ser refeito.
+/// morriam com o frame que um `return` ou uma chamada em cauda deita fora. Nesse caso `p` não mudou, e tem de
+/// ser refeito.
 pub(crate) fn lower(p: &mut MirProgram) -> HashSet<u32> {
     if p.has_unsupported() {
         return HashSet::new();
@@ -55,7 +56,8 @@ pub(crate) fn lower(p: &mut MirProgram) -> HashSet<u32> {
         })
         .collect();
 
-    let heap: HashSet<u32> = cyclic.iter().flat_map(|s| dying_structs(p, s)).collect();
+    let mut heap: HashSet<u32> = cyclic.iter().flat_map(|s| dying_structs(p, s)).collect();
+    heap.extend(p.functions.iter().flat_map(|f| returned_structs(p, f)));
     if !heap.is_empty() {
         return heap;
     }
@@ -146,16 +148,25 @@ fn stores(f: &MirFunction, l: LocalId) -> usize {
 fn dying_structs(p: &MirProgram, s: &Site) -> Vec<u32> {
     let f = &p.functions[s.f];
     let Inst::Call { args, .. } = &f.blocks[s.block].insts[s.inst] else { return Vec::new() };
-    let handed_down = |v: ValueId| match defines(f, v) {
-        Some(Inst::Load(l)) => (l.0 as usize) < f.params.len() && stores(f, *l) == 0,
-        _ => false,
-    };
-    args.iter()
-        .filter_map(|v| match f.type_of(*v) {
-            Ty::Struct(i) if !p.structs[*i as usize].is_heap() && !handed_down(*v) => Some(*i),
+    args.iter().filter_map(|v| dies_with_frame(p, f, *v)).collect()
+}
+
+/// O mesmo para os que `f` devolve: quem chama ficava com um ponteiro para um frame que já acabou.
+fn returned_structs(p: &MirProgram, f: &MirFunction) -> Vec<u32> {
+    f.blocks
+        .iter()
+        .filter_map(|b| match &b.term {
+            Terminator::Ret(Some(v)) => dies_with_frame(p, f, *v),
             _ => None,
         })
         .collect()
+}
+
+/// O struct de `v`, se pode viver no frame de `f`: não está no heap, nem é um parâmetro que ninguém trocou.
+fn dies_with_frame(p: &MirProgram, f: &MirFunction, v: ValueId) -> Option<u32> {
+    let Ty::Struct(i) = f.type_of(v) else { return None };
+    let handed_down = matches!(defines(f, v), Some(Inst::Load(l)) if (l.0 as usize) < f.params.len() && stores(f, *l) == 0);
+    (!p.structs[*i as usize].is_heap() && !handed_down).then_some(*i)
 }
 
 fn convert(p: &mut MirProgram, s: Site) {

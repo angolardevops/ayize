@@ -226,7 +226,7 @@ seguem-se as receitas acima.
 - **Plano em vigor:** [`docs/PLANO.md`](docs/PLANO.md). É o único. Lê-o antes de começar trabalho novo.
 - **Estado dos AEPs:** [`docs/aep/README.md`](docs/aep/README.md); **decisões:** [`docs/adr/`](docs/adr/README.md) e
   [`docs/language-engineering/adr/`](docs/language-engineering/adr/README.md)
-- **A seguir:** a F4 da tipagem estática (AEP-0043), refeita no ramo `feat/tipagem-f4-develop`; falta juntá-la à `develop`
+- **Tipagem estática:** a F4 (AEP-0043) está na `develop` desde 2026-12-31; o que vem a seguir está no plano
 - **Keywords v0.3:** `struct`, `impl`, `model`, `@annotations`. `graph`, `dataset` e `checkpoint` ainda se lêem, com aviso
 - **Sem utilizadores ainda:** uma quebra entra já, sem edição de transição (AEP-0043), e escreve-se no `CHANGELOG` com **Muda:**
 

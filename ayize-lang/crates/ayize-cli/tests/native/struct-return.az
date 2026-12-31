@@ -1,0 +1,10 @@
+// Um struct só com números, criado numa função e devolvido: não pode ficar no frame dela.
+struct P { x: int, y: int }
+fn passo(p: P, d: int) -> P { return P { x: p.x + d, y: p.y } }
+fn main() {
+    let mut p = P { x: 1, y: 2 }
+    let mut i = 0
+    while i < 3 { p = passo(p, 1)  i = i + 1 }
+    print(p.x)
+    print(p.y)
+}

@@ -27,6 +27,7 @@
 | Criptografia pós-quântica e o exemplo `chat-pq` | 63 | — |
 | O tipo `decimal` | 74 (F1) | — |
 | Structs entre tarefas | 66 (F2) | — |
+| Tipagem estática: assinaturas obrigatórias e sem `dyn` implícito | 43 (F4) | — |
 
 ## 0. Publicar o que está pronto
 
@@ -40,15 +41,17 @@ Só o mantenedor pode fazer os passos marcados com **M**.
    `ayize toolchain add` não tem o que descarregar (AEP-0034).
 5. Instalar com JIT e GPU, e publicar a extensão 0.2.14.
 
-## 1. A F4 da tipagem estática (AEP-0043): por aprovar
+## 1. A F4 da tipagem estática (AEP-0043): feita
 
-Está refeita sobre a `develop`, no ramo `feat/tipagem-f4-develop`. O ramo antigo, `feat/tipagem-estatica-f4`, já não serve.
-Falta o mantenedor aprovar a junção na `develop`. Vem primeiro porque muda a linguagem: cada exemplo escrito antes dela é
-mais um para migrar. O AEP-0075 F3 e o AEP-0043 F5 esperam por ela.
+Entrou na `develop` a 2026-12-31, com o `ayize check` a crescer com o tamanho do ficheiro e a correcção dos structs
+devolvidos no código compilado. O AEP-0075 F3 e o AEP-0043 F5 já não esperam por ela.
+
+**Por fechar, no código compilado:** os structs que uma função devolve vivem no heap, e criá-los num ciclo ficou muito
+mais lento; um struct posto numa lista é copiado em vez de partilhado; criar structs num ciclo longo pode esgotar a pilha.
 
 ## 2. Faixas em paralelo
 
-### Linguagem (depois da fase 1)
+### Linguagem
 
 1. AEP-0075 F3: o `check` verifica as chamadas a outros módulos.
 2. AEP-0075 F4: LSP, `ayize doc` e o pacote `axum` anotado. Publicar o `axum`.
@@ -104,7 +107,7 @@ mais um para migrar. O AEP-0075 F3 e o AEP-0043 F5 esperam por ela.
 
 Não se apagou nenhum ramo.
 
-- **Por usar:** `feat/tipagem-f4-develop` (fase 1) e `release/v0.55.0` (notas da versão). `feat/tipagem-estatica-f4` ficou substituído.
+- **Por usar:** `release/v0.55.0` (notas da versão). `feat/tipagem-estatica-f4` ficou substituído por `feat/tipagem-f4-develop`, já contido na `develop`.
 - **Já contidos na `develop`:** `feat/test-model`, `feat/test-assercoes`, `feat/frame-texto-rolling`, `fix/gc-cycles-estavel`,
   `feat/plot`, `feat/add-por-url`, `docs/aep-0075`, `feat/aep-0075-f2`, `feat/chat-pq`, `feat/cripto-*`,
   `feat/aep-0074-f1-decimal` e `feat/aep-0066-f2-linguagem`. Deste último ficou de fora a resolução de tipos de módulos, que

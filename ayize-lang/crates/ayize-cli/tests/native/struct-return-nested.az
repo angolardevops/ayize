@@ -1,0 +1,14 @@
+// Um struct devolvido que vai para dentro de outro.
+struct P { x: int, y: int }
+struct L { from: P, to: P }
+fn step(p: P, d: int) -> P { return P { x: p.x + d, y: p.y } }
+fn shift(l: L, p: P) -> L { return L { from: l.to, to: p } }
+fn main() {
+    let mut p = P { x: 1, y: 2 }
+    let mut l = L { from: p, to: p }
+    let mut i = 0
+    while i < 3 { p = step(p, 10)  l = shift(l, p)  i = i + 1 }
+    print(l)
+    print(l.from.x)
+    print(l.to.x)
+}
