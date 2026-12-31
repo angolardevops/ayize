@@ -108,12 +108,12 @@ fn paralelo() {
 
 // Scheduler — e2e.shell (espera pelo processo) liberta o token: as outras
 // tarefas correm enquanto o comando dura.
-fn lenta(c) {
+fn lenta(c: chan<int>) {
     let r = e2e.shell("sleep 1")
     c <- r.exit_code
 }
 
-fn rapida(c) {
+fn rapida(c: chan<string>) {
     c <- "rápida"
 }
 

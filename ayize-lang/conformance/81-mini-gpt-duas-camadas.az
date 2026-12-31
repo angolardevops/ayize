@@ -9,7 +9,7 @@ import math
 
 // dimensão 8, vocabulário 6, contexto 6 (sem `const` ainda: AEP-0048)
 
-fn camada(semente) {
+fn camada(semente: int) -> map<string, Var> {
     return {
         "g1": nn.param(linalg.ones([1, 8])), "b1": nn.param(linalg.zeros([1, 8])),
         "wq": nn.param(linalg.randn(8, 8, semente)), "wk": nn.param(linalg.randn(8, 8, semente + 1)),
@@ -19,7 +19,7 @@ fn camada(semente) {
     }
 }
 
-fn bloco(x, p, rng, treino) {
+fn bloco(x: Var, p: map<string, Var>, rng: Rng, treino: bool) -> Var {
     let h = nn.layernorm(x, p["g1"], p["b1"])
     let a = nn.attention(nn.matmul(h, p["wq"]), nn.matmul(h, p["wk"]), nn.matmul(h, p["wv"]))
     let x2 = nn.add(x, nn.matmul(a, p["wo"]))
@@ -28,7 +28,7 @@ fn bloco(x, p, rng, treino) {
     return nn.add(x2, nn.dropout(f, 0.1, rng, training: treino))
 }
 
-fn perda(m, ids, alvos, rng, treino) {
+fn perda(m: map<string, dyn>, ids: list<int>, alvos: list<int>, rng: Rng, treino: bool) -> Var {
     let posicoes = []
     for i in 0..ids.len() { posicoes.push(i) }
     let mut x = nn.add(nn.embedding(m["emb"], ids), nn.embedding(m["pos"], posicoes))
@@ -36,14 +36,14 @@ fn perda(m, ids, alvos, rng, treino) {
     return nn.cross_entropy(nn.matmul(x, m["saida"]), alvos)
 }
 
-fn parametros(m) {
+fn parametros(m: map<string, dyn>) -> list<dyn> {
     let ps = [m["emb"], m["pos"], m["saida"]]
     for p in m["camadas"] { for k in p.keys() { ps.push(p[k]) } }
     return ps
 }
 
 // Diferença central de `perda` no elemento `i` de `w`, sem dropout.
-fn derivada_numerica(m, w, i, ids, alvos) {
+fn derivada_numerica(m: map<string, dyn>, w: Var, i: int, ids: list<int>, alvos: list<int>) -> Result<float, string> {
     let h = 0.000001
     let base = w.value().to_list()
     let forma = w.shape()
@@ -56,11 +56,11 @@ fn derivada_numerica(m, w, i, ids, alvos) {
     w.set_value(linalg.matrix(forma[0], forma[1], menos)?)
     let lmenos = perda(m, ids, alvos, random.Rng(0), false).value().to_list()[0]
     w.set_value(linalg.matrix(forma[0], forma[1], base)?)
-    return (lmais - lmenos) / (2.0 * h)
+    return Ok((lmais - lmenos) / (2.0 * h))
 }
 
 fn main() {
-    let m = {
+    let m: map<string, dyn> = {
         "emb": nn.param(linalg.randn(6, 8, 1)), "pos": nn.param(linalg.randn(6, 8, 2)),
         "saida": nn.param(linalg.randn(8, 6, 3)), "camadas": [camada(10), camada(20)],
     }
@@ -79,7 +79,7 @@ fn main() {
     for w in alvo_gc {
         let g = w.grad().to_list()
         for i in [0, 3, 7] {
-            let num = derivada_numerica(m, w, i, ids, alvos)
+            let num = derivada_numerica(m, w, i, ids, alvos)?
             let erro = math.abs(num - g[i]) / math.max(1.0, math.abs(num))
             if erro > pior { pior = erro }
         }

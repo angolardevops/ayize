@@ -20,7 +20,7 @@ fn soma(b: bytes) -> int {
     return t
 }
 
-fn envia(c, b) {
+fn envia(c: chan<bytes>, b: bytes) {
     c <- b
 }
 

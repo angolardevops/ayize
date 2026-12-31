@@ -1,5 +1,5 @@
 import time
-fn slow() {
+fn slow() -> int {
     time.sleep(1.0)
     print("go child finished")
     return 1

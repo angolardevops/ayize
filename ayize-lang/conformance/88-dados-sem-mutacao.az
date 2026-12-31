@@ -3,8 +3,8 @@
 struct Ponto { x: int, y: int, marcas: [int] }
 struct Caixa<T> { v: T, n: int }
 
-fn dyn_(x) { return x }
-fn falha(f) { print(f()) }
+fn dyn_(x: dyn) -> dyn { return x }
+fn falha(f: fn() -> dyn) { print(f()) }
 
 fn quadrados(n: int) -> [int] {
     fn passo(i: int, acc: [int]) -> [int] => if i == n { acc } else { passo(i + 1, acc + [i * i]) }

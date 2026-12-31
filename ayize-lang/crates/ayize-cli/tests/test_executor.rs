@@ -323,14 +323,14 @@ fn retries_com_nomes_repetidos_e_com_o_processo_a_morrer() {
     let src = r#"import test
 import io
 import os
-fn vez(nome) {
+fn vez(nome: string) -> Result<int, string> {
     let antes = unwrap_or(io.read_to_string("DIR/" + nome), "")
     io.write("DIR/" + nome, antes + "x")?
-    return len(antes)
+    return Ok(len(antes))
 }
-test.it("igual", fn() { vez("um") test.expect(1).to_equal(1) })
-test.it("igual", fn() { test.expect(vez("dois")).to_equal(1) })
-test.it("sai", fn() { if vez("sai") == 0 { os.exit(0) } })
+test.it("igual", fn() { vez("um")? test.expect(1).to_equal(1) })
+test.it("igual", fn() { test.expect(vez("dois")?).to_equal(1) })
+test.it("sai", fn() { if vez("sai")? == 0 { os.exit(0) } })
 "#;
     let d = Dir::new("retries_nomes", &[("a.az", src)]);
     d.run(&["--retries", "1", "a.az"]).want(0, &["3 test(s)", "3 passed (2 flaky)", "actual:   0", "expected: 1", "E0620"], &["FAIL"]);
@@ -371,7 +371,7 @@ fn espera(p: &Path, o_que: &str, vezes: usize) -> String {
 
 #[test]
 fn watch_volta_a_correr_quando_um_ficheiro_muda() {
-    let d = Dir::new("watch", &[("a_test.az", "import soma\nfn test_soma() { assert(soma.add(1, 1) == 2, \"soma\") }\n"), ("soma.az", "fn add(a, b) { return a - b }\n")]);
+    let d = Dir::new("watch", &[("a_test.az", "import soma\nfn test_soma() { assert(soma.add(1, 1) == 2, \"soma\") }\n"), ("soma.az", "fn add(a: int, b: int) -> int { return a - b }\n")]);
     let log = d.0.join("log");
     let mut child = d
         .cmd(&["--watch", "a_test.az"])
@@ -382,7 +382,7 @@ fn watch_volta_a_correr_quando_um_ficheiro_muda() {
     let visto = std::panic::catch_unwind(|| {
         espera(&log, "waiting for changes", 1);
         // O teste não mudou: mudou o módulo que ele importa.
-        d.write("soma.az", "fn add(a, b) {\n    return a + b\n}\n");
+        d.write("soma.az", "fn add(a: int, b: int) -> int {\n    return a + b\n}\n");
         espera(&log, "waiting for changes", 2)
     });
     let _ = child.kill();

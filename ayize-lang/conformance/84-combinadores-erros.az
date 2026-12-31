@@ -3,13 +3,13 @@ import iter
 import opt
 import task
 
-fn erro(f) { match task.guard(f) { Ok(v) => print("devia falhar:", v), Err(e) => print(e.split("\n").first()) } }
+fn erro(f: fn() -> dyn) { match task.guard(f) { Ok(v) => print("devia falhar:", v), Err(e) => print(e.split("\n").first()) } }
 
 fn main() {
     // `and_then` e `try_map` pedem uma função que devolva um Result
     erro(fn() => dinamico(Ok(1)).and_then(fn(x) => x + 1))
     erro(fn() => dinamico([1, 2]).try_map(fn(x) => x + 1))
-    erro(fn() => iter.from([1]).try_map(fn(x) => x))
+    erro(fn() => dinamico(iter.from([1])).try_map(fn(x) => x))
     // a função é verificada mesmo quando não ia ser chamada
     erro(fn() => dinamico(Err("e")).map(3))
     erro(fn() => dinamico(Ok(1)).map_err(3))

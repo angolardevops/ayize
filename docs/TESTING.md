@@ -27,8 +27,8 @@ Cada teste usa o builtin `assert(condição, mensagem)`: se a condição for `fa
 teste falha com a mensagem (código `E0550`).
 
 ```ayize
-fn add(a, b) { return a + b }
-fn mul(a, b) { return a * b }
+fn add(a: int, b: int) -> int { return a + b }
+fn mul(a: int, b: int) -> int { return a * b }
 
 fn test_add() {
     assert(add(2, 3) == 5, "2 + 3 should be 5")
@@ -55,9 +55,10 @@ Um teste que termina com um `Err` também falha, seja por um `?` que o propagou 
 `return Err(...)`: as asserções a seguir ao `?` não chegaram a correr.
 
 ```ayize
-fn test_parse() {
+fn test_parse() -> Result<(), string> {
     let n = "abc".to_int()?        // Err: o teste pára aqui
     assert(n == 42, "n should be 42")
+    return Ok()
 }
 ```
 
@@ -161,9 +162,10 @@ e o ficheiro dele corre sozinho, depois dos outros:
 import io
 
 @serial
-fn test_escreve() {
+fn test_escreve() -> Result<(), string> {
     io.write("/tmp/ayize-serial.txt", "x")?
     assert(io.read_to_string("/tmp/ayize-serial.txt")? == "x", "lê o que escreveu")
+    return Ok(())
 }
 ```
 
@@ -296,7 +298,7 @@ A função de teste é marcada `FAIL`, com a mensagem do `assert`, os dois lados
 processo termina com **código de saída ≠ 0** (para a CI reprovar o build).
 
 ```ayize
-fn add(a, b) { return a + b }
+fn add(a: int, b: int) -> int { return a + b }
 
 fn test_add_ok() {
     assert(add(2, 3) == 5, "2 + 3 should be 5")
@@ -341,7 +343,7 @@ São globais, como o `assert`, e falham com `E0550`. Uma função do programa co
 | `assert_close(actual, expected, rel: 1e-9, abs: 0.0, message: "…")` | os números estiverem perto (a regra do `math.isclose` do Python) |
 
 ```ayize
-struct Item { name, price }
+struct Item { name: string, price: int }
 
 fn test_price() {
     assert_eq([Item { name: "tea", price: 1 }], [Item { name: "tea", price: 2 }])
@@ -413,10 +415,10 @@ preparar dados reutilizáveis (*fixtures*), escreve uma função auxiliar normal
 começa por `test_`, por isso não é corrida como teste — e chama-a dentro dos testes.
 
 ```ayize
-fn add(a, b) { return a + b }
+fn add(a: int, b: int) -> int { return a + b }
 
 // fixture: dados reutilizáveis por vários testes (não começa por `test_`)
-fn sample_data() {
+fn sample_data() -> list<int> {
     return [1, 2, 3, 4]
 }
 
@@ -447,8 +449,8 @@ Para testar uma **biblioteca** própria, coloca os testes em `tests/`, com `impo
 `ayize bench ficheiro.az` mede as funções `fn bench_*` e mostra quanto demora cada iteração.
 
 ```ayize
-fn setup_ordena(n) { return (0..n).map(fn(i) => (i * 7919) % n) }
-fn bench_ordena(xs) { return xs.sort() }
+fn setup_ordena(n: int) -> list<int> { return (0..n).map(fn(i) => (i * 7919) % n) }
+fn bench_ordena(xs: list<int>) -> list<int> { return xs.sort() }
 
 fn bench_soma() {
     let mut s = 0

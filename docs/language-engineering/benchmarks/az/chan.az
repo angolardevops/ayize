@@ -1,5 +1,5 @@
 // 100k inteiros por um canal sem buffer entre duas tarefas
-fn producer(c, n) {
+fn producer(c: chan<int>, n: int) {
     for i in 0..n { c <- i }
     close(c)
 }

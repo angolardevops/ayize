@@ -1,0 +1,19 @@
+// `dyn` só existe onde alguém o escreve (AEP-0043, F4).
+fn talvez(n: int) -> ?int { return if n > 0 { n } else { nil } }
+
+fn main() {
+    let xs = []
+    let c = chan(1)
+    let misto = [1, "a"]
+    let registo = {"nome": "Ana", "idade": 30}
+    let soma = fn(a, b: int) => b
+    let ns = []
+    ns.push(1)
+    ns.push("dois")
+    let t = talvez(1)
+    print(t + 1)
+    let mut u = talvez(2)
+    let apaga = fn() { u = nil }
+    if u != nil { apaga() print(u + 1) }
+    print(xs, <- c, misto, registo, soma)
+}

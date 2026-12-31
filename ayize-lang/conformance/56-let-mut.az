@@ -4,7 +4,7 @@
 // com E0434, por isso não cabem num `.out`).
 struct Ponto { x: int, y: int }
 
-fn soma(xs) {
+fn soma(xs: list<int>) -> int {
     let mut total = 0
     for x in xs {
         total += x

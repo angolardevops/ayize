@@ -24,7 +24,7 @@ fn main() {
 
     // gerar autoregressivamente a partir de um prompt (guloso: temperatura 0)
     let prompt = tok.encode("ayize ")
-    let out = model.generate(prompt, 22, 0.0, 0)
+    let out: list<int> = model.generate(prompt, 22, 0.0, 0)
     let texto = tok.decode(out)
     print("prompt  = ayize")
     print("gerado  = ${texto}")

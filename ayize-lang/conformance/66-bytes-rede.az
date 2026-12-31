@@ -8,29 +8,31 @@ import http
 import net
 import bytes
 
-fn eco_tcp(l) {
+fn eco_tcp(l: TcpListener) -> Result<(), string> {
     let (c, _par) = l.accept()?
     c.send(c.recv_bytes(64)?)?
     c.close()
+    return Ok()
 }
 
-fn app(req) {
+fn app(req: map<string, dyn>) -> dyn {
     if req["path"] == "/tipo" {
         return "${req["raw"].len()} ${req["body"]} ${req["bytes"]}"
     }
     return {"bytes": req["raw"] + b"\xff"}
 }
 
-fn sem_raw(req) {
+fn sem_raw(req: map<string, dyn>) -> dyn {
     return "${req.contains("raw")} ${req["body"]}"
 }
 
-fn serve(l, h) {
+fn serve(l: TcpListener, h: string) -> Result<(), string> {
     if h == "raw" {
         http.serve(l, app, {"raw": true})?
     } else {
         http.serve(l, sem_raw)?
     }
+    return Ok()
 }
 
 fn main() {

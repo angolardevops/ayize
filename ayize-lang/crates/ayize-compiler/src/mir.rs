@@ -643,7 +643,7 @@ impl MirFunction {
 pub struct MirStruct {
     pub name: String,
     pub fields: Vec<(String, Ty)>,
-    /// Tem de ir para o heap mesmo só com campos escalares: passa por uma chamada em cauda (ver `tail`).
+    /// Tem de ir para o heap mesmo só com campos escalares: sai do frame que o cria, por um `return` ou uma chamada em cauda (ver `tail`).
     pub boxed: bool,
 }
 

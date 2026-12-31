@@ -835,7 +835,7 @@ Erros explícitos (nunca silêncio): se `f` capturar algo não-`Send` (struct/ca
 ```rust
 import parallel
 
-fn square(n) { return n * n }
+fn square(n: int) -> int { return n * n }
 
 fn main() {
     print(parallel.map([1, 2, 3, 4, 5], square))   // [1, 4, 9, 16, 25] — ordem preservada

@@ -152,7 +152,7 @@ fn a_falha_do_teste_ganha_ao_expect_por_comparar() {
 fn expect_guardado_e_comparado_depois_passa() {
     passa(
         "expect_ok.az",
-        "import test\nfn compara(e) { e.not().to_equal(2) }\nfn test_a() {\n    let e = test.expect(1)\n    \
+        "import test\nfn compara(e: dyn) { e.not().to_equal(2) }\nfn test_a() {\n    let e = test.expect(1)\n    \
          for _i in 0..5000 { test.expect(1).to_equal(1) }\n    e.to_equal(1)\n    e.to_be_truthy()\n    \
          compara(test.expect(1))\n}\n",
         "1 passed",
@@ -229,7 +229,7 @@ fn tarefa_que_falha_reprova_o_teste_que_a_criou() {
 
 #[test]
 fn tarefa_presa_ou_que_nao_acaba_reprova_e_nao_estraga_os_seguintes() {
-    let presa = "fn espera(c) { let x = <-c }\n\
+    let presa = "fn espera(c: chan<int>) { let x = <-c }\n\
         fn test_presa() { let c = chan()  spawn espera(c) }\n\
         fn test_ok() { let c = chan(1)  c <- 1  assert(<-c == 1, \"x\") }\n";
     reprova("task_blocked.az", presa, &["FAIL test_presa", "E0621", "`espera`", "1 passed, 1 failed"]);
@@ -242,7 +242,7 @@ fn tarefas_que_acabam_ou_cujo_erro_foi_lido_passam() {
     let src = "import time\n\
         fn dorme() { time.sleep(0.05)  print(\"acabei\") }\n\
         fn neto() { spawn dorme() }\n\
-        fn falha() { return Err(\"esperado\") }\n\
+        fn falha() -> Result<int, string> { return Err(\"esperado\") }\n\
         fn test_dorme() { spawn dorme() }\n\
         fn test_neto() { spawn neto() }\n\
         fn test_lido() { let t = spawn falha()  assert(is_err(t.wait()), \"x\") }\n";
@@ -252,7 +252,7 @@ fn tarefas_que_acabam_ou_cujo_erro_foi_lido_passam() {
 #[test]
 fn um_deadlock_reprova_so_o_seu_teste() {
     let src = "fn test_preso() { let c = chan()  let x = <-c }\n\
-        fn soma(c) { c <- 2 }\n\
+        fn soma(c: chan<int>) { c <- 2 }\n\
         fn test_ok() { let c = chan()  spawn soma(c)  assert(<-c == 2, \"x\") }\n";
     reprova("deadlock.az", src, &["FAIL test_preso", "E0576", "2 test(s)", "1 passed, 1 failed"]);
 }
@@ -269,9 +269,9 @@ fn expect_sem_comparacao_numa_tarefa_ou_no_topo_reprova() {
 #[test]
 fn as_tarefas_sao_do_seu_teste_tambem_com_procs() {
     let src = "import test\nimport time\n\
-        fn espera(c) { let x = <-c }\n\
+        fn espera(c: chan<int>) { let x = <-c }\n\
         fn parte() { time.sleep(0.01)  assert(false, \"na tarefa\") }\n\
-        fn dentro(n) { test.it(\"filho\" + str(n), fn() { let c = chan()  spawn espera(c) }) }\n\
+        fn dentro(n: int) { test.it(\"filho\" + str(n), fn() { let c = chan()  spawn espera(c) }) }\n\
         fn test_mae() { for i in 0..3 { spawn dentro(i) } }\n\
         fn test_falha() { for _i in 0..8 { spawn parte() } }\n\
         fn test_ok() { let c = chan()  spawn espera(c)  c <- 1 }\n";
@@ -293,7 +293,7 @@ fn as_tarefas_sao_do_seu_teste_tambem_com_procs() {
 
 #[test]
 fn zero_testes_e_erro_menos_com_allow_empty() {
-    let vazio = "fn soma(a, b) { return a + b }\n";
+    let vazio = "fn soma(a: int, b: int) -> int { return a + b }\n";
     reprova("vazio.az", vazio, &["no tests found"]);
     let p = scratch("vazio.az", vazio);
     let (out, text) = ayize(&["test", "--allow-empty"], &p, "threads");

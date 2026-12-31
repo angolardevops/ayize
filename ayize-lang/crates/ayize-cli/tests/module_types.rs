@@ -66,7 +66,7 @@ fn com_um_so_tipo_na_mensagem_basta_o_nome() {
 #[test]
 fn um_enum_de_outro_modulo_nao_e_o_do_programa() {
     let (code, out) = run("enum", &[
-        ("main.az", "import lib\nenum Cor { Lisa }\nfn f(c: Cor) => 1\nfn main() {\n    print(f(Lisa))\n    print(f(lib.lisa()))\n}\n"),
+        ("main.az", "import lib\nenum Cor { Lisa }\nfn f(c: Cor) -> int => 1\nfn main() {\n    print(f(Lisa))\n    print(f(lib.lisa()))\n}\n"),
         ("lib.az", "enum Cor { Lisa }\nfn lisa() -> Cor => Lisa\n"),
     ]);
     assert_ne!(code, 0, "{out}");
@@ -85,8 +85,8 @@ fn um_ficheiro_importado_com_dois_nomes_tem_um_so_tipo() {
 }
 
 const LIB: &str = "struct P { x: int }\nstruct Conta { dono: string, _saldo: int }\nenum Cor { Verde, Tom(int) }\n\
-    enum Ok2 { Ok(int) }\nfn conta() => Conta { dono: \"Ana\", _saldo: 1 }\nfn p() => P { x: 1 }\n\
-    fn tom(n) => Tom(n)\nfn eh_tom(c) => match c { Tom(_) => true, _ => false }\n";
+    enum Ok2 { Ok(int) }\nfn conta() -> Conta => Conta { dono: \"Ana\", _saldo: 1 }\nfn p() -> P => P { x: 1 }\n\
+    fn tom(n: int) -> Cor => Tom(n)\nfn eh_tom(c: dyn) -> bool => match c { Tom(_) => true, _ => false }\n";
 
 fn with_lib(name: &str, decls: &str, body: &str) -> (i32, String) {
     let main = format!("import lib\n{decls}\nfn main() {{\n    {body}\n}}\n");
@@ -118,7 +118,7 @@ fn um_campo_privado_do_programa_usa_se_no_programa() {
 
 #[test]
 fn as_anotacoes_com_prefixo_verificam_se_ao_correr() {
-    let (code, out) = with_lib("anota", "fn f(c: lib.Cor) => 1", "print(f(lib.p()))");
+    let (code, out) = with_lib("anota", "fn f(c: lib.Cor) -> int => 1", "print(f(lib.p()))");
     assert_ne!(code, 0, "{out}");
     assert!(out.contains("[E0554] `f`: parameter `c` expects lib.Cor, got struct lib.P"), "{out}");
     let (code, out) = with_lib("campo", "", "let x: dyn = \"a\"\n    print(lib.P { x: x })");
@@ -136,8 +136,8 @@ fn a_variante_sem_prefixo_num_modulo_e_a_do_modulo() {
 /// Nos workers os padrões resolvem-se com os nomes do módulo de cada função.
 #[test]
 fn nos_workers_os_nomes_querem_dizer_o_mesmo() {
-    let decls = "import parallel\nenum Meu { Tom(int) }\nfn minha(c) => match c { Tom(_) => 1, lib.Tom(_) => 2, _ => 3 }";
-    let body = "let xs = [Tom(1), lib.Tom(1), lib.Verde]\n    \
+    let decls = "import parallel\nenum Meu { Tom(int) }\nfn minha(c: dyn) -> int => match c { Tom(_) => 1, lib.Tom(_) => 2, _ => 3 }";
+    let body = "let xs: list<dyn> = [Tom(1), lib.Tom(1), lib.Verde]\n    \
         print(parallel.map(xs, minha), parallel.map(xs, lib.eh_tom), parallel.map(xs, fn(c) => minha(c) * 10))";
     let (code, out) = with_lib("workers", decls, body);
     assert_eq!((code, out.trim()), (0, "[1, 2, 3] [false, true, false] [10, 20, 30]"));

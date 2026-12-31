@@ -3,6 +3,7 @@
 // módulo que os define, os callbacks podem mutar a lista sem pânico, e a atribuição
 // composta não perde escritas. (Os casos de ERRO — E0554/E0555/E0556/E0557 — estão nos
 // testes unitários de ayize-interp: a suite exige programas que terminem com sucesso.)
+import opt
 import conformod
 
 contract Area { fn area(self) -> int }
@@ -21,7 +22,7 @@ fn main() {
     // contrato: um struct que o implementa é aceite
     print(total(Rect { w: 6, h: 7 }))
     // int alarga para float nos parâmetros anotados
-    print(media(1, 2))
+    print(media(1.0, 2.0))
     print(talvez(0))
     print(talvez(5))
 
@@ -40,6 +41,6 @@ fn main() {
 
     // atribuição composta: o RHS remove a chave → a escrita é re-inserida
     let m = {"a": 1}
-    m["a"] += m.remove("a")
+    m["a"] += opt.unwrap_or(m.remove("a"), 0)
     print(m)
 }

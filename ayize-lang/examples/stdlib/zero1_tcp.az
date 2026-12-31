@@ -11,8 +11,10 @@
 import dist
 import os
 
-fn run() {
-    let rank = os.env("RANK").to_int()?
+fn run() -> Result<int, dyn> {
+    let quem = os.env("RANK")
+    if quem == nil { return Err("falta a variável RANK") }
+    let rank = quem.to_int()?
     let world = 2
     let t = dist.tcp(rank, world, "127.0.0.1:17950")
 

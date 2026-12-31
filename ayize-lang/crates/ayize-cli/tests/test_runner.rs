@@ -47,7 +47,7 @@ fn sem_tempos_tira_o_tempo_e_nao_a_linha() {
 
 const SPAWN_DENTRO_DE_DESCRIBE: &str = r#"import test
 
-fn worker(done) {
+fn worker(done: chan<int>) {
     test.describe("na tarefa", fn() {
         test.it("antes de ceder", fn() { test.expect(1).to_equal(1) })
         let c = chan(1)
@@ -118,7 +118,7 @@ fn err_propagado_ate_ao_topo_faz_falhar_o_teste() {
     // (nome do ficheiro, fonte, o `Err` esperado): um por ficheiro, para que cada
     // caminho tenha de dar exit != 0 sozinho.
     let casos = [
-        ("err_fn.az", r#"fn test_err() { let _x = Err("no-fn")?  assert(true) }"#, "no-fn"),
+        ("err_fn.az", r#"fn test_err() -> Result<(), string> { let _x = Err("no-fn")?  assert(true) return Ok() }"#, "no-fn"),
         ("err_it.az", "import test\ntest.it(\"t\", fn() { let _x = Err(\"no-it\")? })", "no-it"),
         ("err_e2e.az", "import e2e\ne2e.it(\"t\", fn() { let _x = Err(\"no-e2e\")? })", "no-e2e"),
         ("err_describe.az", "import test\ntest.describe(\"d\", fn() { let _x = Err(\"no-describe\")? })", "no-describe"),
@@ -146,7 +146,7 @@ fn err_tratado_nao_faz_falhar_o_teste() {
 
 #[test]
 fn err_propagado_faz_falhar_o_bench() {
-    let p = scratch("err_bench.az", r#"fn bench_err() { let _x = Err("no-bench")? }"#);
+    let p = scratch("err_bench.az", r#"fn bench_err() -> Result<(), string> { let _x = Err("no-bench")? return Ok() }"#);
     let out = Command::new(env!("CARGO_BIN_EXE_ayize")).arg("bench").arg(&p).output().expect("launch ayize");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!out.status.success(), "esperava exit != 0:\n{text}");
@@ -232,12 +232,12 @@ fn suites_dentro_da_main_nao_desaparecem_em_silencio() {
 fn sem_argumentos_descobre_src_e_tests() {
     let p = Project::new("descobre", "", &[
         ("src/main.az", "fn main() { print(\"MAIN CORREU\") }\nfn test_main() { assert(true) }\n"),
-        ("src/util.az", "struct P { x: int }\nfn dobro(n) { return P { x: n * 2 }.x }\nfn test_util() { assert(dobro(1) == 2) }\n"),
+        ("src/util.az", "struct P { x: int }\nfn dobro(n: int) -> int { return P { x: n * 2 }.x }\nfn test_util() { assert(dobro(1) == 2) }\n"),
         ("src/sub/fundo.az", "fn test_fundo() { assert(true) }\n"),
         // o mesmo nome de tipo noutro ficheiro, com outros campos: cada ficheiro tem o seu ambiente.
         ("tests/u.az", "import util\nstruct P { y: string }\nfn test_import() { assert(util.dobro(2) == 4 && P { y: \"a\" }.y == \"a\") }\n"),
         ("tests/suite.az", "import test\nimport ajuda\ntest.describe(\"s\", fn() { test.it(\"i\", fn() { ajuda.igual(1, 1) }) })\n"),
-        ("tests/ajuda.az", "import test\nfn igual(a, b) { test.expect(a).to_equal(b) }\n"),
+        ("tests/ajuda.az", "import test\nfn igual(a: dyn, b: dyn) { test.expect(a).to_equal(b) }\n"),
         ("vendor/x/src/x.az", "fn test_vendor() { assert(false) }\n"),
         ("tests/.oculto/x.az", "fn test_oculto() { assert(false) }\n"),
     ]);
@@ -319,7 +319,7 @@ fn publish_aceita_um_pacote_sem_testes() {
         eprintln!("(sem git no PATH — teste saltado)");
         return;
     }
-    let p = Project::new("semtestes", "lib = \"src/p.az\"\n", &[(".gitignore", ".home/\n"), ("src/p.az", "fn f() { return 1 }\n")]);
+    let p = Project::new("semtestes", "lib = \"src/p.az\"\n", &[(".gitignore", ".home/\n"), ("src/p.az", "fn f() -> int { return 1 }\n")]);
     p.git(&["init", "-q"]);
     p.git(&["config", "user.name", "t"]);
     p.git(&["config", "user.email", "t@example.invalid"]);
@@ -335,7 +335,7 @@ fn resolve_as_dependencias_num_clone_limpo() {
     let p = Project::new("deps", "[dependencies]\nlib = { path = \"libs/lib\" }\n", &[
         ("src/main.az", "import lib\nfn main() {}\nfn test_lib() { assert(lib.v() == 1) }\n"),
         ("libs/lib/Ayize.toml", "[package]\nname = \"lib\"\nlib = \"src/lib.az\"\n"),
-        ("libs/lib/src/lib.az", "fn v() { return 1 }\n"),
+        ("libs/lib/src/lib.az", "fn v() -> int { return 1 }\n"),
     ]);
     let (ok, text) = p.run("", &["test"]);
     assert!(ok && text.contains("1 passed"), "{text}");
@@ -364,7 +364,7 @@ fn publish_recusa_o_que_a_tag_nao_cumpriria() {
         assert!(!p.0.join(".git/refs/tags/v0.1.0").exists(), "criou a tag");
     };
     recusa(&["publish"], "package has 1 error(s)");
-    p.write("src/p.az", "fn f() { return 1 }\n");
+    p.write("src/p.az", "fn f() -> int { return 1 }\n");
     p.write("tests/t.az", "import p\nfn test_f() { assert(p.f() == 2) }\n");
     commit();
     recusa(&["publish"], "tests failing");

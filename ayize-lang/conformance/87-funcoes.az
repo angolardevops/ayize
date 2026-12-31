@@ -4,19 +4,19 @@ struct Ponto { x: int, y: int }
 impl Ponto {
     fn norma(self) -> int => self.x + self.y
     fn mais(self, n: int) -> Ponto { Ponto { x: self.x + n, y: self.y + n } }
-    fn quem(self) { return self }
+    fn quem(self) -> Ponto { return self }
     @property fn dobro(self) -> int => self.x * 2
 }
 
 struct Botao { ao_clicar: fn() -> string }
-impl Botao { fn ao_clicar(_self) { return "método" } }
+impl Botao { fn ao_clicar(_self) -> string { return "método" } }
 
 struct Vazio {}
 impl Vazio { fn nome(_self) -> string => "vazio" }
 
 // ── forma curta ──
 fn mais_um(x: int) -> int => x + 1
-fn curta(x) => [x, x]
+fn curta(x: int) -> list<int> => [x, x]
 fn soma((a, b): (int, int)) -> int => a + b
 
 // ── o valor de um corpo ──
@@ -38,7 +38,7 @@ fn com_defer(xs: [int]) -> int {
     defer xs.push(9)
     xs.len()
 }
-fn sem_valor(xs) { xs.push(1) }
+fn sem_valor(xs: list<int>) { xs.push(1) }
 
 // ── `fn` local ──
 fn total(xs: [int]) -> int {
@@ -48,7 +48,7 @@ fn total(xs: [int]) -> int {
     }
     passo(xs, 0)
 }
-fn contador(de: int) {
+fn contador(de: int) -> fn(int) -> list<int> {
     fn abaixo(n: int) -> [int] {
         if n == 0 { return [de] }
         // a recursão a partir de outra closure
@@ -56,7 +56,7 @@ fn contador(de: int) {
     }
     return abaixo
 }
-fn generica(xs) {
+fn generica(xs: list<dyn>) -> list<(dyn, dyn)> {
     fn par<T>(a: T, b: T) -> (T, T) => (a, b)
     return [par(x, x) for x in xs]
 }
@@ -78,10 +78,11 @@ fn main() {
     print(eu(1))
 
     // lambdas com chavetas
+    let nada: ?int = nil
     let dobra = fn(x) { let d = x * 2  d }
     print(dobra(4), [1, 2].map(fn(x) { x + 1 }))
-    print([1, 2, 3].map(fn(x) { if x > 1 { if let v = nil { v } else { x } } else { 0 } }))
-    let r = if true { if let v = xs { v.len() } else { 0 } } else { -1 }
+    print([1, 2, 3].map(fn(x) { if x > 1 { if let v = nada { v } else { x } } else { 0 } }))
+    let r: dyn = if true { if let v = xs { v.len() } else { 0 } } else { -1 }
     print(r)
 
     // métodos

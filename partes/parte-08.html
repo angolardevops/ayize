@@ -203,13 +203,13 @@ type Account {
     balance: int
 
     /// Deposita um valor e devolve o novo saldo.
-    fn deposit(self, amount) {
+    fn deposit(self, amount: int) -&gt; int {
         self.balance = self.balance + amount   // mutação de campo
         return self.balance
     }
 }
 
-fn main() {
+fn main() -&gt; int {
     let a = Account { owner: "Ana", balance: 100 }
     a.deposit(50)
     return a.deposit(25)   // → Int(175)
@@ -643,15 +643,15 @@ error running 'trace.az': [E0501] division by zero: 10 / 0
                   <a href="../ayize-lang/examples/result.az" target="_blank"><code>examples/result.az</code></a>.</p>
                   <div class="code-block">
                     <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">result.az — Ok/Err + ? (saída real)</span></div>
-<pre><code class="language-ayize">fn parse_port(s) {
+<pre><code class="language-ayize">fn parse_port(s: int) -&gt; Result&lt;int, string&gt; {
     if s &lt; 0 { return Err("porta negativa") }
     return Ok(s)
 }
-fn setup(p) {
+fn setup(p: int) -&gt; Result&lt;int, string&gt; {
     let port = parse_port(p)?     // propaga Err se falhar
     return Ok(port + 1)
 }
-fn main() { return unwrap_or(setup(8080), 0 - 1) }   // → Int(8081)
+fn main() -&gt; int { return unwrap_or(setup(8080), 0 - 1) }   // → Int(8081)
 //          setup(0 - 8080)  →  Err("porta negativa")  →  unwrap_or → -1</code></pre>
                   </div>
                 </div>

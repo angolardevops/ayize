@@ -4,8 +4,8 @@ fn main() {
     let a = []
     let b = []
     for i in 0..n * n {
-        a.push((i % 13) * 1.0)
-        b.push((i % 7) * 1.0)
+        a.push(float((i % 13)) * 1.0)
+        b.push(float((i % 7)) * 1.0)
     }
     let c = []
     for _i in 0..n * n { c.push(0.0) }

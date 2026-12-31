@@ -5,6 +5,6 @@ fn main() {
     let z = math.nan
     print(z == z, z != z, z <= z, z >= z, z < z, z > z)
     print(math.is_nan(z))
-    print(1.0 / 0.0, -(1.0 / 0.0), 1 / 0.0, 1.0 / 0)
+    print(1.0 / 0.0, -(1.0 / 0.0), 1.0 / 0.0, 1.0 / 0.0)
     print(math.is_nan(0.0 / 0.0))
 }

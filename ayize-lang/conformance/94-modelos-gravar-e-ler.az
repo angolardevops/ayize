@@ -42,9 +42,9 @@ fn copy(a: Persistent, b: Persistent, path: string) -> Result<(), string> {
     return b.load(path)
 }
 
-fn vector(m: Embedder) { return embed m on [1, 2, 3] }
+fn vector(m: Embedder) -> list<float> { return embed m on [1, 2, 3] }
 
-fn fails(f) {
+fn fails(f: fn() -> dyn) {
     match task.guard(f) {
         Ok(Err(e)) => print("Err", e),
         Ok(v) => print("ok", v),
@@ -135,7 +135,7 @@ fn main() {
     let r = one.train(ids, TrainConfig { steps: 5, lr: 0.02 })
     let s = train two { data: ids, steps: 5, lr: 0.02 }
     print(r == s, r.steps, vector(one) == vector(two))
-    let any = [one, ids]
+    let any: list<dyn> = [one, ids]
     fails(fn() => any[0].train(ids, 5, 0.02))
     fails(fn() => any[0].train(ids, TrainConfig { steps: 5 }, seed: 1))
 

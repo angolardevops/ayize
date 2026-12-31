@@ -6,12 +6,12 @@
 // Corre com:  ayize run examples/stdlib/concurrency.az
 
 // ── 1. ping: uma goroutine envia, a main recebe ──────────────────────────────
-fn responde(c) {
+fn responde(c: chan<int>) {
     c <- 42
 }
 
 // ── 2. produtor → consumidor com canal com buffer ────────────────────────────
-fn produtor(c, n) {
+fn produtor(c: chan<int>, n: int) {
     for i in 0..n {
         c <- i * i          // 0, 1, 4, 9, ...
     }
@@ -19,7 +19,7 @@ fn produtor(c, n) {
 }
 
 // ── 3. worker pool: vários workers consomem do mesmo canal de trabalho ────────
-fn worker(jobs, results) {
+fn worker(jobs: chan<int>, results: chan<int>) {
     loop {
         let j = <- jobs
         if j == nil { return }   // canal de trabalho fechado → termina
@@ -57,7 +57,7 @@ fn main() {
     //    fonte). Com `default`, não bloqueia — útil para sondar sem esperar.
     let r = chan(1)
     spawn responde(r)                            // envia 42 (de cima)
-    let pronto = chan(1)
+    let pronto: chan<int> = chan(1)
     select {
         case v = <- r:      { print("select recebeu ${v}") }   // este
         case x = <- pronto: { print("nunca: ${x}") }

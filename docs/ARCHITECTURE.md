@@ -18,8 +18,8 @@ mantém** — e é honesto sobre a fronteira entre o que está implementado e o 
 2. **Erros como valores.** Não há exceções. As funções devolvem `Result` (valor) com um
    código `E0xxx` (ver `ERRORS.md`); o operador `?` propaga. Nada falha em silêncio — uma
    loss `NaN`/`Inf`, um shape inválido ou um overflow são **erros**, não corrupção.
-3. **Tipagem gradual.** As anotações são opcionais; o `ayize-typeck` verifica o que está
-   anotado e trata o resto como `dyn`. A correção de runtime nunca depende do typechecker.
+3. **Tipagem estática com inferência.** As assinaturas são escritas e o resto deduz-se. O que é `dyn`
+   verifica-se em execução, por isso a correção de runtime nunca depende do typechecker.
 4. **Correção verificável.** O autograd é *gradient-checked* contra diferenças finitas; o
    treino reproduz a curva de loss byte-a-byte com *seed* fixa; os parsers de input hostil
    têm testes de *fuzz* (sem pânico) e limites de profundidade/alocação.
@@ -33,7 +33,7 @@ mantém** — e é honesto sobre a fronteira entre o que está implementado e o 
 ayize-lexer   → tokens (logos)
 ayize-parser  → AST (Pratt parser; expr.rs/stmt.rs/ast.rs)
 ayize-sema    → resolução de nomes/escopos (resolver.rs)
-ayize-typeck  → tipos graduais (check.rs/infer.rs/program.rs)
+ayize-typeck  → tipos (check.rs/infer.rs/program.rs)
 ayize-interp  → o motor de bytecode (vm/), operações (eval.rs), valores (value.rs),
                 a cola da stdlib (modules.rs), concorrência (conc.rs/sched.rs)
 ayize-stdlib  → a biblioteca padrão (~45 módulos Rust, sem deps)
@@ -54,7 +54,7 @@ resolução do `sema` e os tipos do `typeck`, e expõe a `stdlib` via `modules.r
 ## 3. Pipeline de execução
 
 ```
-source (.az) → tokenize → parse → resolve (sema) → typecheck (gradual) → eval (tree-walk)
+source (.az) → tokenize → parse → resolve (sema) → typecheck → eval (tree-walk)
 ```
 
 O interpretador compila cada função para bytecode na primeira chamada (`vm/`). É determinístico e
@@ -79,7 +79,7 @@ a base partilhada pelos três backends — nenhum deles toca no frontend.
 ```
 
 - **Frontend** (`ayize-lexer` → `ayize-parser` → `ayize-sema` → `ayize-typeck`): produz uma
-  AST resolvida e (gradualmente) tipada. É **independente de backend** — não conhece nem o
+  AST resolvida e tipada. É **independente de backend** — não conhece nem o
   interpretador nem o LLVM. É a única camada que reporta erros de sintaxe/nome/tipo.
 
 - **IR** (`ayize-compiler`: `ir.rs` + `lower.rs`): uma IR própria em **SSA** (cada instrução
@@ -131,10 +131,10 @@ o exemplo: foi promovido de `Object` a variante).
 
 ## 5. Sistema de tipos (`ayize-typeck`)
 
-Gradual. `Type` (sintaxe) → `Ty` (interno). Conhece os primitivos (`int`/`float`/`bool`/
+`Type` (sintaxe) → `Ty` (interno). Conhece os primitivos (`int`/`float`/`bool`/
 `string`/`char`), `list<T>`, `set<T>` (tratado como `dyn`), `tensor<T>[dims]`, `chan<T>`,
-`?T` (optional) e `dyn`. O `Ty::Dyn` unifica com qualquer coisa — é o que torna a tipagem
-gradual: sem anotação, não há erro estático.
+`?T` (optional) e `dyn`. O `Ty::Dyn` unifica com qualquer coisa: é o
+`dyn` escrito no programa, e também um tipo que a inferência não descobriu.
 
 ## 6. Modelo de erros
 

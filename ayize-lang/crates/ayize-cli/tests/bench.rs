@@ -80,10 +80,10 @@ fn mede_em_varios_processos_e_grava_o_json() {
 fn um_resultado_que_ninguem_usa_e_calculado() {
     let d = Dir::new("keep");
     d.write(
-        r#"fn faz(n) { return "k" + str(n) }
+        r#"fn faz(n: int) -> string { return "k" + str(n) }
 fn bench_chamada() { faz(3) }
 fn bench_variavel() { let _x = "k" + str(3) }
-fn bench_devolve() { return "k" + str(3) }
+fn bench_devolve() -> string { return "k" + str(3) }
 fn bench_vazio() { }"#,
     );
     let o = d.quick(&["--out", "r.json"]);
@@ -104,8 +104,8 @@ fn bench_vazio() { }"#,
 fn tamanhos_setup_e_crescimento() {
     let d = Dir::new("sizes");
     d.write(
-        r#"fn setup_soma(n) { return (0..n).map(fn(i) => i) }
-fn bench_soma(xs) { let mut s = 0  for x in xs { s += x } }
+        r#"fn setup_soma(n: int) -> list<int> { return (0..n).map(fn(i) => i) }
+fn bench_soma(xs: list<int>) { let mut s = 0  for x in xs { s += x } }
 fn bench_n(n: int) { let mut s = 0  for i in 0..n { s += i } }"#,
     );
     let o = d.quick(&["--sizes", "100,3000", "--out", "r.json"]);
@@ -127,8 +127,8 @@ fn bench_n(n: int) { let mut s = 0  for i in 0..n { s += i } }"#,
 fn assinaturas_que_nao_se_podem_medir_dizem_porque() {
     let d = Dir::new("sig");
     d.write(
-        "fn setup_a(n) { return [n] }\nfn bench_a() { }\nfn bench_b(x, y) { }\n\
-         fn setup_c(n) { return [n] }\nfn bench_c(xs) { xs.push(1) }\nfn bench_ok() { }",
+        "fn setup_a(n: int) -> list<int> { return [n] }\nfn bench_a() { }\nfn bench_b(x: int, y: int) { }\n\
+         fn setup_c(n: int) -> list<int> { return [n] }\nfn bench_c(xs: list<int>) { xs.push(1) }\nfn bench_ok() { }",
     );
     let o = d.quick(&["--sizes", "2"]);
     let text = stdout(&o);

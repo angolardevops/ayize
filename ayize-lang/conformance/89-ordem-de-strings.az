@@ -38,6 +38,6 @@ fn main() {
     print(ys)
 
     // Com um tipo que só se sabe ao correr.
-    let mistura = ["b", 1, "a"]
+    let mistura: list<dyn> = ["b", 1, "a"]
     print(mistura[2] < mistura[0])
 }

@@ -8,6 +8,6 @@ fn main() {
     let mut s = 0
     for i in 0..100 { s += i }
     print(s)
-    let d = chan()
+    let d: chan<int> = chan()
     let _x = <- d
 }

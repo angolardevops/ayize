@@ -66,19 +66,19 @@ fn main() {
     print(lentos)
 
     // ── func.compose: ordem matemática, a última aplica-se primeiro ──
-    let inc = fn(x) => x + 1
-    let dobro = fn(x) => x * 2
+    let inc = fn(x: int) => x + 1
+    let dobro = fn(x: int) => x * 2
     let f = func.compose(inc, dobro)   // inc(dobro(x))
     let g = func.compose(dobro, inc)   // dobro(inc(x))
     print(f(5), g(5), 5 |> f)
-    let norm = func.compose(fn(s) => s.lower(), fn(s) => s.trim())
+    let norm = func.compose(fn(s: string) => s.lower(), fn(s: string) => s.trim())
     print(["  Ana ", "RUI"].map(norm))
 
     // ── func.partial: fixa argumentos (posicionais e nomeados) ──
-    let mult = fn(a, b) => a * b
+    let mult = fn(a: int, b: int) => a * b
     let vezes10 = func.partial(mult, 10)
     print([1, 2, 3].map(vezes10))
-    let fmt = fn(valor, unidade, casas) => "${valor} ${unidade} (${casas})"
+    let fmt = fn(valor: int, unidade: string, casas: int) => "${valor} ${unidade} (${casas})"
     let kg = func.partial(fmt, unidade: "kg")
     print(kg(3, casas: 1), kg(valor: 7, casas: 2))
     let kg2 = func.partial(fmt, unidade: "kg", casas: 0)

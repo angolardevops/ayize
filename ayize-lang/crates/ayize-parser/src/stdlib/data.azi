@@ -168,7 +168,7 @@ type Frame
 @pure fn group_by(keys: string | list<string>, aggs: map<string, dyn>) -> Frame
 @pure fn join(other: Frame, on: string, how?: string) -> Frame
 @pure fn sort(by: string, desc?: bool) -> Frame
-@pure fn fill_null(value: float | string | bool | Timestamp | ()) -> Frame
+@pure fn fill_null(value: int | float | string | bool | Timestamp | ()) -> Frame
 @pure fn drop_null() -> Frame
 @impure fn write_parquet(path: string)
 @pure fn with_column(name: string, values: Column | list<dyn>) -> Frame
@@ -205,7 +205,7 @@ fn group_by(keys: string | list<string>, aggs: map<string, dyn>) -> Lazy
 fn sort(by: string, desc?: bool) -> Lazy
 fn head(n?: int) -> Lazy
 fn drop_null() -> Lazy
-fn fill_null(value: float | string | bool | Timestamp | ()) -> Lazy
+fn fill_null(value: int | float | string | bool | Timestamp | ()) -> Lazy
 fn rename(from: string, to: string) -> Lazy
 fn with_column(name: string, values: LazyColumn) -> Lazy
 fn melt(keep: list<string>, names: string, values: string) -> Lazy
@@ -220,7 +220,7 @@ type Column
 @pure fn unique() -> Column
 @pure fn value_counts() -> Frame
 @pure fn is_null() -> Column
-@pure fn fill_null(value: float | string | bool | Timestamp | ()) -> Column
+@pure fn fill_null(value: int | float | string | bool | Timestamp | ()) -> Column
 @pure named fn cast(dtype: string, strict?: bool, format?: string) -> Column
 @pure fn contains(text: string) -> Column
 @pure fn lower() -> Column
@@ -264,7 +264,7 @@ type Column
 // `lz["coluna"]`: uma expressão, avaliada no `collect()`.
 @impure type LazyColumn
 fn is_null() -> LazyColumn
-fn fill_null(value: float | string | bool | Timestamp | ()) -> LazyColumn
+fn fill_null(value: int | float | string | bool | Timestamp | ()) -> LazyColumn
 named fn cast(dtype: string, strict?: bool, format?: string) -> LazyColumn
 fn contains(text: string) -> LazyColumn
 fn lower() -> LazyColumn

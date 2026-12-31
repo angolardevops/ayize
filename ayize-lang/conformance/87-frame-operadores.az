@@ -8,7 +8,7 @@ fn main() {
     // Contas: dois `int` dão `int`, menos na divisão. O escalar pode estar de qualquer lado.
     print((qtd * 2).to_list(), (qtd / 2).to_list(), (10 - qtd).to_list(), (-qtd).to_list())
     print((qtd * df["preco"]).to_list())
-    print((qtd - qtd.mean()).to_list())
+    if let media = qtd.mean() { print((qtd - media).to_list()) }
 
     // Máscaras: `&`, `|` e `!`, com cada comparação entre parênteses.
     print(df.filter((qtd > 5) & (df["loja"] == "A")))
@@ -38,6 +38,6 @@ fn main() {
     print(df.filter(acima(qtd, 5)).nrows(), acima(9, 5))
 }
 
-fn acima(x, limite) {
+fn acima(x: dyn, limite: int) -> dyn {
     return x > limite
 }

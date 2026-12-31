@@ -5,7 +5,7 @@ import toml
 import yaml
 import task
 
-fn falha(f) {
+fn falha(f: fn() -> string) {
     match task.guard(f) {
         Ok(v) => print("não falhou: ${v}"),
         Err(e) => print(str(e).split("\n")[0]),

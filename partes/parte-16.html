@@ -157,10 +157,10 @@ model.load("modelo.safetensors")     // restaura para inferência/continuação
 <pre><code class="language-python">import gguf
 
 fn main() {
-    let info = gguf.info("modelo.gguf")
+    let info = gguf.info("modelo.gguf")?
     let ts = info["tensors"]
     print(ts)        // [{name: w, shape: [2, 2], dtype: f32}, ...]
-    let w = gguf.load("modelo.gguf", "w")   // F32/F16/Q8_0..Q5_1 -> Tensor
+    let w = gguf.load("modelo.gguf", "w")?   // F32/F16/Q8_0..Q5_1 -> Tensor
     print(w.shape())
 }</code></pre>
         </div>

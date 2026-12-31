@@ -13,7 +13,7 @@ import http
 import json
 import net
 
-fn gerar(req, pedidos) {
+fn gerar(req: map<string, dyn>, pedidos: chan<(dyn, chan<dyn>)>) -> dyn {
     if req["method"] != "POST" || req["path"] != "/generate" {
         return {"status": 404, "body": {"error": "not found"}}
     }
@@ -29,15 +29,17 @@ fn gerar(req, pedidos) {
     }
 }
 
-fn servir(listener, pedidos) {
+fn servir(listener: TcpListener, pedidos: chan<dyn>) -> Result<(), string> {
     http.serve(listener, gerar, {"args": [pedidos]})?
+    return Ok()
 }
 
-fn cliente(addr, fim) {
+fn cliente(addr: string, fim: chan<dyn>) -> Result<(), string> {
     // o `http.post` recusa endereços internos, a menos que se autorizem.
     let opts = {"allow_hosts": ["127.0.0.1"]}
     let r = http.post("http://${addr}/generate", json.to_string({"tokens": [0, 1, 2]}), opts)?
     fim <- r["body"]
+    return Ok()
 }
 
 fn main() {

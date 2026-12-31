@@ -2,7 +2,7 @@ struct Node { next: any  v: int }
 fn main() {
     let mut i = 0
     while i < 400000 {
-        let xs = [1, 2, 3, i]
+        let xs: list<dyn> = [1, 2, 3, i]
         xs.push(xs)
         i = i + 1
     }

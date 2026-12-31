@@ -1,4 +1,4 @@
-fn w(c) { c <- 1 }
+fn w(c: chan<int>) { c <- 1 }
 fn main() {
     let c = chan(100)
     let mut s = 0

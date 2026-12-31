@@ -28,7 +28,8 @@ impl Linear {
         }
         // Every step uses all the data, so one epoch is one step.
         let steps = if config.steps != nil { config.steps } else { config.epochs }
-        let rate = if config.lr != nil { config.lr } else { 0.1 }
+        let lr = config.lr
+        let rate = if lr != nil { lr } else { 0.1 }
         let y = linalg.matrix(data.len(), 1, data.map(fn(d) => d[1]))?
         let opt = nn.adam(nn.params(self), rate)
         let losses = []

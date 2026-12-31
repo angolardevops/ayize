@@ -24,7 +24,7 @@ fn number(report: &str, after: &str) -> f64 {
 
 #[test]
 fn separa_o_arranque_da_execucao_e_conta_o_colector() {
-    let src = "import time\nfn main() {\n    for _ in 0..5000 {\n        let xs = []\n        xs.push(xs)\n    }\n    time.sleep(0.3)\n    print(\"fim\")\n}\n";
+    let src = "import time\nfn main() {\n    for _ in 0..5000 {\n        let xs: list<dyn> = []\n        xs.push(xs)\n    }\n    time.sleep(0.3)\n    print(\"fim\")\n}\n";
     let o = run("partes", src, &["--time"]);
     let r = stderr(&o);
     assert!(o.status.success(), "{r}");

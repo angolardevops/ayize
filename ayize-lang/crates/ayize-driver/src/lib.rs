@@ -288,12 +288,12 @@ fn analyse_inner(src: &str, path: Option<&std::path::Path>, imports: bool) -> Re
     // Conformâncias declaradas (`type T : Contract`): contrato existe + é satisfeito.
     diags.extend(ayize_sema::check_contracts(prog, &imported));
     diags.extend(ayize_sema::check_generics(prog, &imported));
+    diags.extend(ayize_sema::check_signatures(prog));
     let names = ayize_sema::check_type_names(prog, &imported);
-    // Verificação de tipos (H4): gradual — só mismatches demonstráveis (1 + "x",
-    // let t: int = nil). Identificadores são `Dyn`, por isso código dinâmico passa.
+    // Um tipo que não se consegue saber passa aqui, e é o runtime que o confere.
     // O span do TypeDiag (statement onde o mismatch foi provado) segue intacto:
     // `error_span` degrada honestamente para "sem posição" se não houver span real.
-    // Os `W…` do typeck (W0024, AEP-0039 F1) são avisos: não bloqueiam o `run`.
+    // Os `W…` do typeck são avisos: não bloqueiam o `run`.
     let (type_diags, strs) = ayize_typeck::check_program_with_receivers(prog);
     for td in type_diags {
         diags.push(match (&td.span, td.is_warning()) {
@@ -331,6 +331,13 @@ fn analyse_inner(src: &str, path: Option<&std::path::Path>, imports: bool) -> Re
         diags.extend(purity(&sources));
     }
     Ok(diags)
+}
+
+/// Os erros de assinatura (E0626) de uma entrada do REPL. Vazio quando ela não parseia: quem a avalia
+/// mostra esse erro.
+pub fn signature_errors(src: &str) -> Vec<Diagnostic> {
+    let Ok(toks) = ayize_lexer::tokenize(src) else { return Vec::new() };
+    Parser::new(toks).parse_script().map(|p| ayize_sema::check_signatures(&p)).unwrap_or_default()
 }
 
 /// Para cada `type`, lista os contratos que satisfaz **estruturalmente** (mesmo sem
@@ -545,7 +552,7 @@ mod tests {
         // import de um ficheiro inexistente → erro claro E0426.
         std::fs::write(
             dir.join("bad.az"),
-            "import naoexiste\nfn main() { return 0 }\n",
+            "import naoexiste\nfn main() -> int { return 0 }\n",
         )
         .unwrap();
         let err = run_file_display(dir.join("bad.az").to_str().unwrap()).unwrap_err();
@@ -723,14 +730,14 @@ mod tests {
     fn shape_check_exigivel_em_assinaturas() {
         // O diferencial LLM: com shapes ANOTADAS, um matmul incompatível falha em
         // COMPILE TIME (analyse), não só em runtime.
-        let bad = "fn f(a: tensor<f32>[2, 3], b: tensor<f32>[4, 5]) -> tensor<f32>[2, 5] { return a @ b }\nfn main() { return 0 }";
+        let bad = "fn f(a: tensor<f32>[2, 3], b: tensor<f32>[4, 5]) -> tensor<f32>[2, 5] { return a @ b }\nfn main() -> int { return 0 }";
         let diags = analyse(bad).unwrap();
         assert!(
             diags.iter().any(|d| d.code == "E0513"),
             "esperava E0513, veio: {diags:?}"
         );
         // shapes compatíveis → sem erros
-        let good = "fn f(a: tensor<f32>[2, 3], b: tensor<f32>[3, 5]) -> tensor<f32>[2, 5] { return a @ b }\nfn main() { return 0 }";
+        let good = "fn f(a: tensor<f32>[2, 3], b: tensor<f32>[3, 5]) -> tensor<f32>[2, 5] { return a @ b }\nfn main() -> int { return 0 }";
         assert!(
             analyse(good).unwrap().iter().all(|d| !d.is_error()),
             "não devia ter erros"
@@ -1065,7 +1072,7 @@ mod tests {
 
     #[test]
     fn import_de_modulo_desconhecido_e_erro() {
-        let src = "import inexistente\nfn main() { return 0 }";
+        let src = "import inexistente\nfn main() -> int { return 0 }";
         let err = run_str(src).unwrap_err();
         assert!(err.contains("E0426"), "veio: {err}");
         assert!(err.contains("inexistente"));
@@ -1260,7 +1267,7 @@ fn main() {
 
     #[test]
     fn docs_extrai_outline_com_doc_comments() {
-        let src = "/// Soma a e b.\nfn add(a, b) { return a + b }\nfn main() { return 0 }";
+        let src = "/// Soma a e b.\nfn add(a, b) { return a + b }\nfn main() -> int { return 0 }";
         let outline = docs(src).unwrap();
         assert_eq!(outline.len(), 2);
         assert_eq!(outline[0].name, "add");
@@ -1285,7 +1292,7 @@ fn main() {
 
     #[test]
     fn programa_limpo_nao_tem_diagnosticos() {
-        let src = "fn add(a, b) { return a + b } fn main() { return add(1, 2) }";
+        let src = "fn add(a: int, b: int) -> int { return a + b } fn main() -> int { return add(1, 2) }";
         assert!(analyse(src).unwrap().is_empty());
     }
 
@@ -1299,26 +1306,26 @@ fn main() {
     #[test]
     fn analise_apanha_variavel_local_nao_usada_e0431() {
         // Estilo Go: ligação local não usada → ERRO E0431 (bloqueia run/check).
-        let diags = analyse("fn main() { let x = 1  return 0 }").unwrap();
+        let diags = analyse("fn main() -> int { let x = 1  return 0 }").unwrap();
         assert!(diags.iter().any(|d| d.code == "E0431" && d.is_error()), "diags: {diags:?}");
         // `_`-prefixo é a escotilha de fuga: sem erro.
-        assert!(analyse("fn main() { let _x = 1  return 0 }").unwrap().iter().all(|d| !d.is_error()));
+        assert!(analyse("fn main() -> int { let _x = 1  return 0 }").unwrap().iter().all(|d| !d.is_error()));
     }
 
     #[test]
     fn analise_param_nao_usado_nao_bloqueia() {
         // Parâmetro não usado é tolerado (Go): no máximo um aviso, nunca erro.
-        let diags = analyse("fn f(a, b) { return a } fn main() { return f(1, 2) }").unwrap();
+        let diags = analyse("fn f(a: int, b: int) -> int { return a } fn main() -> int { return f(1, 2) }").unwrap();
         assert!(diags.iter().all(|d| !d.is_error()), "diags: {diags:?}");
     }
 
     #[test]
     fn analise_apanha_import_nao_usado_e0432() {
         // Estilo Go: import nunca referenciado (`math.`) → ERRO E0432.
-        let diags = analyse("import math\nfn main() { return 0 }").unwrap();
+        let diags = analyse("import math\nfn main() -> int { return 0 }").unwrap();
         assert!(diags.iter().any(|d| d.code == "E0432" && d.is_error()), "diags: {diags:?}");
         // import usado (`math.sqrt`) → sem erro.
-        let ok = analyse("import math\nfn main() { return math.sqrt(4.0) }").unwrap();
+        let ok = analyse("import math\nfn main() -> float { return math.sqrt(4.0) }").unwrap();
         assert!(ok.iter().all(|d| !d.is_error()), "diags: {ok:?}");
     }
 
@@ -1345,7 +1352,7 @@ fn main() {
 
     #[test]
     fn analise_apanha_retorno_em_falta() {
-        let src = "fn f() -> int { let x = 1 } fn main() { return 0 }";
+        let src = "fn f() -> int { let x = 1 } fn main() -> int { return 0 }";
         let diags = analyse(src).unwrap();
         assert!(diags.iter().any(|d| d.code == "E0317"));
     }

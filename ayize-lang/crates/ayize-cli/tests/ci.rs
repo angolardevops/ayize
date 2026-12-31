@@ -11,7 +11,7 @@ impl Drop for Dir {
     }
 }
 
-const BOM: &str = "fn dobro(x) {\n    return x * 2\n}\n\nfn main() {\n    print(dobro(2))\n}\n";
+const BOM: &str = "fn dobro(x: int) -> int {\n    return x * 2\n}\n\nfn main() {\n    print(dobro(2))\n}\n";
 const TESTE: &str = "fn test_soma() {\n    assert(1 + 1 == 2)\n}\n";
 
 impl Dir {

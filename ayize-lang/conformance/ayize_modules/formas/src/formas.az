@@ -26,4 +26,4 @@ fn saldo(c: Conta) -> int => c._saldo
 
 fn nivel(c: Cor) -> int => match c { Verde => { 0 }, Tom(n) => { n } }
 
-fn niveis(cs: list<Cor>) => cs.map(fn(c) => match c { Tom(n) => { n }, _ => { 0 } })
+fn niveis(cs: list<Cor>) -> list<int> => cs.map(fn(c) => match c { Tom(n) => { n }, _ => { 0 } })

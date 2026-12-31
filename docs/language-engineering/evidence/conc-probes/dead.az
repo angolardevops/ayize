@@ -1,4 +1,4 @@
-fn a(x, y) {
+fn a(x: chan<int>, y: chan<int>) {
     let _v = <- x
     y <- 1
 }

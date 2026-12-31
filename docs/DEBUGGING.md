@@ -22,10 +22,10 @@ Quando um programa falha em runtime, a Ayize imprime o código, a mensagem e a p
 de chamadas — **a mais recente em cima** (logo a seguir a `main`).
 
 ```ayize
-fn inner(xs, i) {
+fn inner(xs: list<int>, i: int) -> int {
     return xs[i]            // E0502 se i fora dos limites
 }
-fn outer(xs) {
+fn outer(xs: list<int>) -> int {
     return inner(xs, 10)
 }
 fn main() {
@@ -154,7 +154,7 @@ tratar a falha. Em vez de deixar `10 / 0` disparar `E0501`, valida e devolve um
 `Err` que o chamador pode tratar:
 
 ```ayize
-fn safe_div(a, b) {
+fn safe_div(a: int, b: int) -> Result<int, string> {
     if b == 0 { return Err("division by zero") }
     return Ok(a / b)
 }
@@ -189,11 +189,11 @@ raiz**. O módulo `error` faz exatamente isso (estilo `errors.Wrap` do Go):
 ```ayize
 import error
 
-fn read_config() {
+fn read_config() -> Result<dyn, Error> {
     return Err(error.new("file not found"))
 }
 
-fn start() {
+fn start() -> Result<dyn, Error> {
     match read_config() {
         Ok(c)  => { return Ok(c) }
         Err(e) => { return Err(error.wrap("while starting service", e)) }

@@ -371,6 +371,7 @@ dependencies = [
  "ayize-sema",
  "ayize-stdlib",
  "ayize-target",
+ "ayize-typeck",
  "clap",
  "ring",
  "rustyline",
@@ -546,6 +547,7 @@ dependencies = [
  "ayize-decimal",
  "ayize-lexer",
  "ayize-parser",
+ "ayize-sema",
 ]
 
 [[package]]

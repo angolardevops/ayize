@@ -22,6 +22,7 @@ pub mod show;
 pub mod stdlib;
 pub mod similar;
 pub mod train;
+pub mod visit;
 mod expr;
 mod stmt;
 
@@ -361,7 +362,7 @@ impl Parser {
     }
 
     /// Um tipo: `int`, `User`, `lib.User`, `tensor<T>`, `chan<T>`, `list<T>`, `?T`, `dyn`.
-    fn parse_type(&mut self) -> Result<Type, ParseError> {
+    pub fn parse_type(&mut self) -> Result<Type, ParseError> {
         self.enter_nesting()?;
         let r = self.parse_type_inner();
         self.depth -= 1;

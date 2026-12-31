@@ -1,5 +1,5 @@
 // 10k tarefas verdes, cada uma envia um valor de volta
-fn worker(c, i) { c <- i * 2 }
+fn worker(c: chan<int>, i: int) { c <- i * 2 }
 fn main() {
     let n = 10000
     let c = chan(n)

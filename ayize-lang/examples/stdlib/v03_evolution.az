@@ -7,55 +7,58 @@ import gpt
 import data
 
 // ── 1. struct — dados puros (sem métodos inline) ─────────────────────────────
-// Os tipos são opcionais (tipagem gradual — omitir = dyn)
+// Todos os campos têm tipo.
 struct Tensor {
-    shape    // lista de dimensões
-    dtype    // "float32", "float16", "int32", ...
-    device   // "cpu", "cuda", "metal"
+    shape: list<int>    // lista de dimensões
+    dtype: string       // "float32", "float16", "int32", ...
+    device: string      // "cpu", "cuda", "metal"
 }
 
 struct GPTConfig {
-    vocab_size
-    hidden_size
-    layers
-    heads
+    vocab_size: int
+    hidden_size: int
+    layers: int
+    heads: int
 }
 
 // ── 2. contract — comportamento puro ─────────────────────────────────────────
 contract Trainable {
-    fn train(self, dataset) -> string
-    fn predict(self, input) -> int
+    fn train(self, dataset: string) -> string
+    fn predict(self, input: list<int>) -> int
 }
 
 contract Serializable {
-    fn save(self, path)
-    fn load(self, path)
+    fn save(self, path: string)
+    fn load(self, path: string)
 }
 
 // ── 3. type + impl — separação struct/implementação ──────────────────────────
-type GPTClassifier {
+struct GPTClassifier {
     config: string
     num_classes: int
     // `self` é o tipo-proxy quando chamado como GPTClassifier.new(...)
-    fn new(_self, _vocab_size, _hidden, _layers, nc) -> GPTClassifier {
+}
+
+impl GPTClassifier {
+    fn new(_self, _vocab_size: int, _hidden: int, _layers: int, nc: int) -> GPTClassifier {
         return GPTClassifier { config: "gpt", num_classes: nc }
     }
 }
 
 impl Trainable for GPTClassifier {
-    fn train(_self, dataset) -> string {
+    fn train(_self, dataset: string) -> string {
         return "trained on ${dataset}"
     }
-    fn predict(_self, _input) -> int {
+    fn predict(_self, _input: list<int>) -> int {
         return 1
     }
 }
 
 impl Serializable for GPTClassifier {
-    fn save(_self, path) {
+    fn save(_self, path: string) {
         print("Saved model to ${path}")
     }
-    fn load(_self, path) {
+    fn load(_self, path: string) {
         print("Loaded model from ${path}")
     }
 }
@@ -63,9 +66,9 @@ impl Serializable for GPTClassifier {
 // ── 4. @annotation — macro semântica antes de uma declaração ─────────────────
 @model
 struct LanguageModel {
-    vocab_size
-    hidden_size
-    layers
+    vocab_size: int
+    hidden_size: int
+    layers: int
 }
 
 // ── 5. model — tipo AI de primeira classe ────────────────────────────────────

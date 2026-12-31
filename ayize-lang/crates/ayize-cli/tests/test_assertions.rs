@@ -249,7 +249,7 @@ fn assert_close_coincide_com_o_isclose_do_python() {
 /// Cada lado calcula-se uma vez, da esquerda para a direita, e a mensagem depois.
 #[test]
 fn os_operandos_calculam_se_uma_vez_e_por_ordem() {
-    let src = "fn diz(s, v) {\n    print(s)\n    return v\n}\n\
+    let src = "fn diz(s: string, v: dyn) -> dyn {\n    print(s)\n    return v\n}\n\
                fn test_certo() { assert(diz(\"e1\", 1) == diz(\"d1\", 1), diz(\"m1\", \"x\")) }\n\
                fn test_errado() { assert(diz(\"e2\", 1) == diz(\"d2\", 2), diz(\"m2\", \"y\")) }\n";
     for backend in ["threads", "green"] {
@@ -263,7 +263,7 @@ fn os_operandos_calculam_se_uma_vez_e_por_ordem() {
 /// Uma função do programa com o mesmo nome continua a ganhar à embutida.
 #[test]
 fn uma_funcao_do_programa_ganha_a_embutida() {
-    let src = "fn assert(c) { print(\"meu\", c) }\nfn assert_eq(a, b) { print(\"meu eq\", a, b) }\n\
+    let src = "fn assert(c: bool) { print(\"meu\", c) }\nfn assert_eq(a: int, b: int) { print(\"meu eq\", a, b) }\n\
                fn test_a() {\n    assert(1 == 2)\n    assert_eq(1, 2)\n}\n";
     let (code, text) = ayize_test("minha", src, "green");
     assert!(code == Some(0) && text.contains("meu false") && text.contains("meu eq 1 2"), "{text}");

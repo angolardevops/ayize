@@ -1,11 +1,11 @@
 // Propagação local de tipos (AEP-0039 F1): um `let x = e` sem anotação fica com o tipo
 // de `e` quando esse tipo é conhecido — um literal, uma chamada a uma função com
 // retorno anotado (genérica incluída), um construtor de struct ou enum, ou um operador
-// sobre operandos conhecidos. O resto continua `dyn`, como antes.
+// sobre operandos conhecidos. O resto continua `dyn`.
 //
-// Este ficheiro mostra o que CONTINUA a correr sem avisos: o typeck só usa os tipos
+// Este ficheiro mostra o que corre sem erros: o typeck só usa os tipos
 // propagados onde o runtime falharia de certeza. Os casos rejeitados (`a + "x"` com
-// `let a = 1`, o aviso W0024) estão em `conformance/neg/61-tipos-locais-*.az`.
+// `let a = 1`, reatribuir com outro tipo) estão em `conformance/neg/61-tipos-locais-*.az`.
 
 struct Ponto { x: int, y: int }
 
@@ -42,11 +42,11 @@ fn main() {
     let s = nome + "-" + "lang"
     print(a, d, i, s)
 
-    // `int` e `float` misturam-se como no runtime (o `int` alarga).
+    // `int` e `float` não se misturam: `float(x)` converte (AEP-0043).
     let taxa = 0.5
-    let custo = a * taxa
-    let limite: float = d
-    print(custo, limite, a < taxa)
+    let custo = float(a) * taxa
+    let limite: float = float(d)
+    print(custo, limite, float(a) < taxa)
 
     // Construtores: o tipo nominal segue para as chamadas anotadas.
     let p = Ponto { x: 3, y: 4 }
@@ -57,10 +57,10 @@ fn main() {
     // `==` entre tipos diferentes é `false` em runtime, não um erro.
     print(a == "1", p == nil, nome != 3)
 
-    // `let mut` reatribuído com o MESMO tipo mantém-no; `int` → `float` também serve.
+    // `let mut` guarda sempre o mesmo tipo.
     let mut total = 0
     total = 10
-    let mut media = 0
+    let mut media = 0.0
     media = 2.5
     print(total + 1, media)
 

@@ -3,25 +3,25 @@ import task
 
 fn falha() -> Result<int, string> { return Err("esperado") }
 
-fn primeira_linha(r) {
+fn primeira_linha(r: Result<dyn, dyn>) -> string {
     return match r {
         Ok(v) => "Ok(${v})"
         Err(e) => "Err(${str(e).split("\n")[0]})"
     }
 }
 
-fn avisa(texto) { print(texto) }
+fn avisa(texto: string) { print(texto) }
 
-fn com_defer(xs) {
+fn com_defer(xs: list<int>) -> int {
     defer avisa("defer de fora")
     defer avisa("defer de dentro")
     return xs[9]
 }
 
-fn recursiva(n) { return recursiva(n + 1) + 1 }
+fn recursiva(n: int) -> int { return recursiva(n + 1) + 1 }
 
 // Dona do estado: uma mensagem má não o perde.
-fn dona(entrada, saida) {
+fn dona(entrada: chan<int>, saida: chan<string>) {
     let estado = {"n": 0}
     for m in entrada {
         saida <- primeira_linha(task.guard(fn() {

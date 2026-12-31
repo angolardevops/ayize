@@ -40,11 +40,11 @@ fn check(name: &str, src: &str, code: i32, stdout: &str, stderr: &str) {
 fn um_prazo_durante_o_spawn_apanha_a_filha() {
     let src = r#"
 import task
-fn f(c) { return <- c }
+fn f(c: chan<int>) -> int { return <- c }
 fn main() {
-    let c = chan()
+    let c: chan<int> = chan()
     for _i in 0..200 {
-        let r = task.scope(fn(s) { s.spawn(f, c) return 3 }, timeout: 0)
+        let r = task.scope(fn(s) { s.spawn(f, c) return 3 }, timeout: 0.0)
         if r.is_ok() { print("sem prazo") }
     }
     print("fim")
@@ -61,8 +61,8 @@ fn o_prazo_de_um_scope_interno_nao_se_perde() {
     let base = r#"
 import task
 import time
-fn slow() { time.sleep(5) return 1 }
-fn fetch() { return task.scope(fn(s) { return s.spawn(slow).wait()? }, timeout: 0.02) }
+fn slow() -> int { time.sleep(5.0) return 1 }
+fn fetch() -> Result<dyn, dyn> { return task.scope(fn(s) { return s.spawn(slow).wait()? }, timeout: 0.02) }
 "#;
     let outer = format!("{base}\nfn main() {{ print(task.scope(fn(s) {{ s.spawn(fetch) return 1 }})) }}\n");
     check("interno", &outer, 0, "Err(E0587: deadline exceeded)", "");
@@ -79,8 +79,8 @@ fn cancelar_durante_io_nao_perde_o_erro_nem_a_limpeza() {
             r#"
 import os
 import time
-fn put(c, v) {{ c <- v }}
-fn work(out) {{
+fn put(c: chan<string>, v: string) {{ c <- v }}
+fn work(out: chan<string>) -> dyn {{
     defer put(out, "limpeza")
     let _r = os.exec("sleep", ["0.3"])
     return {end}
@@ -107,11 +107,11 @@ fn um_ciclo_que_apanha_a_paragem_tambem_acaba() {
     let src = r#"
 import task
 import test
-fn stuck(c) {
+fn stuck(c: chan<int>) {
     while true { test.it("x", fn() { let _v = <- c }) }
 }
 fn main() {
-    let c = chan()
+    let c: chan<int> = chan()
     let _r = task.scope(fn(s) { s.spawn(stuck, c) return <- c }, timeout: 0.05)
     print("fim")
 }
@@ -130,7 +130,7 @@ fn parar_acorda_quem_espera_numa_queue() {
 import queue
 import task
 import time
-fn take(q) { return <- q }
+fn take(q: Queue) -> dyn { return <- q }
 fn main() {
     let q = queue.new()
     let t0 = time.Instant.now()
@@ -154,13 +154,13 @@ fn a_funcao_de_um_modulo_nao_se_confunde_com_a_do_programa() {
     let main = r#"
 import task
 import util
-fn work(x) { print("main", x) }
+fn work(x: int) { print("main", x) }
 fn main() {
     print(task.scope(fn(s) { s.spawn(work, 1) return 2 }))
     print(task.scope(fn(s) { s.spawn(util.work, 3) return 4 }))
 }
 "#;
-    for (code, out, err) in run("modulo", &[("m.az", main), ("util.az", "fn work(x) { print(\"util\", x) }\n")]) {
+    for (code, out, err) in run("modulo", &[("m.az", main), ("util.az", "fn work(x: int) { print(\"util\", x) }\n")]) {
         assert_eq!((code, out.trim()), (0, "main 1\nOk(2)\nutil 3\nOk(4)"), "{err}");
     }
 }

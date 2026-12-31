@@ -67,6 +67,14 @@ pub fn missing(t: &Ty, arms: &[MatchArm], env: &TypeEnv) -> Vec<String> {
     out
 }
 
+/// O tipo do que chega aos braços depois de `arm`: passado um `nil`, um `?T` é um `T`.
+pub(crate) fn after(arm: &MatchArm, t: Ty) -> Ty {
+    match t {
+        Ty::Optional(some) if arm.guard.is_none() && takes_nil(&arm.pattern) => *some,
+        t => t,
+    }
+}
+
 /// `Vazio`, `Circulo(_)`, `Rect(_, _)`.
 fn show_variant(name: &str, arity: usize) -> String {
     if arity == 0 { name.to_string() } else { format!("{name}({})", vec!["_"; arity].join(", ")) }
@@ -92,14 +100,13 @@ pub fn never(p: &Pattern, t: &Ty, env: &TypeEnv, loose: bool) -> Option<String> 
                     ps.len(),
                     show_variant(n, *arity)
                 )),
-                // O runtime não verifica o tipo do que uma variante leva (W0026).
-                Some(_) => None,
+                Some(_) => all(ps, &env.variant_fields(ename, n, ps.len())),
             },
             None if env.is_nominal(t) => wrong(),
             None => None,
         },
         (Pattern::Ctor(n, ps), Ty::Result(..)) if !matches!(n.as_str(), "Ok" | "Err") || ps.len() != 1 => wrong(),
-        (Pattern::Ctor(..), Ty::Result(..)) => None,
+        (Pattern::Ctor(n, ps), Ty::Result(ok, err)) => never(&ps[0], if n == "Ok" { ok } else { err }, env, loose),
         (Pattern::Tuple(ps), Ty::Tuple(ts)) if ps.len() == ts.len() => all(ps, ts),
         (Pattern::Tuple(_), Ty::List(_)) if loose => None,
         (Pattern::List { before, after, .. }, Ty::List(e)) => {
@@ -114,7 +121,7 @@ pub fn never(p: &Pattern, t: &Ty, env: &TypeEnv, loose: bool) -> Option<String> 
         }
         // Um struct que não existe é E0617.
         (Pattern::Struct { name, .. }, _) if env.struct_of(&Ty::Named(name.clone())).is_none() => None,
-        // Um `float` pode guardar um `int`.
+        // `match x { 0 => … }` com um `float`: um padrão não tem literais decimais.
         (Pattern::Int(_), Ty::Int | Ty::Float | Ty::Decimal) | (Pattern::Bool(_), Ty::Bool) => None,
         // Um literal fora do alcance do tipo não casa.
         (Pattern::Int(n), Ty::Num(k)) if !k.is_int() || k.fits((*n).into()) => None,
@@ -133,22 +140,28 @@ pub fn bindings(p: &Pattern, t: &Ty, env: &TypeEnv) -> Result<Vec<(Name, Ty)>, S
 }
 
 fn bind(p: &Pattern, t: &Ty, env: &TypeEnv, out: &mut Vec<(Name, Ty)>) -> Result<(), String> {
+    let t = env.peel(t);
     let at = |ts: &[Ty], i: usize| ts.get(i).map_or(Ty::Dyn, |t| reliable(t, env));
     match p {
         Pattern::Binding(n) => out.push((*n, t.clone())),
         Pattern::Tuple(ps) => {
             let each = |i| match t {
                 Ty::Tuple(ts) if ts.len() == ps.len() => at(ts, i),
+                Ty::Unknown(_) => t.clone(),
                 _ => Ty::Dyn,
             };
             for (i, p) in ps.iter().enumerate() {
                 bind(p, &each(i), env, out)?;
             }
         }
-        Pattern::Ctor(_, ps) => {
-            // Nem o interior de um `Result` nem os campos de uma variante são verificados em execução.
-            for p in ps {
-                bind(p, &Ty::Dyn, env, out)?;
+        Pattern::Ctor(n, ps) => {
+            let ts = match t {
+                Ty::Result(ok, _) if n == "Ok" => vec![(**ok).clone()],
+                Ty::Result(_, err) if n == "Err" => vec![(**err).clone()],
+                t => env.enum_of(t).map_or(vec![], |(e, _)| env.variant_fields(e, n, ps.len())),
+            };
+            for (i, p) in ps.iter().enumerate() {
+                bind(p, &at(&ts, i), env, out)?;
             }
         }
         Pattern::List { before, rest, after } => {
@@ -186,7 +199,7 @@ fn bind(p: &Pattern, t: &Ty, env: &TypeEnv, out: &mut Vec<(Name, Ty)>) -> Result
                                 display_ty(&t)
                             ));
                         }
-                        Some((_, u)) => *u = Ty::Dyn,
+                        Some((_, u)) => *u = u.joined(&t),
                         None if i == 0 => all.push((n, t)),
                         None => {}
                     }
@@ -197,68 +210,6 @@ fn bind(p: &Pattern, t: &Ty, env: &TypeEnv, out: &mut Vec<(Name, Ty)>) -> Result
         _ => {}
     }
     Ok(())
-}
-
-/// Como [`bindings`], a acreditar nos tipos declarados do interior de um `Result` e das variantes de um enum,
-/// que o runtime não verifica (ver [`TypeEnv::trust_all`]).
-pub(crate) fn declared(p: &Pattern, t: &Ty, env: &TypeEnv) -> Vec<(Name, Ty)> {
-    let mut out = Vec::new();
-    open(p, t, env, &mut out);
-    out
-}
-
-fn open(p: &Pattern, t: &Ty, env: &TypeEnv, out: &mut Vec<(Name, Ty)>) {
-    let t = env.peel(t);
-    match p {
-        Pattern::Binding(n) => out.push((*n, t.clone())),
-        Pattern::Tuple(ps) => {
-            for (i, p) in ps.iter().enumerate() {
-                let t = match t {
-                    Ty::Tuple(ts) if ts.len() == ps.len() => ts[i].clone(),
-                    _ => Ty::Dyn,
-                };
-                open(p, &t, env, out);
-            }
-        }
-        Pattern::Ctor(name, ps) => {
-            let ts = match (t, name.as_str(), ps.len()) {
-                (Ty::Result(ok, _), "Ok", 1) => vec![(**ok).clone()],
-                (Ty::Result(_, err), "Err", 1) => vec![(**err).clone()],
-                (Ty::Named(e), v, n) => env.variant_fields(e, v, n),
-                (_, _, n) => vec![Ty::Dyn; n],
-            };
-            ps.iter().zip(&ts).for_each(|(p, t)| open(p, t, env, out));
-        }
-        Pattern::List { before, rest, after } => {
-            let e = match t {
-                Ty::List(e) => (**e).clone(),
-                _ => Ty::Dyn,
-            };
-            before.iter().chain(after).for_each(|p| open(p, &e, env, out));
-            out.extend(rest.iter().flatten().map(|n| (*n, Ty::List(Box::new(e.clone())))));
-        }
-        Pattern::Struct { name, fields, .. } => {
-            let me = Ty::Named(name.clone());
-            let info = env.struct_of(&me).map(|(_, i)| &i.fields);
-            for (f, p) in fields {
-                let t = info.and_then(|fs| fs.iter().find(|(k, _)| k == f)).map_or(Ty::Dyn, |(_, t)| t.clone());
-                open(p, &t, env, out);
-            }
-        }
-        // As alternativas ligam os mesmos nomes: ficam com o que os tipos têm em comum.
-        Pattern::Or(ps) => {
-            let from = out.len();
-            for p in ps {
-                for (n, t) in declared(p, t, env) {
-                    match out[from..].iter_mut().find(|(m, _)| *m == n) {
-                        Some((_, u)) => *u = crate::check::join(u, &t),
-                        None => out.push((n, t)),
-                    }
-                }
-            }
-        }
-        Pattern::Int(_) | Pattern::Str(_) | Pattern::Bool(_) | Pattern::Nil | Pattern::Wildcard => {}
-    }
 }
 
 /// `true` se um braço com este padrão já apanhou o `nil`.

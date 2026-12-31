@@ -22,7 +22,7 @@ pub const STDLIB_OBJECTS: &[&str] = &[
     "FfiBuffer", "FfiLib", "FfiPtr",
     "Frame", "Gen", "Gpt", "Heap", "HfBpe", "Image", "Instant", "Iter", "KemPublic", "KemSecret", "KnowledgeBase",
     "KvAttention", "Lazy", "LazyColumn", "LazyRolling", "Llama", "Loader", "Matrix", "MpiTransport", "MyConn", "PgConn",
-    "Plot", "ProcessHandle", "Prompt", "Q4Tensor", "QTensor", "Queue", "RagChat", "Regex", "Rng", "Rolling", "Scope",
+    "Plot", "ProcessHandle", "Prompt", "Q4Tensor", "QTensor", "Queue", "RagChat", "Regex", "Rng", "Rolling", "Router", "Scope",
     "SealKey", "Sgd", "SharedSecret", "SignSecret", "Spm", "SqliteDb", "Stopwatch", "Task", "TcpListener", "TcpStream",
     "TcpTransport", "Tensor", "Timestamp", "TypeInfo", "UdpSocket", "Var", "VerifyKey",
 ];

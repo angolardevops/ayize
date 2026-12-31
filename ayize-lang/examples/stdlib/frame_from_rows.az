@@ -6,7 +6,7 @@ import data
 fn main() {
     // Simula o resultado de uma query: list[map] com chaves irregulares e tipos
     // mistos (a 3ª linha não tem `bonus` → null nessa coluna).
-    let rows = [
+    let rows: list<map<string, dyn>> = [
         {"regiao": "norte", "valor": 100, "bonus": 5},
         {"regiao": "sul",   "valor": 200, "bonus": 10},
         {"regiao": "norte", "valor": 50},

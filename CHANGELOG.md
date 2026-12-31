@@ -5,6 +5,31 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Language — tipagem estática, assinaturas (AEP-0043, F4)
+
+**Muda:** quase todos os programas. `ayize fix` faz a maior parte da migração.
+
+- Uma função com nome, um método e um campo de `struct` têm de dizer os seus tipos (`E0626`). Sem `->`, uma
+  função não devolve nada.
+- `int` e `float` já não se misturam numa conta, numa comparação ou num argumento: escreve `5.0` ou `float(n)`.
+- Uma variável guarda sempre o mesmo tipo, e `nil` só entra num `?T`. O interior de um `Result` e os campos de um
+  enum também se verificam. Eram os avisos `W0024`, `W0026` e `W0027`; agora são `E0510`.
+- Um `match` incompleto sobre um tipo conhecido é `E0627` (era o aviso `W0025`).
+- O `dyn` só existe onde alguém o escreve. O tipo de `let xs = []`, `{}`, `nil` e `chan()` vem do que se faz com a
+  variável; se nada o disser, se os valores forem de tipos diferentes (`[1, "a"]`) ou se ninguém disser o que uma
+  closure recebe, é `E0628`.
+- Um `?T` da biblioteca (`xs.max()`, `os.env(…)`) já não é `dyn`: verifica-se antes de usar. `if x != nil`,
+  `if x == nil { return }`, `&&`, `||`, `while` e `assert` contam.
+- `spawn f(x)` é uma `Task<Result<T, …>>`, e `Iter<T>` sabe o tipo dos seus elementos.
+- `ayize fix` escreve as assinaturas que consegue deduzir, `list<dyn>`, `5.0` e `float(n)`, e diz quantas ficam por escrever.
+- O nativo compila `float(n)`, `dyn` e assinaturas com enums, funções e `?T`.
+
+### Fixed — structs devolvidos por uma função, no código compilado
+
+- `ayize run --jit` e `ayize build --native` davam números ao acaso quando uma função ou um método devolvia um
+  struct só com campos `int`, `float` e `bool`, como em `p = passo(p, 1)`. O struct ficava na pilha da função que
+  acabava. Um struct que alguma função cria e devolve passa a viver no heap; os outros ficam na pilha, como antes.
+
 ### Language — structs entre tarefas (AEP-0066, F2)
 
 - Um `struct`, um `enum`, um `set` e um `Result` atravessam um canal, os argumentos de um `spawn` e o resultado de
@@ -149,7 +174,7 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - `match` aceita padrões de tuplo, struct, lista com resto (`[x, ..r]`), alternativa (`1 | 2`), `nil` e
   guardas (`n if n > 3`).
 - Os padrões que casam sempre servem em `let`, parâmetros, `for` e compreensões: `fn((k, v)) => …`.
-- `W0025` cobre todos os tipos conhecidos, com exemplos do que falta. Novos erros: `E0624` e `E0625`.
+- A cobertura do `match` verifica-se em todos os tipos conhecidos, com exemplos do que falta. Novos erros: `E0624` e `E0625`.
 - Uma função cujo `match` devolve em todos os braços já não é `E0317`.
 - `ayize fmt` já não tira os parênteses de `(fn(x) => x)(1)`, que mudavam o programa.
 

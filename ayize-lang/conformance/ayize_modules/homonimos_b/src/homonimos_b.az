@@ -1,13 +1,13 @@
 import util
 
-fn cria(s: string) => util.novo(s)
+fn cria(s: string) -> util.T => util.novo(s)
 
-fn tom(s: string) => util.tom(s)
+fn tom(s: string) -> util.Cor => util.tom(s)
 
-fn lisa() => util.lisa()
+fn lisa() -> util.Cor => util.lisa()
 
-fn tipo() => util.T
+fn tipo() -> dyn => util.T
 
-fn envia(c, s: string) {
+fn envia(c: chan<dyn>, s: string) {
     c <- util.novo(s).mostra()
 }

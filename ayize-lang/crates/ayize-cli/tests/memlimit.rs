@@ -41,7 +41,7 @@ fn crescer_aos_poucos_da_um_erro_com_traceback() {
 /// Uma só operação nativa muito acima do limite: não há statement onde parar.
 #[test]
 fn uma_operacao_enorme_termina_com_o_codigo_e_as_funcoes() {
-    let src = "fn big() { return \"x\".repeat(300000000) }\nfn main() {\n let s = big()\n print(len(s))\n}\n";
+    let src = "fn big() -> string { return \"x\".repeat(300000000) }\nfn main() {\n let s = big()\n print(len(s))\n}\n";
     let out = run("hard", Some("64MiB"), src);
     let err = text(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{err}");
@@ -62,7 +62,7 @@ fn o_colector_corre_antes_do_erro() {
 /// Uma tarefa que passa o limite falha; a memória dela larga-se e as outras continuam.
 #[test]
 fn numa_tarefa_so_falha_a_tarefa() {
-    let src = "import runtime\nfn greedy(c) {\n defer close(c)\n let xs = []\n while true { xs.push(\"x\".repeat(100000)) }\n}\nfn main() {\n let c = chan(0)\n spawn greedy(c)\n <-c\n let xs = []\n for _i in 0..100 { xs.push(\"x\".repeat(100000)) }\n print(len(xs))\n print(runtime.stats()[\"limit_bytes\"])\n}\n";
+    let src = "import runtime\nfn greedy(c: chan<dyn>) {\n defer close(c)\n let xs = []\n while true { xs.push(\"x\".repeat(100000)) }\n}\nfn main() {\n let c = chan(0)\n spawn greedy(c)\n <-c\n let xs = []\n for _i in 0..100 { xs.push(\"x\".repeat(100000)) }\n print(len(xs))\n print(runtime.stats()[\"limit_bytes\"])\n}\n";
     let out = run("task", Some("64MiB"), src);
     let err = text(&out.stderr);
     assert_eq!(text(&out.stdout), "100\n67108864\n", "{err}");
@@ -89,7 +89,7 @@ fn o_arranque_gasta_pouca_memoria() {
 /// faixa dos 90 %: cada tarefa tem o seu erro, e nenhuma leva o processo atrás.
 #[test]
 fn cada_ultrapassagem_tem_o_seu_erro() {
-    let src = "fn greedy(c) {\n defer close(c)\n let xs = []\n while true { xs.push(\"x\".repeat(14000000)) }\n}\nfn main() {\n for i in 0..4 {\n let c = chan(0)\n spawn greedy(c)\n <-c\n print(i)\n }\n}\n";
+    let src = "fn greedy(c: chan<dyn>) {\n defer close(c)\n let xs = []\n while true { xs.push(\"x\".repeat(14000000)) }\n}\nfn main() {\n for i in 0..4 {\n let c = chan(0)\n spawn greedy(c)\n <-c\n print(i)\n }\n}\n";
     for sched in ["threads", "green"] {
         let out = run_on(&format!("again-{sched}"), Some("64MiB"), src, Some(sched));
         let err = text(&out.stderr);
@@ -101,7 +101,7 @@ fn cada_ultrapassagem_tem_o_seu_erro() {
 /// Uma compreensão não tem statements, mas o erro sai na mesma com os `defer` a correr.
 #[test]
 fn uma_compreensao_da_um_erro_normal() {
-    let src = "fn fill() {\n defer print(\"limpo\")\n return [\"x\".repeat(100000) + \"${i}\" for i in 0..3000]\n}\nfn main() { print(len(fill())) }\n";
+    let src = "fn fill() -> list<string> {\n defer print(\"limpo\")\n return [\"x\".repeat(100000) + \"${i}\" for i in 0..3000]\n}\nfn main() { print(len(fill())) }\n";
     let out = run("comp", Some("64MiB"), src);
     let err = text(&out.stderr);
     assert_eq!((out.status.code(), text(&out.stdout).as_str()), (Some(1), "limpo\n"), "{err}");

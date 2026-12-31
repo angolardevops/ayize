@@ -1,6 +1,5 @@
-// Tudo isto corre hoje (o runtime não verifica o interior de enums nem de `Result`),
-// por isso são AVISOS na edição 2026: W0026 (campo e `Ok`/`Err` com o tipo errado, e o
-// que se tira do `T` de um `?`) e W0027 (`nil` numa variável de tipo conhecido).
+// O interior de um enum e de um `Result` também tem tipo: um campo, um `Ok`/`Err` ou o que se tira de
+// um `?` com o tipo errado é E0510, tal como `nil` numa variável que não é opcional.
 enum Forma {
     Circulo(float)
     Vazio

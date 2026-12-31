@@ -35,7 +35,7 @@ fn main() {
     print(json.parse("{\"a\": 2}", homonimos_b.tipo()))
 
     // Noutra tarefa, e nos workers do `parallel.map`, os tipos são os mesmos.
-    let c = chan(1)
+    let c: chan<dyn> = chan(1)
     spawn homonimos_b.envia(c, "x")
     print(<- c)
     spawn homonimos_a.envia(c, 1)

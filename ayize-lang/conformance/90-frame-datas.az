@@ -33,7 +33,7 @@ fn main() {
   print(df.with_column("mes", d.trunc("month")).drop_null().pivot("loja", "mes", "valor", "sum"))
 
   // ── comparar: o nulo não passa no filtro ──
-  let corte = time.parse("2024-01-01").unwrap_or(nil)
+  let corte = time.parse("2024-01-01")?
   print(df.filter(df["dia"] >= corte))
   print((d.trunc("month") == corte).to_list())
   let lz = df.lazy()

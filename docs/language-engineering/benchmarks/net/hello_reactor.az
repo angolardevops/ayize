@@ -4,7 +4,7 @@
 import http
 import os
 
-fn hello(_req) {
+fn hello(_req: map<string, dyn>) -> dyn {
     return "hello"
 }
 

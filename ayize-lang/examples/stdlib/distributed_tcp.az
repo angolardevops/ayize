@@ -15,7 +15,7 @@ import os
 
 // Regressão linear escalar (w, sem viés): loss = média((w·x − y)^2).
 // Gradiente local devolve (soma_grad, n) para o all-reduce combinar shards de tamanhos diferentes.
-fn grad_sum(w, xs, ys) {
+fn grad_sum(w: float, xs: list<float>, ys: list<float>) -> list<dyn> {
     let mut g = 0.0
     let mut i = 0
     while i < xs.len() {
@@ -26,8 +26,10 @@ fn grad_sum(w, xs, ys) {
     return [g, xs.len()]
 }
 
-fn run() {
-    let rank = os.env("RANK").to_int()?
+fn run() -> Result<int, dyn> {
+    let quem = os.env("RANK")
+    if quem == nil { return Err("falta a variável RANK") }
+    let rank = quem.to_int()?
     let world = 3
     let t = dist.tcp(rank, world, "127.0.0.1:17900")
 

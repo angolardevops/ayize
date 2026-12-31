@@ -8,10 +8,10 @@
 //! O percurso é um só para todas as funções. Nas que não são puras não regista nada: passa por lá à procura
 //! das `@pure fn` locais, que precisam do escopo onde estão.
 
-use crate::check::{covers, erase_generics, join, item_ty, ty_of_annotation, FnSig, StructInfo, TypeEnv};
-use crate::infer::Infer;
+use crate::check::{erase_generics, item_ty, ty_of_annotation, FnSig, StructInfo, TypeEnv};
+use crate::infer::{Infer, TypeError};
 use crate::native::methods_of;
-use crate::program::{collect_assigns, global_env, Assigns};
+use crate::program::{collect_assigns, global_env, learn_lets, Assigns};
 use crate::ty::{display_ty, Ty};
 use ayize_lexer::Span;
 use ayize_parser::ast::{
@@ -138,7 +138,7 @@ impl<'a> Unit<'a> {
         let visible = || ayize_parser::model::visible_contracts(&source.prog);
         let contracts: HashMap<&str, &Contract> = visible().map(|c| (c.name.as_str(), c)).collect();
         for c in visible() {
-            env.define_open(&c.name, sigs(&c.methods));
+            env.define_contract(&c.name, sigs(&c.methods));
         }
         for (binding, _, unit) in &source.imports {
             let Some(at) = *unit else { continue };
@@ -159,6 +159,7 @@ impl<'a> Unit<'a> {
             env.define_struct(&name, StructInfo { methods: fns.collect(), ..StructInfo::default() });
             env.define(binding, Ty::Named(name));
         }
+        learn_lets(&source.prog, &env);
         Unit { source, env, types, contracts }
     }
 
@@ -184,7 +185,6 @@ fn sigs(ms: &[MethodSig]) -> StructInfo {
     let sig = |m: &MethodSig| FnSig {
         params: m.params.iter().skip(1).map(|p| ty(&p.ty)).collect(),
         ret: ty(&m.ret),
-        ret_result: crate::program::result_args(m.ret.as_ref(), &[]),
         ..FnSig::default()
     };
     StructInfo { methods: ms.iter().map(|m| (m.name.clone(), sig(m))).collect(), ..StructInfo::default() }
@@ -221,7 +221,7 @@ impl Scope {
     fn bind(&mut self, name: Name, ty: Ty, var: Var) {
         match strip(ty) {
             Ty::Dyn => self.env.bind_dyn(&name),
-            t => self.env.bind_propagated(&name, t),
+            t => self.env.bind_value(&name, t),
         }
         self.vars.insert(name, var);
     }
@@ -231,7 +231,7 @@ impl Scope {
 fn strip(t: Ty) -> Ty {
     match t {
         Ty::Optional(t) => strip(*t),
-        Ty::Var(_) => Ty::Dyn,
+        Ty::Var(_) | Ty::Unknown(_) => Ty::Dyn,
         t => t,
     }
 }
@@ -429,10 +429,14 @@ impl<'a, 'u> Walk<'a, 'u> {
 
     // ── tipos ────────────────────────────────────────────────────────────
 
-    fn ty(&self, e: &Expr, s: &Scope) -> Ty {
+    /// O tipo de `e` como o verificador o dá: um `[]` ainda não diz de quê.
+    fn raw_ty(&self, e: &Expr, s: &Scope) -> Result<Ty, TypeError> {
         let mut inf = Infer::new();
-        let found = s.env.in_soft(|env| inf.check_expr(e, env).map(|t| inf.zonk(&t)));
-        match found.map(strip) {
+        inf.check_expr(e, &s.env).map(|t| inf.zonk(&t))
+    }
+
+    fn ty(&self, e: &Expr, s: &Scope) -> Ty {
+        match self.raw_ty(e, s).map(strip) {
             Ok(t) if t != Ty::Dyn => t,
             // Um argumento que o verificador não aceita não muda o que a função declara devolver.
             _ => match e {
@@ -452,7 +456,7 @@ impl<'a, 'u> Walk<'a, 'u> {
     /// Guarda o ambiente dos lambdas que `e` tem nos argumentos.
     fn learn(&mut self, e: &Expr, s: &Scope) {
         let mut inf = Infer::new();
-        _ = s.env.in_soft(|env| inf.check_expr(e, env).map(drop));
+        _ = inf.check_expr(e, &s.env);
         let found = std::mem::take(&mut inf.lambdas);
         let inf = Rc::new(inf);
         for l in found {
@@ -461,7 +465,8 @@ impl<'a, 'u> Walk<'a, 'u> {
     }
 
     fn bind_pattern(&self, p: &Pattern, t: &Ty, s: &mut Scope) {
-        for (n, t) in crate::patterns::declared(p, t, &s.env) {
+        let found = crate::patterns::bindings(p, t, &s.env);
+        for (n, t) in found.unwrap_or_else(|_| p.names().into_iter().map(|n| (n, Ty::Dyn)).collect()) {
             s.bind(n, t, Var { depth: self.depth, mutable: false, gives: Gives::Unknown, at: 0 });
         }
     }
@@ -490,7 +495,7 @@ impl<'a, 'u> Walk<'a, 'u> {
             for c in tp.bounds.iter().filter_map(|b| self.unit().contracts.get(b.as_str())) {
                 info.methods.extend(sigs(&c.methods).methods);
             }
-            s.env.define_open(&tp.name, info);
+            s.env.define_contract(&tp.name, info);
         }
     }
 
@@ -509,7 +514,7 @@ impl<'a, 'u> Walk<'a, 'u> {
 
     /// Um iterador gasta-se ao ler: receber ou devolver um é partilhar estado.
     fn no_iter(&mut self, t: Option<&Type>, span: &Span) {
-        if t.is_some_and(|t| strip(ty_of_annotation(t)) == iter_ty()) {
+        if t.is_some_and(|t| is_iter(&strip(ty_of_annotation(t)))) {
             self.keeps_iter(span.clone());
         }
     }
@@ -542,8 +547,12 @@ impl<'a, 'u> Walk<'a, 'u> {
             }
             Stmt::Let { name, ty, value, mutable, .. } => {
                 self.value(value, s);
-                let t = ty.as_ref().map(ty_of_annotation).filter(|t| *t != Ty::Dyn).unwrap_or_else(|| self.ty(value, s));
                 let at = self.stmt.start;
+                let t = ty.as_ref().map(ty_of_annotation).filter(|t| *t != Ty::Dyn).unwrap_or_else(|| {
+                    // `let xs = []`: o que se faz com ele mais abaixo diz de que é.
+                    let raw = self.raw_ty(value, s).map(|t| s.env.recalled(at, t));
+                    raw.map(strip).ok().filter(|t| *t != Ty::Dyn).unwrap_or_else(|| self.ty(value, s))
+                });
                 let (t, gives) = match self.widened.get(&at).filter(|_| *mutable) {
                     Some(w) => w.clone(),
                     None => (strip(t), self.gives(value, s)),
@@ -666,9 +675,10 @@ impl<'a, 'u> Walk<'a, 'u> {
     fn widens(&mut self, name: Name, now: Ty, gives: Gives, s: &Scope) {
         let Some(v) = s.vars.get(&name) else { return };
         let was = s.env.lookup(&name).unwrap_or(Ty::Dyn);
-        if !covers(&was, &now) || gives != v.gives {
+        let both = strip(was.joined(&now));
+        if both != was || gives != v.gives {
             let gives = if gives == v.gives { gives } else { Gives::Unknown };
-            self.widened.insert(v.at, (join(&was, &now), gives));
+            self.widened.insert(v.at, (both, gives));
         }
     }
 
@@ -784,7 +794,7 @@ impl<'a, 'u> Walk<'a, 'u> {
     /// Uma expressão cujo valor fica guardado, ou vai para outra função.
     fn value(&mut self, e: &Expr, s: &Scope) {
         self.expr(e, s);
-        if self.who.is_some() && matches!(e, Expr::Call { .. } | Expr::Binary { .. }) && self.ty(e, s) == iter_ty() {
+        if self.who.is_some() && matches!(e, Expr::Call { .. } | Expr::Binary { .. }) && is_iter(&self.ty(e, s)) {
             self.keeps_iter(self.span(e));
         }
     }
@@ -979,7 +989,7 @@ impl<'a, 'u> Walk<'a, 'u> {
     /// Um método pedido a um contrato ou a um `T: Contrato`. `false` se `t` não é nenhum deles.
     fn promised(&mut self, span: Span, t: &Ty, name: &str, s: &Scope) -> bool {
         let Ty::Named(n) = t else { return false };
-        if !s.env.is_open(n) {
+        if !s.env.is_contract(n) {
             return false;
         }
         let all_pure = self.prog().file_pure.is_some();
@@ -1261,8 +1271,8 @@ impl<'a, 'u> Walk<'a, 'u> {
     }
 }
 
-fn iter_ty() -> Ty {
-    Ty::Named("Iter".into())
+fn is_iter(t: &Ty) -> bool {
+    matches!(t, Ty::Obj("Iter", _)) || matches!(t, Ty::Named(n) if n == "Iter")
 }
 
 /// O grupo da biblioteca com os métodos de `t`.

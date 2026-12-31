@@ -1,7 +1,7 @@
 // `select` com caso send num canal UNBUFFERED (`chan()`) segue o Go: o envio só está
 // pronto se houver um receptor À ESPERA. Antes, sem receptor, o `select` depositava a
 // mensagem e bloqueava no rendezvous — o `default` nunca corria (deadlock E0576).
-fn receptor(c, pronto, out) {
+fn receptor(c: chan<int>, pronto: chan<bool>, out: chan<int>) {
     pronto <- true
     let v = <- c
     out <- v

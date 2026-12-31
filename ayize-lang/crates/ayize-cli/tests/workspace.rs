@@ -21,11 +21,11 @@ impl Dir {
         let d = Dir(d.canonicalize().unwrap());
         d.write("Ayize.toml", "[workspace]\nmembers = [\"core\", \"app\", \"tools/gen\"]\n");
         d.pkg("core", "core", true, "");
-        d.write("core/src/core.az", "fn v() { return 7 }\n");
+        d.write("core/src/core.az", "fn v() -> int { return 7 }\n");
         d.pkg("app", "app", false, "[dependencies]\ncore = { path = \"../core\" }\n");
         d.write("app/src/main.az", "import core\n\nfn main() {\n    print(\"app ${core.v()}\")\n}\n");
         d.pkg("tools/gen", "gen", true, "");
-        d.write("tools/gen/src/gen.az", "fn g() { return 1 }\n");
+        d.write("tools/gen/src/gen.az", "fn g() -> int { return 1 }\n");
         d
     }
 
@@ -112,8 +112,8 @@ fn as_saidas_pedidas_nas_flags_ficam_onde_se_chamou() {
 fn check_lint_e_fmt_na_raiz_sao_de_todos_os_membros() {
     let d = Dir::new("check");
     assert!(d.ok("", &["check"]).contains("3 files: no problems"));
-    d.write("tools/gen/src/gen.az", "fn g() { return x }\n");
-    d.write("core/src/core.az", "fn v() {   return 7 }\n");
+    d.write("tools/gen/src/gen.az", "fn g() -> int { return x }\n");
+    d.write("core/src/core.az", "fn v() -> int {   return 7 }\n");
     d.fails("", &["check"], &["tools/gen/src/gen.az", "3 files: 1 error(s)"]);
     d.fails("", &["lint"], &["tools/gen/src/gen.az:1"]);
     d.fails("", &["check", "--format", "json"], &["\"file\":\"tools/gen/src/gen.az\"", "\"files\":3"]);
@@ -129,7 +129,7 @@ fn check_lint_e_fmt_na_raiz_sao_de_todos_os_membros() {
 #[test]
 fn um_membro_so_ve_as_dependencias_que_declara() {
     let d = Dir::new("ambito");
-    d.write("tools/gen/src/gen.az", "import core\nfn g() { return core.v() }\n");
+    d.write("tools/gen/src/gen.az", "import core\nfn g() -> int { return core.v() }\n");
     for (cwd, args) in [("", &["check"][..]), ("", &["check", "tools/gen/src/gen.az"]), ("", &["check", "tools"]), ("tools/gen", &["check"])] {
         d.fails(cwd, args, &["E0426", "core"]);
     }
@@ -207,7 +207,7 @@ fn test_watch_na_raiz_vigia_todos_os_membros() {
         }
     };
     let visto = espera(1).and_then(|_| {
-        d.write("core/src/core.az", "fn v() {\n    return 8\n}\n");
+        d.write("core/src/core.az", "fn v() -> int {\n    return 8\n}\n");
         espera(2)
     });
     let _ = child.kill();
@@ -224,7 +224,7 @@ fn add_remove_e_update_mexem_no_membro_escolhido() {
     // `--path` conta a partir de onde se está; no manifesto, a partir do membro.
     d.ok("", &["add", "core", "--path", "core", "-p", "gen"]);
     assert!(d.read("tools/gen/Ayize.toml").contains("core = { path = \"../../core\" }"), "{}", d.read("tools/gen/Ayize.toml"));
-    d.write("tools/gen/src/gen.az", "import core\nfn g() { return core.v() }\n");
+    d.write("tools/gen/src/gen.az", "import core\nfn g() -> int { return core.v() }\n");
     d.ok("", &["check", "--locked"]);
     d.ok("tools/gen", &["add", "core", "--path", "../../core"]);
     d.ok("app", &["remove", "core", "-p", "gen"]);

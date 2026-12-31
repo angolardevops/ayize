@@ -2,11 +2,11 @@
 // LARGA (como o driver e as workers do parallel) — recursão legal em main() tem
 // de ser legal dentro de um spawn. Antes deste fix, rec(9000) num spawn abortava
 // o processo inteiro (SIGABRT; o limite E0522 nunca disparava).
-fn rec(n) {
+fn rec(n: int) -> int {
     if n == 0 { return 0 }
     return rec(n - 1) + 0     // fora da cauda, para gastar mesmo a pilha
 }
-fn worker(c) {
+fn worker(c: chan<int>) {
     c <- rec(9000)
 }
 fn main() {

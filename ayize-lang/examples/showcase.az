@@ -17,11 +17,11 @@ struct Stats {
 }
 
 impl Stats {
-    fn descreve(self) { return "n=${self.n}, média=${self.media}" }
+    fn descreve(self) -> string { return "n=${self.n}, média=${self.media}" }
 }
 
 // ── erros como valores: parse seguro de uma linha "nome=nota" ────────────────
-fn parse_nota(linha) {
+fn parse_nota(linha: string) -> Result<int, string> {
     let partes = linha.split("=")
     let nota = partes[1].to_int()?            // `?` propaga se não for inteiro
     if nota < 0 { return Err("nota negativa") }
@@ -47,7 +47,7 @@ fn main() {
     // ── math + struct ───────────────────────────────────────────────────────
     let total = notas.sum()
     let media = total / len(notas)                   // int (divisão inteira)
-    let st = Stats { n: len(notas), media: media * 1.0 }
+    let st = Stats { n: len(notas), media: float(media) }
     print(st.descreve())
     print("desvio aprox: ${math.sqrt(2.0)}")
 
@@ -75,7 +75,7 @@ fn main() {
 }
 
 // helper: valor de uma chave do mapa, ou 0 se ausente (map.get devolve nil).
-fn unwrap_or_zero(m, k) {
+fn unwrap_or_zero(m: map<string, dyn>, k: string) -> int {
     if k in m { return m[k] }
     return 0
 }

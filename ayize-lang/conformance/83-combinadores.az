@@ -47,7 +47,8 @@ fn main() {
     print([1, 2, 3, 4, 5].group_by(fn(n) => n % 2))
     print(["ovo", "ar", "uva", "pá"].group_by(fn(s) => s.len()), [].group_by(dobro))
     print([1, 2, 3].group_by(fn(n) => n > 1), [1, 2].group_by(fn(n) => (n, "k")))
-    print([1, 1.0, 2.0, 2].group_by(fn(n) => n).len() == [1, 1.0, 2.0, 2].unique().len())
+    let numeros: list<dyn> = [1, 1.0, 2.0, 2]
+    print(numeros.group_by(fn(n) => n).len() == numeros.unique().len())
     for (chave, xs) in ["b1", "a1", "b2"].group_by(fn(s) => s.slice(0, 1)) { print(" ", chave, xs) }
     let (pares, impares) = [1, 2, 3, 4].partition(fn(n) => n % 2 == 0)
     print(pares, impares, [].partition(fn(_n) => true))

@@ -1,7 +1,7 @@
 // FFI para C (AEP-0037): sem autorização, `ffi.open` devolve um `Err` e nada é carregado.
 import ffi
 
-fn abre(nome) {
+fn abre(nome: string) {
     match ffi.open(nome) {
         Ok(_) => print("abriu")
         Err(e) => print(e)

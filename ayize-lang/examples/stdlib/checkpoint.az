@@ -14,7 +14,7 @@ fn main() {
     let fresh = gpt.new(tok.vocab_size(), 16, ids.len(), 32, 2, 999)
     fresh.load("/tmp/ayize_ckpt.safetensors")?      // restaura (arquitetura igual)
 
-    let a = m.generate(tok.encode("ay"), 4, 0.0, 0)
-    let b = fresh.generate(tok.encode("ay"), 4, 0.0, 0)
+    let a: list<int> = m.generate(tok.encode("ay"), 4, 0.0, 0)
+    let b: list<int> = fresh.generate(tok.encode("ay"), 4, 0.0, 0)
     print("checkpoint round-trip identico? ${a == b}")
 }

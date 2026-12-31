@@ -5,7 +5,7 @@ import task
 
 struct Item { name: string, price: decimal, qty: int }
 
-fn erro(f) {
+fn erro(f: fn() -> dyn) -> string {
     return match task.guard(f) {
         Ok(v) => "Ok(${v})"
         Err(e) => str(e).split("\n")[0]
@@ -30,9 +30,9 @@ fn parse(text: string) -> Result<decimal, string> {
 }
 
 // Sem tipos: o literal só sabe a correr que o outro lado é um `decimal`.
-fn tenth(x) { return x * 0.1 }
-fn times(x, y) { return x * y }
-fn has(xs, x) { return x in xs }
+fn tenth(x: dyn) -> dyn { return x * 0.1 }
+fn times(x: decimal, y: dyn) -> decimal { return x * y }
+fn has(xs: list<decimal>, x: dyn) -> bool { return x in xs }
 
 fn main() {
     print("-- literais e escala")
@@ -54,7 +54,7 @@ fn main() {
     print(xs, xs.sum(), xs.mean(), xs.min(), xs.max(), xs.sort_desc())
     print(xs.contains(0.2), xs.index_of(0.3), 0.2 in xs, a in [1.1, 2.5])
     print(xs.map(fn(x) => x * 0.14), xs.filter(fn(x) => x > 0.15))
-    print(xs.map(fn(x) => x.mul(0.25, dp: 2)), xs.reduce(fn(acc, x) => acc + x, 0))
+    print(xs.map(fn(x) => x.mul(0.25, dp: 2)), xs.reduce(fn(acc, x) => acc + x, 0.to_decimal()))
     print(tenth(a), tenth(1.10))
 
     print("-- arredondar")
