@@ -102,7 +102,8 @@ impl<V: Clone> Layered<V> {
     /// Passa o que há em `local` para `shared`.
     fn share(&mut self) {
         let shared = Rc::make_mut(&mut self.shared);
-        for (name, v) in self.local.drain() {
+        // `take`, e não `drain`: um mapa esvaziado guarda a capacidade, e copiá-lo custa o tamanho dela.
+        for (name, v) in std::mem::take(&mut self.local) {
             match v {
                 Some(v) => shared.insert(name, v),
                 None => shared.remove(&name),
@@ -170,26 +171,78 @@ pub struct TypeEnv {
 /// O tipo mais fundo que se aprende pelo uso.
 pub(crate) const MAX_DEPTH: usize = 16;
 
-/// O que o uso diz das variáveis sem tipo completo (`let xs = []`). O verificador percorre o programa até não
+/// O que o uso diz das variáveis sem tipo completo (`let xs = []`). O verificador percorre os corpos até não
 /// descobrir mais nada; na última volta, o que ficou por saber é um erro.
 #[derive(Default)]
 pub(crate) struct Learned {
-    pub(crate) lets: HashMap<usize, Ty>,
-    /// Alguma variável ficou por saber nesta volta, ou soube-se mais alguma coisa.
+    /// O sítio de cada `let` → o que se sabe do seu tipo, e a hora (`clock`) em que se soube.
+    lets: HashMap<usize, (Ty, usize)>,
+    clock: usize,
+    /// O corpo que se está a verificar.
+    run: Run,
+}
+
+/// Uma passagem por um corpo: o que lá se encontrou, e de que dependeu. Enquanto nada disso mudar, outra passagem
+/// dava o mesmo ([`Learned::is_stale`]).
+#[derive(Default)]
+pub(crate) struct Run {
+    /// A hora a que começou.
+    pub since: usize,
+    /// Os `let` cujo tipo aprendido leu.
+    read: Vec<usize>,
+    pub last: bool,
+    asked_last: bool,
+    /// Já só falta o que se passa a um parâmetro `chan<dyn>` do programa: esse `dyn` está escrito, e serve.
+    loose: bool,
+    asked_loose: bool,
+    /// Alguma variável ficou por saber, ou soube-se mais alguma coisa.
     pub missing: bool,
     pub changed: bool,
-    pub last: bool,
-    /// Já só falta o que se passa a um parâmetro `chan<dyn>` do programa: esse `dyn` está escrito, e serve.
-    pub loose: bool,
     /// O retorno de cada closure, por `TypeEnv::within`: sem isto, closures dentro de closures verificavam-se um
     /// número exponencial de vezes.
     closures: HashMap<String, Ty>,
 }
 
 impl Learned {
-    /// Começa outra volta com o que já se sabe.
-    pub(crate) fn next_round(&mut self, loose: bool, last: bool) {
-        *self = Self { lets: std::mem::take(&mut self.lets), loose, last, ..Self::default() };
+    /// Começa a passagem por um corpo.
+    pub(crate) fn begin(&mut self, loose: bool, last: bool) {
+        self.run = Run { since: self.clock, loose, last, ..Run::default() };
+    }
+    /// Acaba a passagem começada em `begin`.
+    pub(crate) fn finish(&mut self) -> Run {
+        std::mem::take(&mut self.run)
+    }
+    /// `true` se `run`, repetida agora, podia dar outra coisa.
+    pub(crate) fn is_stale(&self, run: &Run, loose: bool, last: bool) -> bool {
+        run.asked_loose && run.loose != loose
+            || run.asked_last && run.last != last
+            || self.clock > run.since && run.read.iter().any(|at| self.lets.get(at).is_some_and(|(_, when)| *when > run.since))
+    }
+    /// Os lambdas de `runs` ficam conhecidos para quem usar o ambiente a seguir (a pureza).
+    pub(crate) fn keep_lambdas(&mut self, loose: bool, runs: impl Iterator<Item = Run>) {
+        self.begin(loose, false);
+        runs.for_each(|r| self.run.closures.extend(r.closures));
+    }
+    /// O que já se sabe do `let` em `at`.
+    pub(crate) fn seen(&mut self, at: usize) -> Option<Ty> {
+        self.run.read.push(at);
+        self.lets.get(&at).map(|(t, _)| t.clone())
+    }
+    fn found(&mut self, at: usize, t: Ty) {
+        self.clock += 1;
+        self.lets.insert(at, (t, self.clock));
+        self.run.changed = true;
+    }
+    pub(crate) fn miss(&mut self) {
+        self.run.missing = true;
+    }
+    pub(crate) fn is_last(&mut self) -> bool {
+        self.run.asked_last = true;
+        self.run.last
+    }
+    fn is_loose(&mut self) -> bool {
+        self.run.asked_loose = true;
+        self.run.loose
     }
 }
 
@@ -375,15 +428,18 @@ impl TypeEnv {
     }
     /// O tipo de um `let` em `at`, com o que as voltas anteriores descobriram.
     pub(crate) fn recalled(&self, at: usize, t: Ty) -> Ty {
-        match (t.missing(), self.learned.borrow().lets.get(&at)) {
-            (Some(_), Some(seen)) => t.filled(seen),
-            _ => t,
+        if t.missing().is_none() {
+            return t;
+        }
+        match self.learned().seen(at) {
+            Some(seen) => t.filled(&seen),
+            None => t,
         }
     }
     /// Esta variável acaba de ficar com um tipo incompleto: aprende-se do que se fizer com ela.
     pub(crate) fn watch(&mut self, name: &str, at: usize) {
         self.open.insert(name.into(), at);
-        self.learned.borrow_mut().missing = true;
+        self.learned().miss();
     }
     /// `e` tem de ser um `t`.
     fn learn(&self, e: &Expr, t: &Ty) {
@@ -394,12 +450,11 @@ impl TypeEnv {
         match e {
             Expr::Ident(n, _) => {
                 let Some(at) = self.open.get(n.as_str()) else { return };
-                let mut l = self.learned.borrow_mut();
-                let was = l.lets.get(at).cloned().unwrap_or(OPEN);
+                let mut l = self.learned();
+                let was = l.seen(*at).unwrap_or(OPEN);
                 let now = was.filled(t);
                 if now != was {
-                    l.lets.insert(*at, now);
-                    l.changed = true;
+                    l.found(*at, now);
                 }
             }
             Expr::Index { base, .. } if !self.open.is_empty() => {
@@ -616,7 +671,7 @@ impl TypeEnv {
     }
     /// Esquece os tipos dos lambdas: mudou o que se sabe de uma variável que eles podem ler.
     pub(crate) fn forget_lambdas(&mut self) {
-        self.learned().closures.clear();
+        self.learned().run.closures.clear();
     }
     /// `t`, ou o `T` de `?T` na verificação de pureza.
     pub(crate) fn peel<'t>(&self, t: &'t Ty) -> &'t Ty {
@@ -1023,7 +1078,7 @@ fn op_symbol(op: &BinOp) -> &'static str {
 
 /// O que devolve uma closure sem retorno escrito: o tipo comum dos seus `return`, ou nada.
 fn gives(body: &Block, env: &TypeEnv) -> Ty {
-    if let Some(t) = env.learned().closures.get(&env.within) {
+    if let Some(t) = env.learned().run.closures.get(&env.within) {
         return t.clone();
     }
     let mut inner = env.clone();
@@ -1040,7 +1095,7 @@ fn gives(body: &Block, env: &TypeEnv) -> Ty {
         }
         common(&ts, env)
     };
-    env.learned().closures.insert(env.within.clone(), t.clone());
+    env.learned().run.closures.insert(env.within.clone(), t.clone());
     t
 }
 
@@ -1120,7 +1175,7 @@ impl Infer {
     pub fn fits(&mut self, expected: &Ty, value: &Expr, env: &TypeEnv) -> Result<(), TypeError> {
         // Um `list<dyn>` aceita qualquer lista: não diz de que são os elementos desta.
         if env.is_watched(value) {
-            let loose = env.learned().loose && !self.native;
+            let loose = env.learned().is_loose() && !self.native;
             env.learn(value, &if loose { expected.clone() } else { undyn(expected) });
         }
         match (expected, value) {
@@ -1410,8 +1465,8 @@ impl Infer {
                     if t.missing().is_some() && !p.starts_with('_') {
                         open.push(*p);
                         let mut l = env.learned();
-                        l.missing = true;
-                        if l.last {
+                        l.miss();
+                        if l.is_last() {
                             seen = t.settled(); // o erro é o do parâmetro, e não o de cada uso
                         }
                     }
@@ -2500,7 +2555,7 @@ impl Infer {
                 continue;
             }
             if let (true, Some(Some(t))) = (env.is_watched(e), params.get(i)) {
-                let loose = env.learned().loose;
+                let loose = env.learned().is_loose();
                 env.learn(e, &if loose { t.clone() } else { undyn(t) });
             }
             // Só um literal de contentor diz mais do que o seu tipo; voltar a verificar o resto custava o dobro
@@ -2555,6 +2610,8 @@ mod tests {
         assert!(Rc::ptr_eq(&inner.vars.shared, &global.vars.shared));
         assert!(Rc::ptr_eq(&inner.fns.shared, &global.fns.shared));
         assert_eq!((inner.vars.local.len(), inner.fns.local.len()), (2, 1));
+        // um mapa vazio com capacidade também se copiava inteiro.
+        assert_eq!((global.vars.local.capacity(), global.fns.local.capacity()), (0, 0));
         // o local sombreia a função, e só no seu escopo.
         assert_eq!(inner.lookup("f1"), Some(Ty::Str));
         assert!(inner.fn_sig("f1").is_none() && inner.fn_sig("f2").is_some());

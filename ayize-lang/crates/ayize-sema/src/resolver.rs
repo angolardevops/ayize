@@ -398,11 +398,11 @@ impl Resolver {
         self.declare_kind("__reflect__", SymKind::Global, 0..0);
         // O nome de um `enum` é um valor (`json.parse(s, Forma)`), salvo se uma variante
         // ou um struct tiver o mesmo nome (esses ganham; o runtime faz o mesmo).
+        let variants = prog.enums.iter().flat_map(|e| e.variants.iter().map(|v| &v.name));
+        let types = prog.structs.iter().map(|s| &s.name).chain(prog.types.iter().map(|t| &t.name));
+        let shadowing: HashSet<&String> = variants.chain(types).collect();
         for e in &prog.enums {
-            let shadowed = prog.enums.iter().any(|x| x.variants.iter().any(|v| v.name == e.name))
-                || prog.structs.iter().any(|s| s.name == e.name)
-                || prog.types.iter().any(|t| t.name == e.name);
-            if !shadowed {
+            if !shadowing.contains(&e.name) {
                 self.declare_kind(&e.name, SymKind::Global, e.name_span.clone());
             }
         }

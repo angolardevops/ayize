@@ -7,7 +7,7 @@
 //!
 //! `==` entre tipos diferentes dá `false` em runtime, e não é erro.
 
-use crate::check::{propagable, TypeEnv};
+use crate::check::{propagable, Run, TypeEnv};
 use crate::patterns;
 use crate::infer::{Infer, LambdaBody, LambdaRet, TypeError};
 use crate::ty::{display_ty, Ty, Why};
@@ -213,59 +213,93 @@ pub(crate) fn global_env(prog: &Program) -> TypeEnv {
 fn check_all(prog: &Program, observer: Option<crate::signatures::Observer>) -> Vec<TypeDiag> {
     let mut env = global_env(prog);
     observer.into_iter().for_each(|o| env.observe(o));
-    if let Some(out) = learn_lets(prog, &env) {
-        return out;
+    let mut bodies = Bodies::new(prog, &env);
+    if !bodies.learn() {
+        bodies.round(true, true);
     }
-    env.learned().next_round(true, true);
-    check_bodies(prog, &env)
+    bodies.checked.into_iter().flatten().flat_map(|(_, out)| out).collect()
 }
 
-/// Descobre em `env` o tipo de cada `let xs = []`, que vem do que se faz com ele mais abaixo: repete até não se
-/// saber mais nada. Dá os erros da última volta, se nada ficou por saber.
-pub(crate) fn learn_lets(prog: &Program, env: &TypeEnv) -> Option<Vec<TypeDiag>> {
-    let mut loose = false;
-    loop {
-        env.learned().next_round(loose, false);
-        let out = check_bodies(prog, env);
-        let missing = env.learned().missing;
-        let changed = env.learned().changed;
-        if !missing {
-            return Some(out);
-        }
-        if !changed && loose {
-            return None;
-        }
-        loose |= !changed;
-    }
+/// Descobre em `env` o tipo de cada `let xs = []`, que vem do que se faz com ele mais abaixo.
+pub(crate) fn learn_lets(prog: &Program, env: &TypeEnv) {
+    let mut bodies = Bodies::new(prog, env);
+    bodies.learn();
+    env.learned().keep_lambdas(bodies.loose, bodies.checked.into_iter().flatten().map(|(run, _)| run));
 }
 
-fn check_bodies(prog: &Program, env: &TypeEnv) -> Vec<TypeDiag> {
-    // Percorre os corpos. Cada função vê os seus parâmetros com o TIPO ANOTADO
-    //    (não Dyn) — é isto que torna o shape-check de tensores EXIGÍVEL: um
-    //    `a @ b` com formas anotadas incompatíveis falha em compile time.
-    let mut out = Vec::new();
-    // Os parâmetros de tipo em escopo (da função e, nos métodos, do `impl Caixa<T>`)
-    // ficam `Dyn` dentro do corpo: genéricos apagados.
-    let names = |tps: &[ayize_parser::ast::TypeParam]| tps.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
-    for f in &prog.functions {
-        let tps = names(&f.type_params);
-        check_block(&f.body, &fn_env(&f.name, env, &f.params, &tps), ret_of(f.ret.as_ref(), &tps).as_ref(), &mut out);
+/// O corpo de uma função ou de um método.
+struct Body<'a> {
+    /// `f`, ou `Tipo.metodo`.
+    name: String,
+    f: &'a Function,
+    /// Os parâmetros de tipo em escopo (da função e, nos métodos, do `impl Caixa<T>`): genéricos apagados, ficam
+    /// `Dyn` dentro do corpo.
+    tps: Vec<String>,
+}
+
+/// Os corpos do programa, cada um com a sua última verificação e os erros que deu.
+struct Bodies<'a> {
+    env: &'a TypeEnv,
+    all: Vec<Body<'a>>,
+    checked: Vec<Option<(Run, Vec<TypeDiag>)>>,
+    /// Ver `Run::loose`.
+    loose: bool,
+}
+
+impl<'a> Bodies<'a> {
+    fn new(prog: &'a Program, env: &'a TypeEnv) -> Self {
+        let names = |tps: &[ayize_parser::ast::TypeParam]| tps.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+        let mut all: Vec<Body<'a>> =
+            prog.functions.iter().map(|f| Body { name: f.name.clone(), f, tps: names(&f.type_params) }).collect();
+        for t in &prog.types {
+            all.extend(t.methods.iter().map(|f| Body { name: format!("{}.{}", t.name, f.name), f, tps: names(&f.type_params) }));
+        }
+        // v0.3: impl block methods
+        for blk in &prog.impl_blocks {
+            all.extend(blk.methods.iter().map(|f| {
+                let mut tps = names(&blk.type_params);
+                tps.extend(names(&f.type_params));
+                Body { name: format!("{}.{}", blk.for_type, f.name), f, tps }
+            }));
+        }
+        let checked = all.iter().map(|_| None).collect();
+        Bodies { env, all, checked, loose: false }
     }
-    for t in &prog.types {
-        for m in &t.methods {
-            let tps = names(&m.type_params);
-            check_block(&m.body, &fn_env(&format!("{}.{}", t.name, m.name), env, &m.params, &tps), ret_of(m.ret.as_ref(), &tps).as_ref(), &mut out);
+
+    /// Repete até não se saber mais nada. `false` se alguma coisa ficou por saber.
+    fn learn(&mut self) -> bool {
+        loop {
+            let changed = self.round(self.loose, false);
+            if !self.checked.iter().flatten().any(|(run, _)| run.missing) {
+                return true;
+            }
+            if !changed && self.loose {
+                return false;
+            }
+            self.loose |= !changed;
         }
     }
-    // v0.3: impl block methods
-    for blk in &prog.impl_blocks {
-        for m in &blk.methods {
-            let mut tps = names(&blk.type_params);
-            tps.extend(names(&m.type_params));
-            check_block(&m.body, &fn_env(&format!("{}.{}", blk.for_type, m.name), env, &m.params, &tps), ret_of(m.ret.as_ref(), &tps).as_ref(), &mut out);
+
+    /// Verifica os corpos que ainda podem dar outra coisa. `true` se se soube mais algum tipo.
+    fn round(&mut self, loose: bool, last: bool) -> bool {
+        let mut changed = false;
+        for (b, checked) in self.all.iter().zip(&mut self.checked) {
+            // O observador junta o que vê em cada volta: aí todas contam.
+            let done = !self.env.observing() && checked.as_ref().is_some_and(|(run, _)| !self.env.learned().is_stale(run, loose, last));
+            if done {
+                continue;
+            }
+            self.env.learned().begin(loose, last);
+            let mut out = Vec::new();
+            // Cada função vê os seus parâmetros com o TIPO ANOTADO (não Dyn) — é isto que torna o shape-check de
+            // tensores EXIGÍVEL: um `a @ b` com formas anotadas incompatíveis falha em compile time.
+            check_block(&b.f.body, &fn_env(&b.name, self.env, &b.f.params, &b.tps), ret_of(b.f.ret.as_ref(), &b.tps).as_ref(), &mut out);
+            let run = self.env.learned().finish();
+            changed |= run.changed;
+            *checked = Some((run, out));
         }
+        changed
     }
-    out
 }
 
 /// Regista os campos, propriedades e métodos de cada struct e `type` do módulo.
@@ -386,7 +420,7 @@ fn checked(
     let t = r.as_ref().ok().map(|t| inf.zonk(t));
     record(r, sp, out);
     for LambdaBody { body, env, open, ret } in std::mem::take(&mut inf.lambdas) {
-        if env.learned().last {
+        if !open.is_empty() && env.learned().is_last() {
             for p in open {
                 let msg = format!("cannot infer the type of the parameter `{p}`: write it (`{p}: …`)");
                 out.push(TypeDiag { code: "E0628", msg, span: span_of(sp) });
@@ -677,7 +711,7 @@ pub(crate) fn check_block(b: &Block, env: &TypeEnv, ret: Option<&Ty>, out: &mut 
             // `let nome [: tipo] = valor` — usa check_let (apanha `let t: int = nil`).
             Stmt::Let { name, ty, value, mutable, .. } => {
                 scan_matches(value, &scope, sp, out);
-                let used = scope.learned().lets.get(&sp.start).cloned();
+                let used = scope.learned().seen(sp.start);
                 let found = checked(&scope, sp, ret, out, |inf, env| match ty {
                     None => inf.expr_for(used.as_ref(), value, env),
                     ty => inf.check_let(ty.as_ref(), value, env),
@@ -965,7 +999,7 @@ fn exits(b: &Block) -> bool {
 
 /// O tipo de uma variável nova. O que nenhum uso disse é um erro (E0628), e fica `dyn` para não dar outros.
 fn complete_or_report(name: &str, t: Ty, value: Option<&Expr>, sp: &Span, env: &TypeEnv, out: &mut Vec<TypeDiag>) -> Ty {
-    let Some(why) = t.missing().filter(|_| env.learned().last) else { return t };
+    let Some(why) = t.missing().filter(|_| env.learned().is_last()) else { return t };
     // O erro de uma closure é o dos parâmetros ou o do corpo, que já saiu.
     if let (Some(Expr::Lambda { .. }), Ty::Func(ps, _)) = (value, &t) {
         if ps.iter().any(|p| p.missing().is_some()) || out.iter().any(|d| d.span.as_ref().is_some_and(|s| s.start >= sp.start && s.end <= sp.end)) {
@@ -1024,7 +1058,9 @@ fn bind_items(names: &[&str], t: &Ty, sp: &Span, scope: &mut TypeEnv, out: &mut 
             Some(t) => {
                 let t = crate::check::reliable(t, scope);
                 let t = complete_or_report(n, t, None, sp, scope, out);
-                scope.learned().missing |= t.missing().is_some();
+                if t.missing().is_some() {
+                    scope.learned().miss();
+                }
                 scope.bind_value(n, t);
             }
             None => scope.bind_dyn(n),
@@ -1871,5 +1907,24 @@ mod tests {
             ("let t = spawn go f(1) let s: string = t.wait()", &[("E0510", "found ?int")]),
             ("let c = chan(1) c <- 1 select { case v = <- c: { print(v + \"a\") } }", &[("E0510", "int and string")]),
         ]);
+    }
+
+    #[test]
+    fn so_se_repete_o_corpo_de_que_ainda_se_aprende() {
+        // `ys` só se conhece na volta a seguir a `xs`, e `zs` nunca.
+        let src = "fn sabida() -> int { return 1 }
+fn aprende() { let xs = [] let ys = [] for x in xs { ys.push(x) } xs.push(1) print(ys) }
+fn falta() { let zs = [] print(zs) }";
+        let prog = Parser::new(ayize_lexer::tokenize(src).unwrap()).parse_program().unwrap();
+        let env = global_env(&prog);
+        let mut bodies = Bodies::new(&prog, &env);
+        assert!(!bodies.learn());
+        bodies.round(true, true);
+        let runs: Vec<&Run> = bodies.checked.iter().flatten().map(|(run, _)| run).collect();
+        assert_eq!((runs[0].since, runs[0].last), (0, false));
+        assert!(runs[1].since > 0 && !runs[1].last);
+        assert!(runs[2].last);
+        let codes: Vec<_> = bodies.checked.iter().flatten().flat_map(|(_, out)| out).map(|d| d.code).collect();
+        assert_eq!(codes, ["E0628"]);
     }
 }
