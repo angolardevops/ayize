@@ -34,11 +34,10 @@ empréstimos tem um custo de aprendizagem alto. A decisão abaixo limita-o a que
 | Memória | contagem de referências com colector de ciclos; o nativo ainda não tem colector | [AEP-0032](../aep/AEP-0032.md) |
 | Tipos | estáticos; a F4 está escrita e falta juntá-la à `develop` | AEP-0043 |
 
-**Medição da cobertura (2026-12-31).** `ayize build --native` da 0.54.0 instalada (macOS arm64) sobre os 148 programas
-de `conformance/` da `develop` que têm `.out`. Geraram binário 10; 9 deram o resultado esperado e 1 deu outro
-(`85-sql-colunas-repetidas`, por investigar). Dos 138 recusados, 84 estão fora do subconjunto compilável. Os outros 54
-falham antes disso, em parte porque usam sintaxe posterior à 0.54.0. O número tem de ser refeito com um binário da
-`develop`: é a primeira tarefa do AEP-0079.
+**Medição da cobertura (2026-12-31).** Com um binário da `develop` (`70d61e41`, macOS arm64), `ayize build --native`
+gerou 10 dos 148 programas de `conformance/`, e os 10 deram a saída e o código esperados. Dos 138 recusados, 137 estão
+fora do subconjunto compilável e 1 é um programa sem `main`. Destes 138, 45 usam concorrência, 35 usam IA ou dados e 58
+só usam o resto da linguagem e da biblioteca. O detalhe está no [AEP-0079](../aep/AEP-0079.md#medição-de-partida).
 
 ## Decisão
 
@@ -115,8 +114,8 @@ AEP-0043 F4 ─> AEP-0043 F5 ─> 80 F1-F2 ─> 79 ─┬─> 81
 
 | Portão | Passa quando | Sem ele não começa |
 |---|---|---|
-| S0 | a F4 do AEP-0043 está na `develop`; a cobertura nativa foi medida com esse binário | nada disto |
-| S1 | ≥ 60 % da conformance que se aplica compila para nativo, com o mesmo resultado | 78 e 81 |
+| S0 | a F4 do AEP-0043 está na `develop`; a cobertura nativa foi medida outra vez depois dela | nada disto |
+| S1 | ≥ 60 % dos programas da conformance sem concorrência nem IA compilam para nativo, com o mesmo resultado (hoje 10 de 68) | 78 e 81 |
 | S2 | um protótipo do verificador de empréstimos (P-OWN-1, no AEP-0078) cumpre os critérios | o resto do 78 |
 | S3 | `spawn`, canais e `select` no nativo, com os limiares do AEP-0081 | qualquer afirmação sobre concorrência |
 | S4 | um programa de sistemas real, escrito em Ayize, fica dentro das metas | mudar a declaração pública |
