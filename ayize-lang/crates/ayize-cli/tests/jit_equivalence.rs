@@ -453,6 +453,9 @@ const CORPUS: &[Case] = &[
     c(include_str!("native/struct-return-fields.az")),
     c(include_str!("native/struct-return-nested.az")),
     c(include_str!("native/struct-return-alias.az")),
+    c(include_str!("native/struct-return-slot.az")),
+    c(include_str!("native/struct-return-tail.az")),
+    c(include_str!("native/struct-return-loop.az")),
     // ── structs partilhados com valores dinâmicos, e criados em ciclos: os mesmos programas do `aot_native` ──
     c(include_str!("native/struct-shared.az")),
     c(include_str!("native/struct-loop.az")),

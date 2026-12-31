@@ -301,6 +301,8 @@ struct Exits<'ctx> {
     sp: Option<BasicValueEnum<'ctx>>,
     /// O local do primeiro parâmetro.
     param_base: usize,
+    /// Onde pôr o struct que a função devolve, se for um novo (ver `returned`).
+    out: Option<PointerValue<'ctx>>,
     /// Os retornos por conferir que a função recebeu (ver `MirFunction::takes_owed`).
     owed: Option<IntValue<'ctx>>,
 }
@@ -449,6 +451,9 @@ impl<'ctx> Codegen<'ctx> {
             }
             for t in &f.params {
                 params.push(llvm_ty(ctx, &struct_tys, t).map(Into::into)?);
+            }
+            if f.returned.fresh {
+                params.push(ctx.ptr_type(AddressSpace::default()).into());
             }
             if f.takes_owed() {
                 params.push(ctx.i64_type().into());
@@ -704,7 +709,8 @@ impl<'ctx> Codegen<'ctx> {
             blocks[0] = start;
         }
         let owed = if f.takes_owed() { Some(fv.get_last_param()?.into_int_value()) } else { None };
-        let exits = Exits { env: env_ptr.filter(|_| f.tail), sp, param_base, owed };
+        let out = if f.returned.fresh { Some(fv.get_last_param()?.into_pointer_value()) } else { None };
+        let exits = Exits { env: env_ptr.filter(|_| f.tail), sp, param_base, out, owed };
 
         // mapa ValueId → valor LLVM produzido.
         let mut values: Vec<Option<BasicValueEnum>> = vec![None; f.value_types.len()];
@@ -837,6 +843,9 @@ impl<'ctx> Codegen<'ctx> {
             }
             Terminator::TailCall { func, args, owes } => {
                 let mut argv: Vec<_> = args.iter().map(|a| self.val(values, *a).map(Into::into)).collect::<Option<_>>()?;
+                if self.mir.functions[*func as usize].returned.fresh {
+                    argv.push(exits.out?.into());
+                }
                 if let Some(owed) = exits.owed {
                     argv.push(self.owing(owed, owes.as_ref())?.into());
                 }
@@ -847,8 +856,36 @@ impl<'ctx> Codegen<'ctx> {
                 let owed = self.owing(exits.owed?, owes.as_ref())?;
                 self.gen_tail_closure(values, *callee, args, owed)
             }
+            Terminator::Ret(Some(v)) if exits.out.is_some() => self.return_struct(f, self.val(values, *v)?.into_pointer_value(), exits.out?),
             _ => self.gen_terminator(term, values, blocks),
         }
+    }
+
+    /// Devolve o struct `v`: copia-o para `out`, a não ser que seja um dos que a função recebeu.
+    fn return_struct(&self, f: &MirFunction, v: PointerValue<'ctx>, out: PointerValue<'ctx>) -> Option<()> {
+        let bd = &self.builder;
+        let Ty::Struct(si) = f.ret else { return None };
+        let func = bd.get_insert_block()?.get_parent()?;
+        if f.returned.given {
+            // Numa chamada em cauda à própria função, os structs passados são ainda estes (ver `tail::dying_structs`).
+            let mut given = self.ctx.bool_type().const_zero();
+            for (i, _) in f.params.iter().enumerate().filter(|(_, t)| **t == f.ret) {
+                let param = func.get_nth_param(i as u32)?.into_pointer_value();
+                let same = bd.build_int_compare(IntPredicate::EQ, v, param, "same").ok()?;
+                given = bd.build_or(given, same, "given").ok()?;
+            }
+            let given_bb = self.ctx.append_basic_block(func, "ret.given");
+            let fresh_bb = self.ctx.append_basic_block(func, "ret.fresh");
+            bd.build_conditional_branch(given, given_bb, fresh_bb).ok()?;
+            bd.position_at_end(given_bb);
+            bd.build_return(Some(&v)).ok()?;
+            bd.position_at_end(fresh_bb);
+        }
+        let sty = self.struct_ty(si);
+        let copy = bd.build_load(sty, v, "ret").ok()?;
+        bd.build_store(out, copy).ok()?;
+        bd.build_return(Some(&out)).ok()?;
+        Some(())
     }
 
     /// `owed` mais o retorno `t`, que esta função deixa por conferir. Ver `ayize_rt_check_owed`.
@@ -1064,7 +1101,12 @@ impl<'ctx> Codegen<'ctx> {
                     .iter()
                     .map(|a| self.val(values, *a).map(Into::into))
                     .collect::<Option<Vec<_>>>()?;
-                if self.mir.functions[*func as usize].takes_owed() {
+                let callee = &self.mir.functions[*func as usize];
+                if let (true, Ty::Struct(si)) = (callee.returned.fresh, ret_ty) {
+                    let n = crate::escape::slots(self.mir, f, inst)?;
+                    argv.push(self.struct_slot(self.struct_ty(*si), n)?.into());
+                }
+                if callee.takes_owed() {
                     argv.push(self.ctx.i64_type().const_zero().into());
                 }
                 let call = self.builder.build_call(fv, &argv, "call").ok()?;
@@ -1105,7 +1147,7 @@ impl<'ctx> Codegen<'ctx> {
                     // Caminho RÁPIDO (campos escalares): agregado numa `alloca` por valor. Fica no bloco de
                     // entrada, para um ciclo não gastar pilha em cada volta.
                     let sty = self.struct_ty(*struct_idx);
-                    let sptr = self.struct_slot(sty, crate::escape::slots(f, inst)?)?;
+                    let sptr = self.struct_slot(sty, crate::escape::slots(self.mir, f, inst)?)?;
                     for (fi, fv) in fields.iter().enumerate() {
                         let v = self.val(values, *fv)?;
                         let fptr = self

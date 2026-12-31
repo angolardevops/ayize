@@ -1,0 +1,12 @@
+// Devolver um struct em cada volta não gasta pilha nem memória.
+struct P { x: int, y: int }
+fn step(p: P, d: int) -> P { return P { x: (p.x + d) % 1000003, y: p.y + 1 } }
+fn deep(p: P, n: int) -> P { if n == 0 { return step(p, 1) }  let r = deep(p, n - 1)  return step(r, n) }
+
+fn main() {
+  let mut p = P { x: 0, y: 0 }
+  let mut i = 0
+  while i < 1000000 { p = deep(p, 2)  i = i + 1 }
+  print(p.x)
+  print(p.y)
+}
