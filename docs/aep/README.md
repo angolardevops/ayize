@@ -86,8 +86,17 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [74](AEP-0074.md) | `decimal` e `Monetary`: contas exactas e dinheiro em qualquer moeda | Standards Track | Accepted |
 | [75](AEP-0075.md) | Tipos entre módulos: `modulo.Tipo` em anotações, literais e padrões, identidade por ficheiro, `check` para lá do `import` | Standards Track | Accepted |
 | [76](AEP-0076.md) | Gráficos (`plot`) e notebook (`ayize kernel`): SVG, HTML e PNG, e Ayize no Jupyter | Standards Track | Accepted |
+| [77](AEP-0077.md) | Serviços na assinatura: `needs` e `provide` | Standards Track | Draft |
+| [78](AEP-0078.md) | Posse e empréstimos: `own`, `ref`, `move` e *lifetimes* inferidos | Standards Track | Draft |
+| [79](AEP-0079.md) | Execução nativa por omissão: cobertura total e código para a máquina | Standards Track | Draft |
+| [80](AEP-0080.md) | Tipos mais fortes com a mesma inferência: genéricos verificados, refinamentos e estreitamento | Standards Track | Draft |
+| [81](AEP-0081.md) | Concorrência e paralelismo ao nível do Go: `spawn` nativo em todos os núcleos | Standards Track | Draft |
+| [82](AEP-0082.md) | Baixo nível: `needs Unsafe`, módulo `mem`, disposição em memória e bibliotecas nativas | Standards Track | Draft |
 
 > Os AEPs 54–60 são os blocos do [ADR-0012](../adr/0012-paradigma-funcional.md) (paradigma funcional).
+
+> Os AEPs 77–82 vêm do [ADR-0013](../adr/0013-linguagem-de-sistemas.md) (linguagem de sistemas), que está em `Proposto`.
+> O 77, o 79, o 80 e o 81 valem mesmo que o ADR não alargue o âmbito.
 
 > Os AEPs 30–39 vêm do [plano de paridade de escala](../language-engineering/AYIZE_SCALE_PARITY_PLAN.md),
 > que liga cada um à ADR LE que o decide e ao trabalho em curso.
@@ -143,6 +152,8 @@ chamadas em cauda, `pow_mod`…). O AEP-1 exige-o para `Final`.
 | 74 — `decimal` e `Monetary` | F1 | F2 a F5 |
 | 75 — tipos entre módulos | F1, F2 | F3 (depois do 43 F4), F4 |
 | 76 — gráficos e notebook | F1 | F2 a F5 |
+
+**Por aprovar:** 77 a 82, escritos a 2026-12-31, sem código.
 
 **Por começar:** 51, 52 (a parte de `crypto` veio pelo 63), 64 e 65. O 44 é o roteiro que liga os AEPs 45 a 52. O 39
 foi substituído pelo 43. Os números 70 (pacote de modelo) e 71 (servir e fazer deploy) estão reservados, sem documento.

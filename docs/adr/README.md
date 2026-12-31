@@ -53,6 +53,7 @@ Nenhum destes começou. Precisam da decisão do comité antes de haver código.
 | [0007](0007-npu.md) | NPU: alvo de inferência por export, não de treino | Proposto | G4 | 10 |
 | [0008](0008-execucao-heterogenea.md) | Execução heterogénea: colocação estática + offload | Proposto | G5 | — |
 | [0009](0009-escala-multi-no.md) | Escala multi-nó: NCCL, FSDP/ZeRO-3, sequência de paralelismos | Proposto | G6 | 21, 23 |
+| [0013](0013-linguagem-de-sistemas.md) | A Ayize também como linguagem de sistemas (altera o 0001, o 0002, o LE-001 e o LE-004) | Proposto | S0 a S4 | 77 a 82 |
 
 As decisões sobre a linguagem (tipos, memória, concorrência, ferramentas) estão nos
 [ADR LE-001 a LE-024](../language-engineering/adr/README.md).
