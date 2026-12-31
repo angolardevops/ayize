@@ -1,0 +1,11 @@
+struct P { x: int }
+
+struct Conta { dono: string, _saldo: int }
+
+enum Cor { Verde, Tom(int) }
+
+contract Fala { fn fala(self) -> string }
+
+const LIMITE = 3
+
+struct _Oculto { a: int }

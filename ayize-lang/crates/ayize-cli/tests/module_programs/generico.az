@@ -1,0 +1,5 @@
+import formas
+struct Gato { nome: string }
+impl formas.Fala for Gato { fn fala(self) -> string { return self.nome + "!" } }
+fn ouve<T: formas.Fala>(x: T) -> string { return x.fala() }
+fn main() { print(ouve(Gato { nome: "Tico" })) }

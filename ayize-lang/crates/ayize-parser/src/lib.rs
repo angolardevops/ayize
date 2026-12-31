@@ -338,7 +338,28 @@ impl Parser {
         Ok(Spanned { line, span: start..self.prev_end(), node })
     }
 
-    /// Um tipo: `int`, `User`, `tensor<T>`, `chan<T>`, `list<T>`, `?T`, `dyn`.
+    /// `nome`, já lido, com o tipo do módulo que se lhe siga: `lib` ou `lib.P` (AEP-0075 §1). Na AST é um só
+    /// nome, com o ponto. O prefixo tem um só segmento.
+    pub(crate) fn qualified(&mut self, name: String) -> Result<String, ParseError> {
+        if !self.eat(&Token::Dot) {
+            return Ok(name);
+        }
+        let full = format!("{name}.{}", self.ident()?);
+        if self.peek() == Some(&Token::Dot) {
+            return Err(self.error(&format!(
+                "a type name has at most one module prefix: import the module that declares the type, instead of `{full}.…`"
+            )));
+        }
+        Ok(full)
+    }
+
+    /// Um nome de contrato: `Show` ou `lib.Show`.
+    pub(crate) fn contract_name(&mut self) -> Result<String, ParseError> {
+        let name = self.ident()?;
+        self.qualified(name)
+    }
+
+    /// Um tipo: `int`, `User`, `lib.User`, `tensor<T>`, `chan<T>`, `list<T>`, `?T`, `dyn`.
     fn parse_type(&mut self) -> Result<Type, ParseError> {
         self.enter_nesting()?;
         let r = self.parse_type_inner();
@@ -414,6 +435,7 @@ impl Parser {
             }
             Some(Token::Question) => Ok(Type::Optional(Box::new(self.parse_type()?))),
             Some(Token::Ident(s)) => {
+                let s = self.qualified(s)?;
                 // Argumentos genéricos opcionais: `Result<int, string>`, `Option<T>`,
                 // `Foo<A, B>` — guardados em `Type::Applied` (para o formatter), mas
                 // verificados como o nome sozinho (genéricos apagados).
@@ -464,6 +486,29 @@ impl Parser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// AEP-0075: `lib.P` é um nome só, em qualquer sítio onde caiba um tipo, um contrato ou uma variante.
+    #[test]
+    fn nomes_com_o_prefixo_do_modulo() {
+        let read = |s: &str| Parser::new(ayize_lexer::tokenize(s).unwrap()).parse_program();
+        let p = read("fn f<T: lib.C>(p: lib.P, xs: [?lib.G<int>]) -> lib.P => p\nimpl lib.C for Q { fn m(self) => 1 }").unwrap();
+        assert_eq!(p.functions[0].type_params[0].bounds, ["lib.C"]);
+        assert_eq!(p.functions[0].ret, Some(Type::Named("lib.P".into())));
+        assert_eq!(p.impl_blocks[0].contract.as_deref(), Some("lib.C"));
+        assert!(matches!(pe("lib.P { x: 1 }"), Expr::StructLit { name, .. } if name == "lib.P"));
+        assert!(matches!(pe("lib.P {}"), Expr::StructLit { name, .. } if name == "lib.P"));
+        assert!(matches!(pe("lib.x"), Expr::Field { .. }));
+        // Numa condição, o `{` abre o bloco: `a.b` é um campo.
+        assert!(read("fn f(a) { if a.b { x: 1 } }").is_err());
+        assert!(read("fn f(a) { if a.b { g() } }").is_ok());
+        let Expr::Match { arms, .. } = pe("match v { lib.Tom(n) => 1, lib.Verde => 2, lib.P { x } => 3 }") else { panic!() };
+        assert!(matches!(&arms[0].pattern, Pattern::Ctor(n, ps) if n == "lib.Tom" && ps.len() == 1));
+        assert!(matches!(&arms[1].pattern, Pattern::Ctor(n, ps) if n == "lib.Verde" && ps.is_empty()));
+        assert!(matches!(&arms[2].pattern, Pattern::Struct { name, .. } if name == "lib.P"));
+        for bad in ["fn f(p: a.b.P) => p", "impl lib.P { fn m(self) => 1 }", "impl C for lib.P { fn m(self) => 1 }"] {
+            assert!(read(bad).is_err(), "{bad}");
+        }
+    }
 
     fn pe(s: &str) -> Expr {
         let toks = ayize_lexer::tokenize(s).unwrap();

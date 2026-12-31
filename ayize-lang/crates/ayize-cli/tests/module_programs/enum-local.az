@@ -1,0 +1,3 @@
+enum Cor { Verde  Tom(int) }
+fn v(c: Cor) -> int { let mut r = 0  match c { Verde => { r = 1 }, Tom(n) => { r = n } }  return r }
+fn main() { print(v(Verde))  print(v(Tom(8))) }

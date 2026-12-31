@@ -5,6 +5,39 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Language — tipos de outros módulos (AEP-0075, F2)
+
+- `lib.P` escreve-se em anotações, literais, padrões, `impl lib.Fala for Q` e limites de genéricos, e as variantes de
+  um enum em `lib.Tom(4)` e `lib.Verde`. O `check` confirma que o nome e os campos existem.
+- **Muda:** num `match`, `Tom(n)` é só a variante de um enum deste ficheiro. A de um módulo escreve-se
+  `lib.Tom(n)`; sem o prefixo, o `check` dá `E0515` e diz o nome certo.
+- **Muda:** um campo `_x` de um struct é privado ao módulo: usá-lo de fora dá `E0557`.
+- **Muda:** `impl X { … }` sobre um tipo que o ficheiro não declara é `E0617`. Os métodos perdiam-se sem aviso.
+
+### Fixed — `ayize fmt` e literais em condições
+
+- `if p == (P { x: 1 }) { … }` mantém os parênteses. O `fmt` tirava-os, e o ficheiro deixava de se conseguir ler.
+
+### Language — identidade dos tipos entre módulos (AEP-0075, F1)
+
+- Um tipo é o do ficheiro que o declara. Dois pacotes com um `util.az` cada um já podem ser usados no mesmo
+  programa: o `util.T` de um respondia pelo do outro, e um programa correcto falhava com `E0556`.
+- **Muda:** o mesmo vale para os enums. O `Cor` de `lib` deixa de passar por `Cor` do programa: dá `E0554`, e não
+  é igual em `==`.
+- Um erro que fale de dois tipos com o mesmo nome diz o ficheiro de cada um.
+- **Muda:** `reflect(v).name` de um enum dá o nome dele (`Cor`, `lib.Cor`), e não `enum`. `reflect(lib.P)` já não
+  devolve os campos de um `P` homónimo do programa.
+
+### Toolchain — `ayize add` só com o endereço
+
+- `ayize add github.com/u/axum@v1.2.0` junta uma dependência com o nome que o pacote declara no seu `Ayize.toml`.
+  Sem `@`, escreve a versão estável mais alta. Um repositório que não é uma biblioteca é erro.
+
+### Fixed — padrões de struct em módulos
+
+- Dentro de um módulo importado, um padrão `P { .. }` casa com o struct `P` desse módulo. Antes nunca casava, e o
+  `match` caía no `_` sem aviso.
+
 ### Stdlib — os modelos cumprem o contrato, e gravam-se (AEP-0069, 2/3)
 
 - `Gpt`, `Llama` e `Classifier` têm as mesmas formas: `train(data, config)`, `generate(prompt, max_tokens, …)`,

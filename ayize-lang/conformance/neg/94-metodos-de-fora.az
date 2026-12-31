@@ -1,0 +1,5 @@
+import pecas
+
+impl pecas.P { fn dobro(self) => self.x * 2 }
+
+fn main() {}

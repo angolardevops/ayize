@@ -978,6 +978,10 @@ impl Gen {
                 };
                 match last.filter(|n| n.starts_with(char::is_uppercase)) {
                     Some(n) => I::GetMember { d, a, k: self.text(&format!("{n}.{name}"))? },
+                    None if name.starts_with('_') => {
+                        self.c.home = crate::env::home(&self.env);
+                        I::GetPrivate { d, a, k: self.text(name)? }
+                    }
                     None => I::GetField { d, a, k: self.text(name)? },
                 }
             }
@@ -1578,7 +1582,7 @@ impl Gen {
         for arm in arms {
             let names = arm.pattern.names();
             let first = self.next;
-            self.c.patterns.push((arm.pattern.clone(), first, arm.guard.is_none()));
+            self.c.patterns.push((eval::qualify_pattern(&arm.pattern, &self.env), first, arm.guard.is_none()));
             let k = idx(self.c.patterns.len() - 1)?;
             let miss = self.emit(I::Match { a: v, k, to: 0 })?;
             let mut refused = (Vec::new(), false);
@@ -1676,7 +1680,7 @@ impl Gen {
         for _ in p.names() {
             self.temp()?;
         }
-        self.c.patterns.push((p.clone(), first, true));
+        self.c.patterns.push((eval::qualify_pattern(p, &self.env), first, true));
         let k = idx(self.c.patterns.len() - 1)?;
         self.emit(I::Fit { a: v, k })?;
         Ok(first)

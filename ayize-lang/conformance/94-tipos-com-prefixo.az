@@ -1,0 +1,67 @@
+// AEP-0075 §1 e §2: um tipo, uma variante ou um contrato de um módulo escreve-se com o nome do módulo.
+import json
+import parallel
+import formas
+import formas as f
+
+enum Cor {
+    Tom(int)
+}
+
+struct Quadro {
+    cor: formas.Cor
+    pontos: list<formas.P>
+}
+
+struct Gato {
+    nome: string
+}
+
+impl formas.Fala for Gato {
+    fn fala(self) -> string => "${self.nome}: miau"
+}
+
+fn soma(q: Quadro) -> int => q.pontos.map(fn(p) => p.x).sum()
+
+fn tom(c: formas.Cor) -> int => match c { formas.Verde => { 0 }, formas.Tom(n) => { n } }
+
+fn ouve<T: formas.Fala>(x: T) -> string => x.fala()
+
+fn talvez(p: ?formas.P) -> int => match p { nil => { -1 }, formas.P { x } => { x } }
+
+// As duas `Tom` são variantes diferentes.
+fn qual(c) => match c { Tom(_) => { "daqui" }, formas.Tom(_) => { "do módulo" }, _ => { "outra" } }
+
+fn main() {
+    let q = Quadro { cor: formas.Tom(3), pontos: [formas.P { x: 1 }, formas.novo(2)] }
+    print(soma(q), tom(q.cor), tom(formas.Verde))
+    print(q)
+    print(ouve(Gato { nome: "Tico" }), talvez(nil), talvez(formas.P { x: 7 }))
+    print(qual(Tom(1)), qual(formas.Tom(1)), qual(formas.Verde))
+    print(formas.nivel(formas.Tom(4)), formas.novo(1) == f.P { x: 1 })
+
+    // Desfazer num `let`, num `for` e num parâmetro.
+    let formas.P { x } = formas.novo(5)
+    for formas.P { x: n } in q.pontos {
+        print(x, n)
+    }
+    let dobro = fn(formas.P { x: v }) => v * 2
+    print(dobro(q.pontos[1]))
+
+    // Copiar um valor com campos privados é permitido: ninguém os nomeia.
+    let c = formas.conta("Ana")
+    let d = formas.Conta { ..c, dono: "Rui" }
+    let formas.Conta { dono, .. } = d
+    print(dono, formas.saldo(d))
+
+    // Numa condição, o literal leva parênteses.
+    if q.pontos[0] == (formas.P { x: 1 }) {
+        print("igual")
+    }
+    print(json.parse("{\"x\": 9}", formas.P)?)
+
+    // Nos workers do `parallel.map`, os nomes querem dizer o mesmo.
+    let cores = [formas.Tom(1), formas.Verde]
+    print(parallel.map(cores, fn(c) => match c { formas.Tom(n) => { n }, _ => { 0 } }))
+    print(formas.niveis(cores))
+}

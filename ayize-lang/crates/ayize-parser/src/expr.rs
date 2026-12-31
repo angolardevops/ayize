@@ -415,6 +415,9 @@ impl Parser {
                 // Literal de struct `Nome { campo: valor, ... }` — só fora de condições.
                 if self.peek() == Some(&Token::LBrace) && !self.no_struct_literal {
                     self.parse_struct_lit(s)
+                } else if !self.no_struct_literal && self.at_module_literal() {
+                    let name = self.qualified(s)?;
+                    self.parse_struct_lit(name)
                 } else {
                     Ok(Expr::Ident(s.into(), self.prev_span()))
                 }
@@ -748,6 +751,18 @@ impl Parser {
         let iter = Box::new(self.parse_expr(0)?);
         let cond = if self.eat(&Token::If) { Some(Box::new(self.parse_expr(0)?)) } else { None };
         Ok(Expr::ListComp { map, expr: Box::new(expr), pattern, iter, cond })
+    }
+
+    /// `true` se depois do nome vem `.P { campo: …`, `.P { ..base` ou `.P {}`: o literal de um tipo de um módulo.
+    /// Olha para dentro da chaveta porque `a.b {` também pode ser um campo seguido de outra coisa.
+    fn at_module_literal(&self) -> bool {
+        let at = |i: usize| self.toks.get(self.pos + i).map(|(t, _)| t);
+        matches!((at(0), at(1), at(2)), (Some(Token::Dot), Some(Token::Ident(_)), Some(Token::LBrace)))
+            && match at(3) {
+                Some(Token::RBrace | Token::DotDot) => true,
+                Some(_) => at(4) == Some(&Token::Colon),
+                None => false,
+            }
     }
 
     /// `Nome { campo: valor, ... }` ou `Nome { ..base, campo: valor }` — o `Nome` já foi consumido.

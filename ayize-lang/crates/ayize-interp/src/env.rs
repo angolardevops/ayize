@@ -88,14 +88,14 @@ pub struct Scope {
 }
 
 #[derive(Default)]
-struct Modules(Vec<Env>);
+struct Modules(Vec<(String, Env)>);
 
 /// O que um env global preguiçoso precisa para construir um nome no primeiro uso: o
 /// programa, e o contexto em que o teria construído logo (o módulo, que qualifica os
 /// tipos das anotações, e o ficheiro, para o depurador).
 pub(crate) struct LazyGlobal {
     pub(crate) prog: Arc<ayize_parser::ast::Program>,
-    /// O módulo `.az` que o programa é (`lib`), ou `None` no programa principal.
+    /// A etiqueta do módulo `.az` que o programa é (`lib`: ver `typing::module_label`), ou `None` no programa principal.
     pub(crate) module: Option<String>,
     /// O ficheiro do módulo, ou `None` no programa principal.
     pub(crate) file: Option<std::path::PathBuf>,
@@ -104,13 +104,18 @@ pub(crate) struct LazyGlobal {
     pub(crate) checked: bool,
     /// Os nomes de tipo do programa, resolvidos uma vez por env (ver `typing::NameCtx`).
     names: std::cell::OnceCell<Rc<crate::typing::NameCtx>>,
+    /// Os módulos `.az` que importa, pelo nome a que os ligou (AEP-0075: `lib.P`).
+    imported: RefCell<Imported>,
 }
+
+/// (nome ligado pelo `import`, o módulo).
+pub(crate) type Imported = Vec<(String, Rc<LazyGlobal>)>;
 
 impl LazyGlobal {
     /// Os nomes de tipo do programa. Só se chama dentro do contexto do módulo (ver
     /// `crate::with_lazy_ctx`), que é o que a qualificação dos tipos lê.
     pub(crate) fn names(&self) -> Rc<crate::typing::NameCtx> {
-        self.names.get_or_init(|| Rc::new(crate::typing::NameCtx::from_program(&self.prog))).clone()
+        self.names.get_or_init(|| Rc::new(crate::typing::NameCtx::from_program(&self.prog, self.imported.borrow().clone()))).clone()
     }
 }
 
@@ -126,7 +131,7 @@ pub(crate) enum Origin<'a> {
     Main,
     /// O programa principal, numa tarefa `spawn` (a `main` já o carregou e validou).
     Task,
-    /// Um módulo `.az`: o nome com que é importado e o ficheiro.
+    /// Um módulo `.az`: a etiqueta (ver `typing::module_label`) e o ficheiro.
     Module(&'a str, &'a std::path::Path),
 }
 
@@ -151,6 +156,7 @@ pub(crate) fn global_lazy(prog: Arc<ayize_parser::ast::Program>, origin: Origin)
         file,
         checked: matches!(origin, Origin::Task),
         names: std::cell::OnceCell::new(),
+        imported: RefCell::new(Vec::new()),
     };
     Rc::new(RefCell::new(Scope { vars: Vars::Map(VarMap::default()), parent: None, lazy: Some(Rc::new(lazy)), modules: None, version: 1 }))
 }
@@ -219,6 +225,74 @@ pub(crate) fn defers_type(env: &Env, name: &str, is_struct: bool) -> bool {
 /// O `LazyGlobal` de `env`, se for um global preguiçoso.
 pub(crate) fn lazy_of(env: &Env) -> Option<Rc<LazyGlobal>> {
     env.borrow().lazy.clone()
+}
+
+/// Nos escopos de um worker do `parallel` não há módulos carregados: a etiqueta do módulo da função e a de cada
+/// módulo que ele importa (prefixadas por isto) vão com ela, com nomes que nenhum programa pode escrever.
+const LABEL: &str = "@module ";
+
+/// O que [`home`] e [`import_label`] precisam num worker, para uma função definida em `scope`.
+pub(crate) fn labels(scope: &Env) -> Vec<(String, String)> {
+    let root = root(scope);
+    if lazy_of(&root).is_none() {
+        // Já num worker: as que vieram com a função passam ao seguinte.
+        let sent: Vec<(String, String)> = locals(scope)
+            .into_iter()
+            .filter_map(|(name, v)| match v {
+                Value::Str(l) if name.starts_with(LABEL) => Some((name, l.as_ref().clone())),
+                _ => None,
+            })
+            .collect();
+        if !sent.is_empty() {
+            return sent;
+        }
+    }
+    let own = lazy_of(&root).and_then(|lz| lz.module.clone()).map(|m| (LABEL.to_string(), m));
+    let imported = root.borrow().imported();
+    own.into_iter().chain(imported.into_iter().filter_map(|(b, lz)| Some((format!("{LABEL}{b}"), lz.module.clone()?)))).collect()
+}
+
+fn sent_label(scope: &Env, binding: &str) -> Option<String> {
+    match crate::lookup(scope, &format!("{LABEL}{binding}")) {
+        Some(Value::Str(s)) => Some(s.as_ref().clone()),
+        _ => None,
+    }
+}
+
+/// A etiqueta do módulo a que o código em `scope` pertence (ver `typing::module_label`); vazia no programa.
+pub(crate) fn home(scope: &Env) -> String {
+    match lazy_of(&root(scope)) {
+        Some(lz) => lz.module.clone().unwrap_or_default(),
+        None => sent_label(scope, "").unwrap_or_default(),
+    }
+}
+
+/// Se o código em `scope` pertence ao módulo com a etiqueta `module`: o `home(scope) == module`, sem cópias.
+pub(crate) fn is_home(scope: &Env, module: &str) -> bool {
+    let e = scope.borrow();
+    match (&e.parent, &e.lazy) {
+        (Some(p), _) => is_home(p, module),
+        (None, Some(lz)) => lz.module.as_deref().unwrap_or_default() == module,
+        (None, None) => {
+            drop(e);
+            sent_label(scope, "").unwrap_or_default() == module
+        }
+    }
+}
+
+/// O env do módulo que `scope` importa com o nome `binding`.
+pub(crate) fn import_env(scope: &Env, binding: &str) -> Option<Env> {
+    let root = root(scope);
+    let found = root.borrow().modules.iter().flat_map(|m| &m.0).rev().find(|(b, _)| b == binding).map(|(_, e)| e.clone());
+    found
+}
+
+/// A etiqueta do módulo que `scope` importa com o nome `binding`.
+pub(crate) fn import_label(scope: &Env, binding: &str) -> Option<String> {
+    match import_env(scope, binding) {
+        Some(e) => lazy_of(&e)?.module.clone(),
+        None => sent_label(scope, binding),
+    }
 }
 
 /// O env global onde `scope` assenta (o do programa, ou o do módulo da função que corre).
@@ -340,7 +414,7 @@ impl Scope {
 
     /// Os envs dos módulos que este escopo importa.
     pub(crate) fn modules(&self) -> Vec<Env> {
-        self.modules.as_ref().map(|m| m.0.clone()).unwrap_or_default()
+        self.modules.iter().flat_map(|m| &m.0).map(|(_, e)| e.clone()).collect()
     }
 
     /// Segura o env de um módulo que este escopo importa, enquanto o escopo viver.
@@ -348,13 +422,21 @@ impl Scope {
     /// PORQUÊ: o registo de tipos só tem o env por uma referência fraca (ver
     /// `TaskCtx::lazy_types`). As funções exportadas também o seguram, mas um módulo pode só
     /// ter tipos: sem isto, `json.parse(texto, lib.User)` já não encontrava `lib.User`.
-    pub(crate) fn keep_module(&mut self, module: Env) {
-        self.modules.get_or_insert_default().0.push(module);
+    pub(crate) fn keep_module(&mut self, binding: &str, module: Env) {
+        if let (Some(me), Some(lz)) = (&self.lazy, lazy_of(&module)) {
+            me.imported.borrow_mut().push((binding.to_string(), lz));
+        }
+        self.modules.get_or_insert_default().0.push((binding.to_string(), module));
+    }
+
+    /// Os módulos `.az` que este escopo importa, pelo nome a que os ligou.
+    pub(crate) fn imported(&self) -> Imported {
+        self.modules.iter().flat_map(|m| &m.0).filter_map(|(b, e)| Some((b.clone(), lazy_of(e)?))).collect()
     }
 
     /// Os envs dos módulos importados, que este escopo deixa de segurar.
     pub(crate) fn take_modules(&mut self) -> Vec<Env> {
-        self.modules.take().map(|m| m.0).unwrap_or_default()
+        self.modules.take().map(|m| m.0.into_iter().map(|(_, e)| e).collect()).unwrap_or_default()
     }
 
     /// Para o colector de ciclos (`gc`): visita os valores (`f`) e o pai (`p`) deste escopo.

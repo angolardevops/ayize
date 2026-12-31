@@ -7,6 +7,8 @@
 //! Só corre a sério com a feature `jit` (LLVM 18). Sem ela, `--native` recusa de forma
 //! limpa e o teste no-opa (passa), para não bloquear a CI base.
 
+mod module_programs;
+
 use std::process::Command;
 
 /// `ayize run <path>` (interpretador) → stdout sem linhas de diagnóstico (`[...]`).
@@ -1051,4 +1053,34 @@ fn native_build_is_reproducible() {
         assert!(build("um", "app") == build("outra-pasta", "outro-nome"), "{tag}: os binários diferem");
     }
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// AEP-0075: com tipos de outros módulos, o nativo dá o mesmo que o interpretador ou recusa; nunca
+/// produz um executável que dê outro resultado.
+#[test]
+fn native_module_types_match_or_are_refused() {
+    use module_programs::{interpret, output, project, Expect, PROGRAMS};
+    if !cfg!(feature = "jit") {
+        eprintln!("feature `jit` desligada — a saltar (compila com --features jit para correr)");
+        return;
+    }
+    let dir = project("aot_modules");
+    for &(name, _, expect) in PROGRAMS {
+        let interpreted = interpret(&dir, name, expect);
+        let bin = std::path::Path::new(env!("CARGO_BIN_EXE_ayize"));
+        let exe = dir.join(format!("{name}.bin"));
+        let (code, _, stderr) = output(&dir, bin, &["build", "--native", &format!("{name}.az"), "-o", &format!("{name}.bin")]);
+        if expect == Expect::Compiles {
+            assert!(code == Some(0) && exe.exists(), "{name}: the native build failed\n{stderr}");
+            let (code, stdout, stderr) = output(&dir, &exe, &[]);
+            assert_eq!((code, stdout), interpreted, "{name}: the native binary diverges from the interpreter\n{stderr}");
+            continue;
+        }
+        assert!(code != Some(0) && !exe.exists(), "{name}: should not build to native");
+        // Um erro que o `check` apanha sai com o seu código; os outros estão fora do que se compila.
+        let refused = stderr.contains("outside the compiled subset");
+        let checked = matches!(expect, Expect::Fails(error) if stderr.contains(error));
+        assert!(refused || checked, "{name}: {stderr}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -677,7 +677,7 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>, dbg: bool) -> String {
                 .collect();
             drop(f);
             seen.pop();
-            format!("{type_name} {{ {} }}", parts.join(", "))
+            format!("{} {{ {} }}", crate::typing::shown(type_name), parts.join(", "))
         }
         Value::Result(true, v) => format!("Ok({})", display_guarded(v, seen, dbg)),
         Value::Result(false, v) => format!("Err({})", display_guarded(v, seen, dbg)),
@@ -853,7 +853,7 @@ impl std::fmt::Debug for Value {
             Tuple(xs) => write!(f, "Tuple({xs:?})"),
             Map(m) => write!(f, "Map({:?})", m.borrow()),
             KwArgs(k) => write!(f, "KwArgs({k:?})"),
-            Struct { type_name, fields } => write!(f, "Struct({type_name}, {:?})", fields.borrow()),
+            Struct { type_name, fields } => write!(f, "Struct({}, {:?})", crate::typing::shown(type_name), fields.borrow()),
             Result(true, v) => write!(f, "Ok({v:?})"),
             Result(false, v) => write!(f, "Err({v:?})"),
             Closure(_) => write!(f, "<closure>"),

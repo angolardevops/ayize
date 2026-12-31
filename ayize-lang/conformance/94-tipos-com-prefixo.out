@@ -1,0 +1,13 @@
+3 3 0
+Quadro { cor: Tom(3), pontos: [formas.P { x: 1 }, formas.P { x: 2 }] }
+Tico: miau -1 7
+daqui do módulo outra
+4 true
+5 1
+5 2
+4
+Rui 10
+igual
+formas.P { x: 9 }
+[1, 0]
+[1, 0]

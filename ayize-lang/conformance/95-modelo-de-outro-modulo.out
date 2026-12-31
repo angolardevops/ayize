@@ -1,0 +1,4 @@
+12 8 10
+[3, 2]
+Tico
+[E0554] `usa`: parameter `m` expects contract Predictor, got struct modelos.Mudo, which has no method `predict`

@@ -1,0 +1,29 @@
+struct P {
+    x: int
+}
+
+struct Conta {
+    dono: string
+    _saldo: int
+}
+
+enum Cor {
+    Verde
+    Tom(int)
+}
+
+contract Fala {
+    fn fala(self) -> string
+}
+
+const LIMITE = 3
+
+fn novo(x: int) -> P => P { x: x }
+
+fn conta(dono: string) -> Conta => Conta { dono: dono, _saldo: 10 }
+
+fn saldo(c: Conta) -> int => c._saldo
+
+fn nivel(c: Cor) -> int => match c { Verde => { 0 }, Tom(n) => { n } }
+
+fn niveis(cs: list<Cor>) => cs.map(fn(c) => match c { Tom(n) => { n }, _ => { 0 } })

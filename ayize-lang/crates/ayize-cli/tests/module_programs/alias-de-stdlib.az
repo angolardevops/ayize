@@ -1,0 +1,2 @@
+import formas as math
+fn main() { let p = math.P { x: 5 }  print(p.x)  print(math.novo(6).x) }

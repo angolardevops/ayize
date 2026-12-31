@@ -1,0 +1,2 @@
+import formas
+fn main() { let c = formas.Tom(2)  match c { Tom(n) => { print("Tom", n) }, _ => { print("outra") } } }

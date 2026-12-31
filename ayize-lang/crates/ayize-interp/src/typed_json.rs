@@ -198,7 +198,7 @@ fn decode_enum(q: &str, j: &Json, path: &mut String, strict: bool) -> Result<Val
             ))
         }
     };
-    Ok(Value::Enum { enum_name: Rc::new(info.bare.clone()), variant: Rc::new(name.clone()), payload: Rc::new(values) })
+    Ok(Value::Enum { enum_name: Rc::new(q.to_string()), variant: Rc::new(name.clone()), payload: Rc::new(values) })
 }
 
 /// Corre `f` com `seg` acrescentado ao caminho, e repõe-no depois.

@@ -128,6 +128,52 @@ pub fn newest_tag(url: &str) -> Result<String, String> {
         .ok_or_else(|| format!("`{url}` has no stable version tag (vX.Y.Z)\n  hint: ask for a pre-release with --tag, or for a commit with --rev"))
 }
 
+/// Separa `github.com/u/axum@v1.2.0` em URL e versão. Sem esquema é `https://`, como no `go get`. O `@` de
+/// `git@host:u/r` não é uma versão: uma versão não tem `/` nem `:`.
+pub fn split_source(source: &str) -> Result<(String, Option<String>), String> {
+    let (url, version) = match source.rsplit_once('@') {
+        Some((u, v)) if !v.contains(['/', ':']) => (u, Some(v)),
+        _ => (source, None),
+    };
+    if version == Some("") {
+        return Err(format!("`{source}` has nothing after the `@`\n  hint: write a version, `{url}@v1.2.0`, or leave the `@` out for the newest"));
+    }
+    if url.starts_with(['.', '/', '~']) {
+        return Err(format!("`{source}` is a local path\n  hint: ayize add <name> --path {url}"));
+    }
+    let scp = url.split('/').next().is_some_and(|h| h.contains('@') && h.contains(':'));
+    let full = if url.contains("://") || scp {
+        url.to_string()
+    } else if url.split('/').next().is_some_and(|h| h.contains('.') || h.contains(':')) {
+        format!("https://{url}")
+    } else {
+        return Err(format!("`{source}` does not say which host it is on\n  hint: ayize add github.com/{url}"));
+    };
+    git::validate_url(&full)?;
+    Ok((full, version.map(String::from)))
+}
+
+/// O nome que o pacote declara no `Ayize.toml` do commit pedido: o do `import`. O do repositório pode ser outro.
+pub fn declared_name(url: &str, tag: Option<&str>, rev: Option<&str>) -> Result<String, String> {
+    let commit = match (tag, rev) {
+        (Some(t), _) => {
+            let v = semver::Version::parse(t).ok_or_else(|| format!("`{t}` is not a version (vX.Y.Z)\n  hint: for a commit, use --rev"))?;
+            git::find_tag(url, t, &v)?.1
+        }
+        (None, Some(r)) => r.to_string(),
+        (None, None) => return Err(format!("`{url}`: no version to read")),
+    };
+    let at = git::ensure_checkout(url, &commit)?.path.join("Ayize.toml");
+    if !at.is_file() {
+        return Err(format!("`{url}` is not an Ayize package (no Ayize.toml at {})", tag.or(rev).unwrap_or("HEAD")));
+    }
+    let m = manifest::Manifest::load(&at)?;
+    if !m.is_lib() {
+        return Err(format!("`{}` ({url}) is a program, not a library: it has no `lib` in its Ayize.toml", m.name));
+    }
+    Ok(m.name)
+}
+
 /// O que o `ayize update` encontrou para uma dependência directa.
 pub struct Upgrade {
     pub name: String,
@@ -307,6 +353,20 @@ pub fn find_project_root() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_source_separa_o_url_da_versao() {
+        let ok = |s: &str| split_source(s).unwrap();
+        assert_eq!(ok("github.com/u/axum"), ("https://github.com/u/axum".into(), None));
+        assert_eq!(ok("github.com/u/axum@v1.2.0"), ("https://github.com/u/axum".into(), Some("v1.2.0".into())));
+        assert_eq!(ok("git@github.com:u/axum"), ("git@github.com:u/axum".into(), None));
+        assert_eq!(ok("git@github.com:u/axum@v1.0.0").1.as_deref(), Some("v1.0.0"));
+        assert_eq!(ok("file:///tmp/r@v0.1.0"), ("file:///tmp/r".into(), Some("v0.1.0".into())));
+        for (s, hint) in [("u/axum", "github.com/u/axum"), ("../axum", "--path ../axum"), ("github.com/u/axum@", "nothing after")] {
+            assert!(split_source(s).unwrap_err().contains(hint), "{s}");
+        }
+        assert!(split_source("https://h/a/../../x").is_err());
+    }
 
     #[test]
     fn remove_dep_conserva_o_resto() {

@@ -1,0 +1,4 @@
+import formas
+struct Gato { nome: string }
+impl formas.Fala for Gato { fn fala(self) -> string { return self.nome + "!" } }
+fn main() { let g = Gato { nome: "Tico" }  print(g.fala()) }
