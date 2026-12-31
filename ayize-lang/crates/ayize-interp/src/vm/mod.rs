@@ -291,7 +291,8 @@ pub(crate) enum Pack {
 #[derive(Clone, Copy)]
 pub(crate) enum Ai {
     Train,
-    Infer,
+    /// Com o método que o tipo declarado do modelo manda chamar.
+    Infer(Option<ayize_parser::model::Verb>),
     Embed,
 }
 
@@ -1880,9 +1881,9 @@ fn create(i: I, c: &Code, scope: &Env, r: &mut [Value]) -> EvalResult<()> {
             let mut args = args(2, a).into_iter();
             let (Some(model), Some(with)) = (args.next(), args.next()) else { return Err(broken()) };
             let v = match what {
-                Ai::Train => eval::ai_train(&model, with)?,
-                Ai::Infer => eval::ai_infer(&model, with)?,
-                Ai::Embed => eval::ai_embed(&model, with)?,
+                Ai::Train => crate::model::train(&model, with)?,
+                Ai::Infer(by) => crate::model::infer(&model, with, by)?,
+                Ai::Embed => crate::model::embed(&model, with)?,
             };
             (d, v)
         }

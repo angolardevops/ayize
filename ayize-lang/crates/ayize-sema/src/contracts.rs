@@ -8,6 +8,7 @@
 use crate::diag::Diagnostic;
 use crate::imports::{Imports, Named};
 use ayize_parser::ast::{Contract, Function, Program, TypeDecl};
+use ayize_parser::model::find_contract;
 
 /// Os métodos do `contract` que o `type` NÃO satisfaz (vazio = satisfaz tudo).
 /// Estrutural: compara por nome + número de parâmetros.
@@ -95,7 +96,7 @@ pub fn check_contracts(prog: &Program, imports: &Imports) -> Vec<Diagnostic> {
                 }
             }
         } else {
-            prog.contracts.iter().find(|c| c.name == cname)
+            find_contract(prog, cname)
         };
         match found {
             None => {
@@ -112,11 +113,15 @@ pub fn check_contracts(prog: &Program, imports: &Imports) -> Vec<Diagnostic> {
                 let contract = strict.as_ref().unwrap_or(contract);
                 for missing in missing_in(&methods_of(prog, tname), contract, prog.file_pure.is_some()) {
                     if seen.insert((tname.into(), cname.into(), missing.clone())) {
-                        let why = match contract.methods.iter().any(|m| m.name == missing && m.pure)
-                            && methods_of(prog, tname).iter().any(|m| m.name == missing)
-                        {
-                            true => format!("method `{missing}` must be `@pure`, as the contract declares it"),
-                            false => format!("missing method `{missing}`"),
+                        let args = |n: usize| n.saturating_sub(1);
+                        let want = contract.methods.iter().find(|m| m.name == missing).map(|m| args(m.params.len()));
+                        let found = methods_of(prog, tname).into_iter().find(|m| m.name == missing);
+                        let why = match (found.map(|m| args(m.params.len())), want) {
+                            (Some(n), Some(want)) if n != want => {
+                                format!("method `{missing}` takes {n} argument(s), and the contract has {want}")
+                            }
+                            (Some(_), _) => format!("method `{missing}` must be `@pure`, as the contract declares it"),
+                            (None, _) => format!("missing method `{missing}`"),
                         };
                         diags.push(Diagnostic::error_span(
                             "E0560",
@@ -167,7 +172,7 @@ pub fn check_generics(prog: &Program, imports: &Imports) -> Vec<Diagnostic> {
             }
             for b in &tp.bounds {
                 let known = match b.contains('.') {
-                    false => prog.contracts.iter().any(|c| &c.name == b),
+                    false => find_contract(prog, b).is_some(),
                     true => match imports.find(b, &tp.span) {
                         Ok(found) => matches!(found, None | Some(Named::Contract(_))),
                         Err(d) => {
@@ -183,7 +188,10 @@ pub fn check_generics(prog: &Program, imports: &Imports) -> Vec<Diagnostic> {
                             format!("unknown contract `{b}` in the bound of type parameter `{}` of {owner}", tp.name),
                             &tp.span,
                         )
-                        .with_hint("a bound must be a `contract` declared in this module, or `lib.C` from an imported one"),
+                        .with_hint(
+                            "a bound must be a `contract` declared in this module, `lib.C` from an imported one, or a \
+                             built-in one such as `Predictor`",
+                        ),
                     );
                 }
             }

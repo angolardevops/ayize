@@ -1469,7 +1469,7 @@ pub(crate) fn teardown_isolated(env: &Env, program: &Program) {
 
 fn build_env(program: &Arc<Program>, base: Option<&Path>, origin: crate::env::Origin) -> Result<Env, String> {
     let g = crate::env::global_lazy(program.clone(), origin);
-    let mut visited = HashSet::new();
+    let mut visited = Vec::new();
     crate::define_program_into(program, &g, base, &mut visited)?;
     Ok(g)
 }

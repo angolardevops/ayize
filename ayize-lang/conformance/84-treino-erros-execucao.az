@@ -25,7 +25,7 @@ fn main() {
     let clf = gpt.classifier(8, 8, 8, 16, 2, 2, 7)
     g.lora(2)
     train g { data: ids, steps: 3 }
-    let antes = g.features(ids)
+    let antes = g.embed(ids)
 
     // `from:`
     tenta(g, { "data": ids, "from": gpt.new(8, 8, 4, 16, 2, 7) })
@@ -71,7 +71,7 @@ fn main() {
     falha(fn() => train g { data: ids, steps: 1, lr: negativo })
 
     // nada disto treinou
-    print(g.features(ids) == antes)
+    print(g.embed(ids) == antes)
 }
 
 // Sem tipo conhecido, o erro só aparece ao correr: é esse que este caso mostra.

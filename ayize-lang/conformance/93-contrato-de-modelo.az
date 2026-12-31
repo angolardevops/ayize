@@ -1,0 +1,128 @@
+// AEP-0069: um modelo escrito em Ayize usa-se com `train`, `infer` e `embed`, como um builtin.
+import gpt
+import linalg
+import nn
+import task
+
+struct Linear { inputs: int, w: Var, b: Var }
+
+fn linear(inputs: int, seed: int) -> Result<Linear, string> {
+    return Ok(Linear {
+        inputs: inputs,
+        w: nn.param(linalg.randn(inputs, 1, seed)),
+        b: nn.param(linalg.matrix(1, 1, [0.0])?),
+    })
+}
+
+impl Linear {
+    fn forward(self, rows: list<list<float>>) -> Result<Var, string> {
+        let x = linalg.matrix(rows.len(), self.inputs, rows.flatten())?
+        return Ok(nn.add_bias(nn.matmul(nn.param(x), self.w), self.b))
+    }
+
+    fn predict(self, input: list<float>) -> Result<float, string> {
+        if input.len() != self.inputs { return Err("expected ${self.inputs} input(s), got ${input.len()}") }
+        return Ok(self.forward([input])?.value().to_list()[0])
+    }
+
+    fn train(self, data: list<(list<float>, float)>, config: TrainConfig) -> Result<TrainResult, string> {
+        // Every step uses all the data, so one epoch is one step.
+        let steps = if config.steps != nil { config.steps } else { config.epochs }
+        let rate = if config.lr != nil { config.lr } else { 0.1 }
+        let y = linalg.matrix(data.len(), 1, data.map(fn(d) => d[1]))?
+        let opt = nn.adam(nn.params(self), rate)
+        let losses = []
+        for _ in 0..steps {
+            opt.zero_grad()
+            let loss = nn.mse(self.forward(data.map(fn(d) => d[0]))?, y)
+            nn.backward(loss)
+            opt.step()
+            losses.push(loss.value().to_list()[0])
+        }
+        return Ok(TrainResult {
+            loss: losses.last(), first_loss: losses[0], final_loss: losses.last(),
+            steps: steps, epochs: steps,
+        })
+    }
+}
+
+// Mostra o que o `train` lhe dá.
+struct Probe { name: string }
+impl Trainable for Probe {
+    fn train(self, data, config: TrainConfig) {
+        print(data, config)
+        return TrainResult { loss: 1, first_loss: 2, final_loss: 1, steps: 1, epochs: 1 }
+    }
+}
+
+struct Both { n: int }
+impl Both {
+    fn predict(self, input) { return "predict ${input}" }
+    fn generate(self, prompt, max_tokens, temperature, seed) { return [max_tokens, temperature, seed] }
+    fn embed(self, input) { return [1.0, 2.0] }
+}
+
+struct Short { n: int }
+impl Short { fn predict(self) { return 1 } }
+
+fn by_type(m: Predictor) { return infer m on 1 }
+fn by_generator(m: Generator) { return infer m on [1] }
+fn by_bound<T: Predictor>(m: T) { return [1, 2].map(fn(x) => infer m on x) }
+
+fn accuracy(m: Predictor, examples: list<(dyn, dyn)>) -> float {
+    let hits = examples.filter(fn(e) => (infer m on e[0]) == e[1])
+    return hits.len() * 1.0 / examples.len()
+}
+
+fn fails(f) {
+    match task.guard(f) {
+        Ok(v) => print("ok", v),
+        Err(e) => print(e.lines()[0]),
+    }
+}
+
+fn main() {
+    // Um modelo do programa treina, infere e devolve o valor sem `Ok`.
+    let m = linear(1, 7)?
+    let r = train m { data: [([1.0], 3.0), ([2.0], 5.0), ([3.0], 7.0)], steps: 400 }
+    print(r.final_loss < r.first_loss, r.steps, r.accuracy)
+    let y = infer m on [10.0]
+    print(y > 20.5 && y < 21.5)
+
+    // As opções chegam verificadas, com as omissões preenchidas.
+    let p = Probe { name: "p" }
+    print((train p { data: "text", epochs: 3 }).loss)
+    train p { data: [1], steps: 2, lr: 1, seed: 5, val: [2] }
+
+    // O tipo declarado desfaz a ambiguidade; um builtin entra pelo mesmo contrato.
+    let b = Both { n: 1 }
+    print(by_type(b), by_generator(b), by_bound(b), embed b on 1)
+    let clf = gpt.classifier(8, 8, 4, 8, 2, 3, 1)
+    let label = infer clf on [1, 2]
+    print(accuracy(clf, [([1, 2], label), ([1, 2], label + 1)]))
+
+    // Recusas.
+    let any = [b, Short { n: 1 }, p, 3]
+    fails(fn() => infer any[0] on 1)
+    fails(fn() => infer any[1] on 1)
+    fails(fn() => infer any[2] on 1)
+    fails(fn() => infer any[3] on 1)
+    fails(fn() => embed any[2] on 1)
+    fails(fn() => train any[0] { data: [1], steps: 1 })
+    fails(fn() => by_type(any[1]))
+    fails(fn() => by_type(any[2]))
+    fails(fn() => by_type(gpt.new(8, 8, 4, 8, 2, 1)))
+    fails(fn() => infer m on [1.0, 2.0])
+    let none = 0
+    fails(fn() => train any[2] { data: [1], steps: none })
+    fails(fn() => train any[2] { data: [1], steps: 1, from: b })
+    fails(fn() => train any[2] { data: [1], steps: 1, method: gpt.full() })
+    fails(fn() => infer gpt.new(8, 8, 4, 8, 2, 1) on [])
+
+    // Os dois structs também se escrevem.
+    print(TrainConfig { steps: 50, seed: 1 })
+    print(TrainConfig { ..TrainConfig { steps: 50 }, steps: nil, epochs: 2 })
+    fails(fn() => TrainConfig { seed: 1 })
+    fails(fn() => TrainConfig { steps: 1, epochs: 1 })
+    fails(fn() => TrainResult { loss: "x", first_loss: 1, final_loss: 1, steps: 1, epochs: 1 })
+}

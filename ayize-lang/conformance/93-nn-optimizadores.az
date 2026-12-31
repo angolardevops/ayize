@@ -1,0 +1,71 @@
+// AEP-0045 F2: optimizadores com estado gravável e clip_grad_norm.
+import linalg
+import math
+import nn
+
+fn modelo() -> Result<Var, string> {
+    return Ok(nn.param(linalg.matrix(2, 2, [0.5, -1.0, 2.0, 0.25])?))
+}
+
+fn perda(w: Var) -> Result<Var, string> {
+    let alvo = linalg.matrix(2, 2, [1.0, 0.5, -0.5, 0.0])?
+    return Ok(nn.mse(w, alvo))
+}
+
+fn passo(w: Var, opt: AdamW) -> Result<(), string> {
+    opt.zero_grad()
+    nn.backward(perda(w)?)
+    opt.step()
+    return Ok(())
+}
+
+fn main() -> Result<(), string> {
+    // seis passos de seguida
+    let w = modelo()?
+    let opt = nn.adamw([w], 0.1, weight_decay: 0.01)
+    for _ in 0..6 {
+        passo(w, opt)?
+    }
+
+    // três passos, gravar, e três noutro optimizador que começa do estado gravado
+    let a = modelo()?
+    let opt_a = nn.adamw([a], 0.1, weight_decay: 0.01)
+    for _ in 0..3 {
+        passo(a, opt_a)?
+    }
+    let b = nn.param(a.value())
+    let opt_b = nn.adamw([b], 0.1, weight_decay: 0.01)
+    opt_b.load_state(opt_a.state())
+    for _ in 0..3 {
+        passo(b, opt_b)?
+    }
+    print(opt_b.steps(), w.to_list() == b.to_list())
+    print(opt_a.state().keys())
+
+    // a taxa muda entre passos
+    opt.set_lr(0.05)
+    print(opt.lr())
+
+    // SGD com momento e weight decay acoplado
+    let s = modelo()?
+    let sgd = nn.sgd([s], 0.1, momentum: 0.9, weight_decay: 0.01)
+    sgd.zero_grad()
+    nn.backward(perda(s)?)
+    sgd.step()
+    print(sgd.state().keys(), sgd.steps())
+
+    // clipping: a norma de antes, e os gradientes cortados a 1.0
+    let c = modelo()?
+    nn.backward(nn.scale(perda(c)?, 10.0))
+    match nn.clip_grad_norm([c], 1.0) {
+        Ok(n) => print("norma", n > 1.0),
+        Err(e) => print("erro", e),
+    }
+    let g = c.grad().to_list()
+    let mut soma = 0.0
+    for x in g {
+        soma = soma + x * x
+    }
+    print(math.round(math.sqrt(soma), 12))
+    return Ok(())
+}

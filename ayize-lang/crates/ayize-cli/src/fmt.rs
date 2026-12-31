@@ -972,6 +972,16 @@ fn paren_prefix(inner: String, min_bp: u8) -> String {
     }
 }
 
+/// Envolve em parêntesis um `infer m on x` que seja operando: a entrada vai até ao fim da expressão, e sem
+/// eles `(infer m on x) == y` virava `infer m on (x == y)`.
+fn paren_greedy(inner: String, min_bp: u8) -> String {
+    if min_bp > 0 {
+        format!("({inner})")
+    } else {
+        inner
+    }
+}
+
 fn op_bp(op: &BinOp) -> u8 {
     use BinOp::*;
     match op {
@@ -1034,7 +1044,7 @@ fn guard_literals(e: &mut Expr) {
         }
         Expr::Binary { left: a, right: b, .. }
         | Expr::Range { start: a, end: b, .. }
-        | Expr::Infer { model: a, input: b }
+        | Expr::Infer { model: a, input: b, .. }
         | Expr::Embed { model: a, input: b } => {
             guard_literals(a);
             guard_literals(b);
@@ -1217,11 +1227,11 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
                 .collect();
             format!("{kw} {} {{\n{}\n}}", fmt_head(model, 18), fields.join(",\n"))
         }
-        Expr::Infer { model, input } => {
-            format!("infer {} on {}", fmt_expr(model, 18), fmt_expr(input, 0))
+        Expr::Infer { model, input, .. } => {
+            paren_greedy(format!("infer {} on {}", fmt_expr(model, 18), fmt_expr(input, 0)), min_bp)
         }
         Expr::Embed { model, input } => {
-            format!("embed {} on {}", fmt_expr(model, 18), fmt_expr(input, 0))
+            paren_greedy(format!("embed {} on {}", fmt_expr(model, 18), fmt_expr(input, 0)), min_bp)
         }
         Expr::MakeChan(cap) => match cap {
             Some(c) => format!("chan({})", fmt_expr(c, 0)),
@@ -1433,6 +1443,22 @@ mod lossless_props {
             ("let b = (<- c) * 2\n", "(<- c) * 2"),
             ("let b = (<- c).len()\n", "(<- c).len()"),
             ("let b = (<- c) == 1\n", "<- c == 1"),
+        ] {
+            let out = format_program(src).expect("formata");
+            assert!(out.contains(want), "{src:?} → {out:?}, esperava {want:?}");
+            assert_eq!(structural_ast(&out).ok(), structural_ast(src).ok(), "AST mudou: {src:?} → {out:?}");
+        }
+    }
+
+    #[test]
+    fn infer_e_embed_mantem_parentesis_como_operandos() {
+        for (src, want) in [
+            ("let b = (infer m on x) == y\n", "(infer m on x) == y"),
+            ("let b = (embed m on x)[0]\n", "(embed m on x)[0]"),
+            ("let b = (infer m on x) |> f\n", "(infer m on x) |> f"),
+            ("let b = infer m on x == y\n", "infer m on x == y"),
+            ("let b = f(infer m on x)\n", "f(infer m on x)"),
+            ("let b = (train m { data: x }).loss\n", ".loss"),
         ] {
             let out = format_program(src).expect("formata");
             assert!(out.contains(want), "{src:?} → {out:?}, esperava {want:?}");

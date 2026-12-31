@@ -104,7 +104,7 @@ formam sempre UTF-8 válido — com pesos aleatórios, é normal.)
    o checkpoint HuggingFace: mapeia os nomes, transpõe as `Linear` e converte o
    RoPE *rotate_half*→*interleaved* (AEP-12/13). A config tem de bater (vocab,
    hidden, heads…), senão dá erro limpo — não corrupção silenciosa.
-3. **Geração** — `model.generate(ids, n_new, temperature, seed)` corre o forward
+3. **Geração** — `model.generate(ids, max_tokens, temperature, seed)` corre o forward
    autoregressivo. Com `temperature = 0.0` é *greedy* (determinístico).
 
 ## 3. O caminho safetensors (gravar / carregar pesos próprios)
@@ -121,7 +121,7 @@ fn main() {
     let seq = [0, 1, 2, 0, 1, 2, 0, 1, 2]
 
     let m = gpt.new(3, 16, 9, 32, 2, 5)
-    m.train(seq, 200, 0.02)
+    train m { data: seq, steps: 200, lr: 0.02 }
     m.save("/tmp/ayize_model.safetensors")
     print("pesos gravados")
 
@@ -203,6 +203,7 @@ cada passo), o módulo `kvcache` expõe a atenção causal com cache:
 | construir um Llama | `llama.new(...)` | `Llama` |
 | carregar checkpoint HF | `model.load_hf(path)` | — |
 | gravar/carregar pesos próprios | `model.save/load(path)` | safetensors |
+| gravar/carregar um modelo escrito em Ayize | `checkpoint.save_tensors(path, nn.state(m))` / `checkpoint.load_tensors(path)` | `Result` |
 | gerar tokens | `model.generate(ids, n, temp, seed)` | `list[int]` |
 | ler pesos GGUF | `gguf.info` / `gguf.load` | `Result<map>` / `Result<Tensor>` |
 | ler/correr ONNX | `onnx.info` / `onnx.load` / `onnx.run` | `Result` |

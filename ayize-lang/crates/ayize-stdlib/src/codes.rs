@@ -114,6 +114,8 @@ define_codes! {
     (E0621, "a test left spawned tasks blocked or still running"),
     (E0622, "a test took longer than the `--timeout` of `ayize test`"),
     (E0629, "invalid `const`: not a constant expression, a name reused, or a float as a match pattern"),
+    (E0630, "`infer` on a model that has both `predict` and `generate`"),
+    (E0631, "a model's `train`, `predict`, `generate` or `embed` returned an `Err`"),
     (E0590, "regex: unexpected character"),
     (E0591, "regex: unbalanced `(`"),
     (E0592, "regex: trailing `\\`"),

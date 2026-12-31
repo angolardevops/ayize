@@ -199,7 +199,7 @@ fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::Ha
             collect_uses_expr(model, out);
             for (_, e) in config { collect_uses_expr(e, out); }
         }
-        Expr::Infer { model, input } | Expr::Embed { model, input } => {
+        Expr::Infer { model, input, .. } | Expr::Embed { model, input } => {
             collect_uses_expr(model, out);
             collect_uses_expr(input, out);
         }

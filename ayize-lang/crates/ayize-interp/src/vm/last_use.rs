@@ -370,7 +370,7 @@ impl Walk {
             Expr::Train { model, config, .. } => {
                 self.all(std::iter::once(&**model).chain(config.iter().map(|(_, e)| e)));
             }
-            Expr::Infer { model, input } | Expr::Embed { model, input } => self.all([&**model, &**input]),
+            Expr::Infer { model, input, .. } | Expr::Embed { model, input } => self.all([&**model, &**input]),
             // Corre depois, quantas vezes quiser: o que usa fica vivo.
             Expr::Lambda { params, body, def, .. } => {
                 let mut free = Live::new();

@@ -201,7 +201,7 @@ flags tornam isso uma garantia: se não puder ser assim, o comando falha em vez 
 - `--offline`: falha se faltar um commit, sem tentar nenhuma ligação.
 - `--locked`: falha se o `Ayize.lock` não existir ou não corresponder ao `Ayize.toml`, e mostra o que mudaria.
 
-Numa CI, `ayize test --locked` apanha um `Ayize.toml` editado sem o lock correspondente. Os comandos que as
+Numa CI, `ayize ci` usa sempre `--locked`, e apanha um `Ayize.toml` editado sem o lock correspondente. Os comandos que as
 aceitam e as mensagens estão no [`CLI.md`](CLI.md#--offline-e---locked).
 
 ## 4. Exemplo completo — executado de ponta a ponta
@@ -406,7 +406,7 @@ ayize: dependency resolution failed: incompatible versions of `greet` (file:///t
 
 **Em que membro trabalha cada comando.**
 
-| Onde | `check` `lint` `fmt` `test` `update` `tree` `clean` | `run` `build` | `add` `remove` |
+| Onde | `check` `lint` `fmt` `test` `ci` `update` `tree` `clean` | `run` `build` | `add` `remove` |
 |---|---|---|---|
 | na raiz | todos, pela ordem de `members` | o único que é um programa; com vários, erro a pedir `-p` | o pacote da raiz; sem ele, erro a pedir `-p` |
 | na pasta de um membro | esse | esse | esse |
@@ -437,7 +437,7 @@ Para `import foo`, o interpretador procura, por ordem:
 4. **pacote instalado**: sobe a árvore e, em cada nível, procura
    `ayize_modules/foo/src/foo.az` (ou `.../src/lib.az`, ou `ayize_modules/foo.az`).
 
-Imports circulares são detectados (erro `E0427`); o mesmo módulo importado por
+Imports circulares são detectados (erro `E0427`), a correr e no `ayize check`; o mesmo módulo importado por
 dois caminhos (diamante) é permitido.
 
 ## 8. Resumo dos comandos

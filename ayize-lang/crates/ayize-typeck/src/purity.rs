@@ -135,8 +135,9 @@ impl<'a> Unit<'a> {
             structs.chain(p.enums.iter().map(|e| e.name.as_str()))
         };
         types.extend(own(&source.prog).map(|n| (n.to_string(), (me, n))));
-        let contracts: HashMap<&str, &Contract> = source.prog.contracts.iter().map(|c| (c.name.as_str(), c)).collect();
-        for c in source.prog.contracts.iter() {
+        let visible = || ayize_parser::model::visible_contracts(&source.prog);
+        let contracts: HashMap<&str, &Contract> = visible().map(|c| (c.name.as_str(), c)).collect();
+        for c in visible() {
             env.define_open(&c.name, sigs(&c.methods));
         }
         for (binding, _, unit) in &source.imports {
@@ -894,7 +895,7 @@ impl<'a, 'u> Walk<'a, 'u> {
                 self.expr(model, s);
                 config.iter().for_each(|(_, e)| self.expr(e, s));
             }
-            Expr::Infer { model, input } => self.model("infer", model, input, s),
+            Expr::Infer { model, input, .. } => self.model("infer", model, input, s),
             Expr::Embed { model, input } => self.model("embed", model, input, s),
         }
     }

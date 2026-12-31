@@ -1,0 +1,11 @@
+// schedule e checkpoint.save_tensors: as opções têm nome e tipo; o `check` recusa o resto.
+import checkpoint
+import linalg
+import schedule
+fn main() {
+    print(schedule.cosine(10, base: 0.1, warmup: 5, totl: 100))
+    print(schedule.constant(3, base: "0.1"))
+    print(schedule.linear(1.5, base: 0.1, total: 10))
+    print(checkpoint.save_tensors("x.safetensors", {"w": linalg.ones([2])}, dtype: 32))
+    print(checkpoint.save_tensors("x.safetensors", {"w": linalg.ones([2])}, meta: ["a"]))
+}

@@ -491,7 +491,8 @@ impl Parser {
                     return Err(self.error("expected `on` after model in `infer`"));
                 }
                 let input = self.parse_expr(0)?;
-                Ok(Expr::Infer { model: Box::new(model), input: Box::new(input) })
+                self.saw_infer = true;
+                Ok(Expr::Infer { model: Box::new(model), input: Box::new(input), by: None })
             }
             // `embed <model> on <input>` — extracção de embedding.
             Some(Token::Embed) => {
@@ -679,6 +680,7 @@ impl Parser {
                     sub.depth = self.depth;
                     sub.spelling = self.spelling.clone();
                     let expr = sub.parse_expr(0)?;
+                    self.saw_infer |= sub.saw_infer;
                     // O `${...}` é UMA expressão, e depois dela só pode vir o `:` do formato
                     // (AEP-0048, §1). O `:` é o primeiro fora de `()`, `[]`, `{}` e de strings,
                     // porque o sub-parser pára nele: `"${f(x: 1)}"` continua a ser só uma chamada.
