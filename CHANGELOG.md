@@ -14,7 +14,7 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 ### Fixed — structs partilhados e structs em ciclos, no código compilado
 
 - Com `ayize run --jit` e `ayize build --native`, um struct só com campos `int`, `float` e `bool` era copiado ao
-  entrar numa lista, num mapa, numa closure ou numa função sem tipos: `let xs = [a]  a.x = 9` não mudava `xs[0].x`.
+  entrar numa lista, num mapa, numa closure ou numa função com `dyn`: `let xs = [a]  a.x = 9` não mudava `xs[0].x`.
   Um struct que o programa muta e partilha assim passa a viver no heap.
 - Criar um desses structs em cada volta de um ciclo longo esgotava a pilha: o JIT abortava e o binário dava `E0522`.
   Cada `P { … }` passa a usar sempre os mesmos lugares da pilha: um, ou até quatro se o ciclo ainda usar os structs

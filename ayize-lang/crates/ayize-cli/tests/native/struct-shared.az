@@ -1,8 +1,8 @@
-// Um struct partilhado com uma lista, um mapa, uma closure ou uma função sem tipos: uma mutação vê-se dos dois lados.
+// Um struct partilhado com uma lista, um mapa, uma closure ou uma função com `dyn`: uma mutação vê-se dos dois lados.
 struct P { x: int, y: int }
 struct F { v: float, ok: bool }
-fn same(p: P) { return p }
-fn bump(p) { p.x = p.x + 100 }
+fn same(p: P) -> dyn { return p }
+fn bump(p: dyn) { p.x = p.x + 100 }
 
 fn captured() {
   let a = P { x: 1, y: 2 }
