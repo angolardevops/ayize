@@ -194,6 +194,8 @@ mod tests {
         ("Column", "modules.rs", "column_method_inner"),
         ("Column", "modules.rs", "column_func"),
         ("LazyColumn", "modules.rs", "column_func"),
+        ("Rolling", "modules.rs", "rolling_method"),
+        ("LazyRolling", "modules.rs", "rolling_method"),
         ("CharTokenizer", "modules.rs", "char_tok_method"),
         ("Bpe", "modules.rs", "bpe_method"),
         ("Task", "modules.rs", "task_method"),

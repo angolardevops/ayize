@@ -1581,7 +1581,7 @@ pub(crate) fn map_time(col: &[Cell], what: &str, f: impl Fn(i64) -> Option<Cell>
 }
 
 /// Aplica `f` a cada célula `Str`; `Null` propaga e outro tipo → E0531.
-fn map_str(col: &[Cell], what: &str, f: impl Fn(&str) -> Cell) -> Result<Vec<Cell>, String> {
+pub(crate) fn map_str(col: &[Cell], what: &str, f: impl Fn(&str) -> Cell) -> Result<Vec<Cell>, String> {
     col.iter()
         .enumerate()
         .map(|(r, c)| match c {

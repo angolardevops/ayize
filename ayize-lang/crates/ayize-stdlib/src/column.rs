@@ -7,8 +7,10 @@ use crate::codes::{err, Code};
 use crate::datetime::{Field, Layout, Unit};
 use crate::frame::{
     bad_cell, cell_bool, col_cast, col_contains, col_fill_null, col_is_null, col_lower, col_replace,
-    col_split_get, col_to_time, col_trim, col_upper, kind, map_time, len_check, num, Cell, ColDtype, Frame,
+    col_split_get, map_str, col_to_time, col_trim, col_upper, kind, map_time, len_check, num, Cell, ColDtype, Frame,
 };
+use crate::rolling::{rolling, Agg, Window};
+use crate::strings;
 use std::rc::Rc;
 
 /// Um operador entre colunas, ou entre uma coluna e um escalar.
@@ -219,6 +221,15 @@ pub enum Func {
     Trim,
     Replace(String, String),
     SplitGet(String, usize),
+    Capitalize,
+    TrimStart,
+    TrimEnd,
+    StartsWith(String),
+    EndsWith(String),
+    /// Os caracteres `[início, fim)`.
+    Slice(usize, usize),
+    Pad { width: usize, fill: char, at_start: bool },
+    Rolling(Window, Agg),
     TimeField(Field),
     Trunc(Unit),
     Format(Layout),
@@ -256,6 +267,21 @@ impl Func {
             Func::Trim => text(col_trim(c)),
             Func::Replace(from, to) => text(col_replace(c, from, to)),
             Func::SplitGet(sep, i) => text(col_split_get(c, sep, *i)),
+            Func::Capitalize => text(map_str(c, "capitalize", |s| Cell::Str(strings::capitalize(s)))),
+            Func::TrimStart => text(map_str(c, "trim_start", |s| Cell::Str(s.trim_start().to_string()))),
+            Func::TrimEnd => text(map_str(c, "trim_end", |s| Cell::Str(s.trim_end().to_string()))),
+            Func::StartsWith(p) => Ok((map_str(c, "starts_with", |s| Cell::Bool(s.starts_with(p.as_str())))?, Some(ColDtype::Bool))),
+            Func::EndsWith(p) => Ok((map_str(c, "ends_with", |s| Cell::Bool(s.ends_with(p.as_str())))?, Some(ColDtype::Bool))),
+            Func::Slice(a, b) => text(map_str(c, "slice", |s| Cell::Str(strings::slice(s, *a, *b)))),
+            Func::Pad { width, fill, at_start } => {
+                let what = if *at_start { "pad_start" } else { "pad_end" };
+                // O limite é o da coluna toda: mil linhas de 1 GB também não cabem na memória.
+                if width.saturating_mul(fill.len_utf8()).saturating_mul(c.len()) > strings::MAX_BYTES {
+                    return Err(err(Code::E0559, format!("{what}: {} rows padded to {width} characters exceed the size limit ({} bytes)", c.len(), strings::MAX_BYTES)));
+                }
+                text(map_str(c, what, |s| Cell::Str(strings::pad_within(s, *width, *fill, *at_start))))
+            }
+            Func::Rolling(w, agg) => rolling(c, *w, *agg).map(|(c, dt)| (c, Some(dt))),
             Func::TimeField(f) => Ok((map_time(c, f.name(), |t| Some(Cell::Int(f.of(t))))?, Some(ColDtype::Int))),
             Func::Trunc(u) => Ok((map_time(c, "trunc", |t| u.trunc(t).map(Cell::Time))?, Some(ColDtype::Time))),
             Func::Format(l) => text(map_time(c, "format", |t| Some(Cell::Str(l.format(t))))),

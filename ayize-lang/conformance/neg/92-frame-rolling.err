@@ -1,0 +1,4 @@
+[E0542] error: Rolling has no method `to_list`
+[E0581] error: `Column.rolling` is missing the argument `window`: rolling(window: int, min?: int) -> Rolling
+[E0581] error: `Column.rolling` has no parameter `min_periods` (parameters: window, min)
+[E0510] error: argument 1 of `Column.pad_start` expects int, found string

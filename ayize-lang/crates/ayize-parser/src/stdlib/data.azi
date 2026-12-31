@@ -228,6 +228,17 @@ type Column
 @pure fn trim() -> Column
 @pure fn replace(from: string, to: string) -> Column
 @pure fn split_get(sep: string, index: int) -> Column
+@pure fn capitalize() -> Column
+@pure fn trim_start() -> Column
+@pure fn trim_end() -> Column
+@pure fn starts_with(prefix: string) -> Column
+@pure fn ends_with(suffix: string) -> Column
+// Os caracteres de `start` até antes de `end`.
+@pure fn slice(start: int, end: int) -> Column
+@pure fn pad_start(width: int, fill?: string) -> Column
+@pure fn pad_end(width: int, fill?: string) -> Column
+// Uma janela de `window` linhas, que acaba na actual. Com menos de `min` valores, o resultado é nulo.
+@pure fn rolling(window: int, min?: int) -> Rolling
 // Só numa coluna `datetime`. Em `weekday`, 0 é domingo.
 @pure fn year() -> Column
 @pure fn month() -> Column
@@ -261,6 +272,17 @@ fn upper() -> LazyColumn
 fn trim() -> LazyColumn
 fn replace(from: string, to: string) -> LazyColumn
 fn split_get(sep: string, index: int) -> LazyColumn
+fn capitalize() -> LazyColumn
+fn trim_start() -> LazyColumn
+fn trim_end() -> LazyColumn
+fn starts_with(prefix: string) -> LazyColumn
+fn ends_with(suffix: string) -> LazyColumn
+// Os caracteres de `start` até antes de `end`.
+fn slice(start: int, end: int) -> LazyColumn
+fn pad_start(width: int, fill?: string) -> LazyColumn
+fn pad_end(width: int, fill?: string) -> LazyColumn
+// Uma janela de `window` linhas, que acaba na actual. Com menos de `min` valores, o resultado é nulo.
+fn rolling(window: int, min?: int) -> LazyRolling
 // Só numa coluna `datetime`. Em `weekday`, 0 é domingo.
 fn year() -> LazyColumn
 fn month() -> LazyColumn
@@ -272,6 +294,27 @@ fn weekday() -> LazyColumn
 fn trunc(unit: string) -> LazyColumn
 fn format(layout?: string) -> LazyColumn
 fn unix_nanos() -> LazyColumn
+
+// Uma janela móvel de `coluna.rolling(n)`: falta dizer o que calcular em cada uma.
+type Rolling
+@pure fn sum() -> Column
+@pure fn mean() -> Column
+@pure fn min() -> Column
+@pure fn max() -> Column
+@pure fn count() -> Column
+@pure fn median() -> Column
+@pure fn std() -> Column
+@pure fn var() -> Column
+
+@impure type LazyRolling
+fn sum() -> LazyColumn
+fn mean() -> LazyColumn
+fn min() -> LazyColumn
+fn max() -> LazyColumn
+fn count() -> LazyColumn
+fn median() -> LazyColumn
+fn std() -> LazyColumn
+fn var() -> LazyColumn
 
 type Dataset
 @pure fn len() -> int

@@ -7111,6 +7111,59 @@ Ok(())</code></pre>
   <code>to_json()</code> escrevem o RFC 3339 inteiro; para outro texto há <code>format("%d/%m/%Y")</code>. No Parquet
   as datas são datas, nos dois sentidos.</li>
 </ul>
+<h3 id="data-texto">Texto</h3>
+<p>Os métodos têm os nomes dos de <a href="#m-string"><code>string</code></a>, e aplicam-se a cada linha. O nulo
+continua nulo, e uma coluna que não é de texto é <code>E0531</code>.</p>
+<pre data-doc="corre"><code>import data
+
+fn main() {
+    let df = data.from_csv("name,code\n ana ,7\nBRUNO,42\n,105\n", dtype: {"code": "string"})
+    let name = df["name"].trim().capitalize()
+    let clean = df.with_column("name", name).with_column("code", df["code"].pad_start(4, "0"))
+    print(clean)
+    print(clean.filter(name.starts_with("B") | name.ends_with("a")))
+}</code></pre>
+<pre class="out"><code class="text">name    code
+string  string
+Ana     0007
+Bruno   0042
+null    0105
+[3 rows × 2 columns]  nulls: name 1
+name    code
+string  string
+Ana     0007
+Bruno   0042
+[2 rows × 2 columns]</code></pre>
+<p>O número de caracteres de cada linha não tem método próprio, porque <code>len()</code> é o número de linhas:
+usa <code>c.fill_null("").map(fn(s) =&gt; s.len())</code>.</p>
+<h3 id="data-rolling">Janelas móveis</h3>
+<p><code>c.rolling(n)</code> junta cada linha às <code>n - 1</code> anteriores, e falta dizer o que calcular:
+<code>sum</code>, <code>mean</code>, <code>min</code>, <code>max</code>, <code>count</code>, <code>median</code>,
+<code>std</code> ou <code>var</code>, como no <code>group_by</code>. O resultado é uma coluna do mesmo tamanho.</p>
+<pre data-doc="corre"><code>import data
+
+fn main() {
+    let df = data.from_csv("day,qty\n1,10\n2,20\n3,\n4,40\n5,50\n6,60\n")
+    let qty = df["qty"]
+    print(df.with_column("mean3", qty.rolling(3).mean()).with_column("mean3_min1", qty.rolling(3, min: 1).mean()))
+}</code></pre>
+<pre class="out"><code class="text">day   qty  mean3  mean3_min1
+int   int  float       float
+  1    10   null        10.0
+  2    20   null        15.0
+  3  null   null        15.0
+  4    40   null        30.0
+  5    50   null        45.0
+  6    60   50.0        50.0
+[6 rows × 4 columns]  nulls: qty 1, mean3 5</code></pre>
+<ul>
+  <li><strong>Janela incompleta ou com um nulo dá nulo.</strong> <code>min: 1</code> aceita uma janela com um só
+  valor, e a conta faz-se com os que há.</li>
+  <li><strong>A janela conta linhas, e não dias.</strong> Ordena antes com <code>sort</code>, e repara que um dia em
+  falta na tabela não conta.</li>
+  <li><strong><code>std</code> e <code>var</code> são amostrais</strong> (÷N-1): com um só valor dão nulo.</li>
+  <li>No <code>Lazy</code> escreve-se da mesma maneira: <code>lz["qty"].rolling(3).mean()</code>.</li>
+</ul>
 <h3 id="data-lazy"><code>Lazy</code>: o mesmo código, adiado</h3>
 <p><code>df.lazy()</code> guarda os passos e só os executa no <code>collect()</code>. <code>lz["qty"]</code> é uma
 <code>LazyColumn</code>: tem os mesmos operadores e métodos de limpeza da <code>Column</code>, e lê a tabela tal como
@@ -7140,9 +7193,11 @@ A         3    1.5    4.5
   <tr><td><code>fill_null(v)</code></td><td>preenche os nulos com <code>v</code>, do tipo da coluna; um float numa coluna int promove-a</td></tr>
   <tr><td><code>cast(dtype[, strict:, format:])</code></td><td>converte para <code>"int"/"float"/"string"/"bool"/"datetime"</code> (<code>format:</code> só neste); um valor que não se converte é <code>E0563</code>, com a linha e o texto; <code>strict: false</code> passa-o a null; bool aceita <code>true/false/yes/no/1/0</code></td></tr>
   <tr><td><code>contains(sub)</code> · <code>lower()</code> · <code>upper()</code> · <code>trim()</code></td><td>texto, com os nomes dos métodos de <code>string</code>; uma coluna que não é de texto é <code>E0531</code></td></tr>
+  <tr><td><code>capitalize()</code> · <code>trim_start()</code> · <code>trim_end()</code> · <code>starts_with(s)</code> · <code>ends_with(s)</code> · <code>slice(start, end)</code> · <code>pad_start(width, fill?)</code> · <code>pad_end(width, fill?)</code></td><td>idem; contam caracteres, e não bytes (ver <a href="#data-texto">Texto</a>)</td></tr>
   <tr><td><code>replace(from, to)</code> · <code>split_get(sep, i)</code></td><td>substituição literal de todas as ocorrências / parte <code>i</code> do split (além das partes → null)</td></tr>
   <tr><td><code>year()</code> · <code>month()</code> · <code>day()</code> · <code>hour()</code> · <code>minute()</code> · <code>second()</code> · <code>weekday()</code></td><td>um campo de cada data, em UTC; em <code>weekday()</code>, 0 é domingo (ver <a href="#data-datas">Datas</a>)</td></tr>
   <tr><td><code>trunc(unit)</code> · <code>format(layout?)</code> · <code>unix_nanos()</code></td><td>o começo do período / a data em texto / nanossegundos desde 1970</td></tr>
+  <tr><td><code>rolling(window, min?)</code></td><td>uma janela de <code>window</code> linhas, com <code>sum/mean/min/max/count/median/std/var</code> (ver <a href="#data-rolling">Janelas móveis</a>)</td></tr>
   <tr><td><code>map(f)</code></td><td>aplica uma closure célula-a-célula (erro da closure → erro com a linha)</td></tr>
   <tr><td><code>sum/mean/min/max/count</code> · <code>median()</code> · <code>std(sample?)</code> · <code>var(sample?)</code> · <code>quantile(q)</code></td><td>agregações que saltam os nulos; só com nulos → <code>nil</code>, e texto ou bool é <code>E0531</code> (menos no <code>count</code>); <code>sample</code> default <code>true</code> (÷N-1)</td></tr>
 </table>

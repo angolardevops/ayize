@@ -450,6 +450,10 @@ const CORPUS: &[(&str, &str)] = &[
         "import data\nfn main() { let df = data.from_cols({\"k\": [\"a\", \"b\", \"a\"], \"v\": [1, 20, 3]})  let v = df[\"v\"]  print((v * 2).to_list())  print((30 - v).to_list())  print((-v).to_list())  print(df.filter((v > 5) | (df[\"k\"] == \"a\")))  print(df.filter(!(v > 5)).nrows())  print(df[\"k\"].upper().contains(\"A\").to_list())  print(data.column([1, 2]) == 2)  let lz = df.lazy()  print(lz.with_column(\"w\", lz[\"v\"] + 1).filter(lz[\"w\"] >= 2).collect()) }\n",
     ),
     (
+        "data: texto e janelas",
+        "import data\nfn main() { let df = data.from_cols({\"s\": [\" ana\", \"BIA\", \"rui\"], \"v\": [1, 2, 4]})  let s = df[\"s\"].trim().capitalize()  print(s.slice(0, 2).pad_end(4, \".\"))  print(df.filter(s.starts_with(\"B\") | s.ends_with(\"i\")))  let w = df[\"v\"].rolling(2)  print(w.mean())  print(w.max() - w.min())  let lz = df.lazy()  print(lz.with_column(\"m\", lz[\"v\"].rolling(2).sum()).collect()) }",
+    ),
+    (
         "data: colunas datetime",
         "import data\nfn main() { let t = data.from_cols({\"dia\": [\"2024-01-05\", \"2024-01-20\", \"2024-02-03\"], \"v\": [1, 2, 20]})  let df = t.with_column(\"dia\", t[\"dia\"].cast(\"datetime\"))  print(df)  let d = df[\"dia\"]  print(d.month().to_list())  let m = df.with_column(\"mes\", d.trunc(\"month\"))  print(m.group_by(\"mes\", {\"v\": \"sum\"}))  print(m[\"mes\"].format(\"%Y-%m\").to_list())  print(d.max())  print(df.filter(d == d.max()))  let lz = m.lazy()  print(lz.filter(lz[\"mes\"].year() > 2000).collect()) }\n",
     ),

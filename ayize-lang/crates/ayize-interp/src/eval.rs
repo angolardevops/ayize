@@ -957,7 +957,7 @@ pub(crate) fn bad_ret(sig: &crate::typing::Sig, check: &crate::typing::Check, v:
 
 /// Limite de uma string construída por `repeat` (1 GiB). Acima disto o processo
 /// abortaria por falta de memória em vez de devolver um erro-valor (E0559).
-pub const MAX_STR_BYTES: usize = 1 << 30;
+pub const MAX_STR_BYTES: usize = ayize_stdlib::strings::MAX_BYTES;
 
 /// Limite de elementos de um range MATERIALIZADO (`let xs = 0..n`) — 2^25 ≈ 33,5M
 /// inteiros (~1 GiB de `Value`s). Um `for i in 0..n` é preguiçoso e não tem limite.
@@ -2117,12 +2117,7 @@ fn str_method(s: &str, name: &str, args: &[Value]) -> EvalResult<Value> {
         }
         // `capitalize()` → primeira letra maiúscula, resto minúsculo.
         "capitalize" => {
-            let mut it = s.chars();
-            let out = match it.next() {
-                Some(c) => c.to_uppercase().collect::<String>() + &it.as_str().to_lowercase(),
-                None => String::new(),
-            };
-            s_val(out)
+            s_val(ayize_stdlib::strings::capitalize(s))
         }
         // `pad_start(width, [ch])` / `pad_end(...)` → preenche até `width` caracteres.
         "pad_start" | "pad_end" => {
@@ -2135,12 +2130,7 @@ fn str_method(s: &str, name: &str, args: &[Value]) -> EvalResult<Value> {
                 None => ' ',
                 _ => return Err(rt(Code::E0546, "`pad` fill must be a single character")),
             };
-            let len = s.chars().count();
-            if len >= width {
-                return s_val(s.to_string());
-            }
-            let pad: String = std::iter::repeat_n(ch, width - len).collect();
-            s_val(if name == "pad_start" { pad + s } else { s.to_string() + &pad })
+            s_val(ayize_stdlib::strings::pad(s, width, ch, name == "pad_start").map_err(native_err)?)
         }
         _ => Err(rt(Code::E0542, format!("string has no method `{name}`"))),
     }
