@@ -453,6 +453,11 @@ const CORPUS: &[Case] = &[
     c(include_str!("native/struct-return-fields.az")),
     c(include_str!("native/struct-return-nested.az")),
     c(include_str!("native/struct-return-alias.az")),
+    // ── structs partilhados com valores dinâmicos, e criados em ciclos: os mesmos programas do `aot_native` ──
+    c(include_str!("native/struct-shared.az")),
+    c(include_str!("native/struct-loop.az")),
+    c(include_str!("native/struct-loop-previous.az")),
+    c(include_str!("native/struct-loop-reuse.az")),
     // ler um campo de um struct que está dentro de outro ainda não se compila.
     fb("struct P { x: int }\nstruct L { a: P, b: P }\nfn f(l: L) -> L { return L { a: l.b, b: P { x: l.b.x + 1 } } }\nfn main() {\n  let mut l = L { a: P { x: 1 }, b: P { x: 2 } }\n  for _i in 0..3 { l = f(l) }\n  print(l)\n}\n"),
     // ── as chaves do `crypto` (AEP-0063): os mesmos programas do `aot_native` ──

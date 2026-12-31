@@ -1,0 +1,16 @@
+// O struct da volta anterior é lido antes de se criar o novo.
+struct V { x: float, y: float }
+struct C { n: int, hits: int }
+
+fn main() {
+  let mut v = V { x: 1.0, y: 0.0 }
+  let mut c = C { n: 0, hits: 0 }
+  while c.n < 1000000 {
+    v = V { x: 1.0 + v.y * 0.5, y: 2.0 - v.x * 0.25 }
+    if v.x > 1.5 { c.hits = c.hits + 1 }
+    c = C { n: c.n + 1, hits: c.hits }
+  }
+  print(c.hits)
+  print(v.x)
+  print(v.y)
+}

@@ -33,9 +33,9 @@ enum To {
     Others(Vec<usize>),
 }
 
-/// Trata as chamadas em cauda de `p`. Devolve os structs que têm de passar para o heap: criados na função,
-/// morriam com o frame que um `return` ou uma chamada em cauda deita fora. Nesse caso `p` não mudou, e tem de
-/// ser refeito.
+/// Trata as chamadas em cauda de `p`. Devolve os structs que têm de passar para o heap: os que morriam com o
+/// frame que um `return` ou uma chamada em cauda deita fora, e os de `escape`. Nesse caso `p` não mudou, e tem
+/// de ser refeito.
 pub(crate) fn lower(p: &mut MirProgram) -> HashSet<u32> {
     if p.has_unsupported() {
         return HashSet::new();
@@ -58,6 +58,7 @@ pub(crate) fn lower(p: &mut MirProgram) -> HashSet<u32> {
 
     let mut heap: HashSet<u32> = cyclic.iter().flat_map(|s| dying_structs(p, s)).collect();
     heap.extend(p.functions.iter().flat_map(|f| returned_structs(p, f)));
+    heap.extend(crate::escape::structs(p));
     if !heap.is_empty() {
         return heap;
     }
