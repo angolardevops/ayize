@@ -4,9 +4,10 @@
 //!
 //! - **O struct passa a valor dinâmico** (`[a]`, um retorno sem tipo, uma captura): `StructBoxDyn` copia-o, e uma
 //!   mutação de um lado não se vê do outro. Se ninguém muta um struct desse tipo, a cópia não se nota.
-//! - **O struct é criado num ciclo** e não há um limite para os das voltas anteriores que ainda se usam
-//!   (`if c { old = p }`). Os `alloca` são por chamada e não por volta, para um ciclo não gastar pilha: um chega se o
-//!   anterior já não se usa, e com `old = p` são dois, à vez (ver [`slots`]).
+//! - **O struct é criado num ciclo**, por um `P { … }` ou por uma função que o devolve (ver `returned`), e não há um
+//!   limite para os das voltas anteriores que ainda se usam (`if c { old = p }`). Os `alloca` são por chamada e não por
+//!   volta, para um ciclo não gastar pilha: um chega se o anterior já não se usa, e com `old = p` são dois, à vez (ver
+//!   [`slots`]).
 //!
 //! A decisão é por tipo, como em `tail`: a representação de um struct é a mesma em todo o programa.
 
@@ -24,12 +25,13 @@ pub(crate) fn structs(p: &MirProgram) -> HashSet<u32> {
                     Inst::StructBoxDyn { struct_idx, .. } if mutated.contains(struct_idx) => {
                         out.insert(*struct_idx);
                     }
-                    Inst::StructMake { struct_idx, .. }
-                        if !p.structs[*struct_idx as usize].is_heap() && !out.contains(struct_idx) && slots(f, inst).is_none() =>
-                    {
-                        out.insert(*struct_idx);
+                    _ => {
+                        if let Some(s) = makes(p, inst).filter(|s| !out.contains(s)) {
+                            if slots(p, f, inst).is_none() {
+                                out.insert(s);
+                            }
+                        }
                     }
-                    _ => {}
                 }
             }
         }
@@ -59,9 +61,19 @@ fn mutated(p: &MirProgram) -> HashSet<u32> {
     out
 }
 
+/// O struct da pilha que `inst` põe num lugar desta função: um `P { … }`, ou uma chamada que devolve um novo.
+fn makes(p: &MirProgram, inst: &Inst) -> Option<u32> {
+    let s = match inst {
+        Inst::StructMake { struct_idx, .. } => *struct_idx,
+        Inst::Call { func, ret_ty: Ty::Struct(s), .. } if p.functions[*func as usize].returned.fresh => *s,
+        _ => return None,
+    };
+    (!p.structs[s as usize].is_heap()).then_some(s)
+}
+
 /// Quantos lugares da pilha precisa o struct que `make` cria: um, mais os das voltas anteriores do ciclo que ainda
 /// se podem ler. `None`: não há um limite pequeno, e o struct tem de ir para o heap.
-pub(crate) fn slots(f: &MirFunction, make: &Inst) -> Option<u32> {
+pub(crate) fn slots(p: &MirProgram, f: &MirFunction, make: &Inst) -> Option<u32> {
     let (b, i) = f.blocks.iter().enumerate().find_map(|(b, x)| Some((b, x.insts.iter().position(|y| std::ptr::eq(y, make))?)))?;
     let made = f.blocks[b].inst_ids[i];
     // A idade do struct mais velho que cada local ou valor pode ter, à entrada de cada bloco.
@@ -69,7 +81,7 @@ pub(crate) fn slots(f: &MirFunction, make: &Inst) -> Option<u32> {
     let mut work: Vec<usize> = (0..f.blocks.len()).rev().collect();
     while let Some(x) = work.pop() {
         let mut ages = at[x].clone();
-        step(f, x, f.blocks[x].insts.len(), made, &mut ages);
+        step(p, f, x, f.blocks[x].insts.len(), made, &mut ages);
         for s in successors(&f.blocks[x].term) {
             let mut grew = false;
             for (place, age) in &ages {
@@ -84,8 +96,12 @@ pub(crate) fn slots(f: &MirFunction, make: &Inst) -> Option<u32> {
         }
     }
     let mut ages = std::mem::take(&mut at[b]);
-    step(f, b, i, made, &mut ages);
-    match ages.into_iter().filter(|(place, _)| read_later(f, b, i, *place)).map(|(_, age)| age).max() {
+    step(p, f, b, i, made, &mut ages);
+    // O resultado de outra volta não conta: é trocado agora. E uma chamada pode ler, nos argumentos, o lugar que lhe
+    // damos para o resultado: só lá escreve ao acabar.
+    ages.remove(&Place::Value(made));
+    let from = if matches!(make, Inst::Call { .. }) { i + 1 } else { i };
+    match ages.into_iter().filter(|(place, _)| read_later(f, b, from, *place)).map(|(_, age)| age).max() {
         None => Some(1),
         Some(OLD) => None,
         Some(age) => Some((age + 2).next_power_of_two()),
@@ -103,25 +119,32 @@ type Ages = HashMap<Place, u32>;
 const OLD: u32 = 3;
 
 /// Passa `ages` pelas primeiras `n` instruções do bloco `b`.
-fn step(f: &MirFunction, b: usize, n: usize, made: ValueId, ages: &mut Ages) {
+fn step(p: &MirProgram, f: &MirFunction, b: usize, n: usize, made: ValueId, ages: &mut Ages) {
     for (inst, id) in f.blocks[b].insts[..n].iter().zip(&f.blocks[b].inst_ids) {
         let (to, age) = match inst {
             _ if *id == made => {
                 ages.values_mut().for_each(|a| *a = OLD.min(*a + 1));
-                (Place::Value(*id), Some(0))
+                (Place::Value(*id), Some(passed(p, inst, ages).unwrap_or(0)))
             }
             Inst::Store { local, val } => (Place::Local(*local), ages.get(&Place::Value(*val)).copied()),
             Inst::Load(l) => (Place::Value(*id), ages.get(&Place::Local(*l)).copied()),
-            // Uma função pode devolver o struct que recebeu.
-            Inst::Call { args, .. } if f.type_of(*id) == f.type_of(made) => {
-                (Place::Value(*id), args.iter().filter_map(|a| ages.get(&Place::Value(*a)).copied()).max())
-            }
+            Inst::Call { .. } if f.type_of(*id) == f.type_of(made) => (Place::Value(*id), passed(p, inst, ages)),
             _ => continue,
         };
         match age {
             Some(a) => ages.insert(to, a),
             None => ages.remove(&to),
         };
+    }
+}
+
+/// A idade do struct que uma chamada devolve, se for um dos que recebeu.
+fn passed(p: &MirProgram, inst: &Inst, ages: &Ages) -> Option<u32> {
+    match inst {
+        Inst::Call { func, args, .. } if p.functions[*func as usize].returned.given => {
+            args.iter().filter_map(|a| ages.get(&Place::Value(*a)).copied()).max()
+        }
+        _ => None,
     }
 }
 
@@ -182,5 +205,15 @@ mod tests {
         assert!(!turn("let q = P { x: p.x + i }  s = s + q.x  p = q"));
         assert!(!turn("let q = P { x: i }  s = s + q.x - p.x  p = q"));
         assert!(turn("let q = P { x: i }  s = s + q.x - p.x  if i % 2 == 0 { p = q }"));
+    }
+
+    #[test]
+    fn um_struct_devolvido_segue_a_mesma_regra() {
+        let turn = |body: &str| {
+            on_heap(&format!("struct P {{ x: int }}\nfn step(p: P) -> P {{ return P {{ x: p.x + 1 }} }}\nfn main() {{ let mut p = P {{ x: 0 }}  let mut s = 0  for i in 0..9 {{ {body} }}  print(s + p.x) }}"))
+        };
+        assert!(!turn("p = step(p)  s = s + i"));
+        assert!(!turn("let q = step(p)  s = s + q.x - p.x + i  p = q"));
+        assert!(turn("let q = step(p)  s = s + q.x - p.x  if i % 2 == 0 { p = q }"));
     }
 }

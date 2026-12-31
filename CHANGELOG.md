@@ -9,7 +9,12 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 - `ayize run --jit` e `ayize build --native` davam números ao acaso quando uma função ou um método devolvia um
   struct só com campos `int`, `float` e `bool`, como em `p = passo(p, 1)`. O struct ficava na pilha da função que
-  acabava. Um struct que alguma função cria e devolve passa a viver no heap; os outros ficam na pilha, como antes.
+  acabava. Agora quem chama reserva o lugar do struct devolvido, que continua na pilha e não custa uma alocação.
+  Devolver um struct que a função recebeu continua a dar o mesmo struct, e não uma cópia. O tipo só vai para o heap
+  se um ciclo guardar um número sem limite dos structs devolvidos, se o `main` o devolver, ou se ele for argumento de
+  uma chamada em cauda que faça parte de um ciclo.
+  Num binário nativo (M5 Pro), contra a versão que punha esses tipos no heap: criar um struct por chamada 872 → 33 ms
+  (10 milhões), devolver um por volta 770 → 32 ms (10 milhões), ler campos 889 → 283 ms (100 milhões).
 
 ### Fixed — structs partilhados e structs em ciclos, no código compilado
 

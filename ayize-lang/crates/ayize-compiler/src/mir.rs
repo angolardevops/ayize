@@ -602,6 +602,8 @@ pub struct MirFunction {
     /// Se faz ou recebe chamadas em cauda de outra função: tem a convenção de chamada `tailcc`. Uma lambda
     /// nestas condições é também dona do env, porque quem a chamou pode já não existir.
     pub tail: bool,
+    /// De onde vem o struct que devolve, se vive na pilha.
+    pub returned: crate::returned::Returned,
     /// Onde esta função saiu do subset compilável, se saiu: o span (bytes) do statement mais
     /// interior que a envenenou, ou `(0, 0)` se foi a assinatura. Só serve o diagnóstico do
     /// `build --native` (AEP-0044, B5): dizer QUAL linha impede a compilação.
@@ -862,6 +864,7 @@ impl FnBuilder {
             me: self.me,
             call_at: self.call_at,
             tail: false,
+            returned: Default::default(),
             unsupported_at: None,
         }
     }

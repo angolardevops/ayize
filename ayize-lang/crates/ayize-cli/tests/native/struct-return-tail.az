@@ -1,0 +1,21 @@
+// Um struct novo no fim de um ciclo de chamadas em cauda: quem o cria já não é quem foi chamado.
+struct P { x: int, y: int }
+struct T { n: int, ok: bool }
+fn count(n: int, s: int) -> P { if n == 0 { return P { x: s, y: n } }  return count(n - 1, s + n) }
+fn even(n: int) -> T { if n == 0 { return T { n: 7, ok: true } }  return odd(n - 1) }
+fn odd(n: int) -> T { if n == 0 { return T { n: 8, ok: false } }  return even(n - 1) }
+fn hold(p: P, q: P, n: int) -> P { if n == 0 { return p }  if n == 1 { return P { x: q.x, y: p.x } }  return hold(q, p, n - 2) }
+
+fn main() {
+  let p = count(1000000, 0)
+  print("${p.x} ${p.y}")
+  let a = even(1000000)
+  let b = even(1000001)
+  print("${a.n} ${a.ok} ${b.n} ${b.ok}")
+  let q = P { x: 1, y: 2 }
+  let r = hold(p, q, 1000002)
+  r.y = 77
+  let s = hold(p, q, 1000001)
+  s.x = 5
+  print("${p.y} ${q.y} ${s.x} ${s.y}")
+}

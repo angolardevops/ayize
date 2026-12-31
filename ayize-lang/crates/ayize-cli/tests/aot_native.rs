@@ -45,6 +45,9 @@ fn native_binary_matches_interpreter() {
         include_str!("native/struct-return-fields.az"),
         include_str!("native/struct-return-nested.az"),
         include_str!("native/struct-return-alias.az"),
+        include_str!("native/struct-return-slot.az"),
+        include_str!("native/struct-return-tail.az"),
+        include_str!("native/struct-return-loop.az"),
         // structs partilhados com valores dinâmicos, e criados em ciclos.
         include_str!("native/struct-shared.az"),
         include_str!("native/struct-loop.az"),

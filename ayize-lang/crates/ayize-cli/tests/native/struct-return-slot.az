@@ -1,0 +1,66 @@
+// O struct devolvido fica num lugar de quem chama: os que ainda se usam não podem ser escritos por cima.
+struct P { x: int, y: int }
+struct Q { v: float, n: int, ok: bool }
+struct R { x: int }
+struct S { x: int }
+fn step(p: P, d: int) -> P { return P { x: p.y + d, y: p.x } }
+fn bump(p: P) -> P { p.x = p.x + 1  return p }
+fn maybe(p: P, new: bool) -> P { if new { return P { x: p.x * 2, y: p.y } }  return p }
+fn swapped(p: P, c: bool) -> P { let mut r = p  if c { r = step(p, 100) }  return bump(r) }
+fn half(q: Q) -> Q { return Q { v: q.v / 2.0, n: q.n + 1, ok: !q.ok } }
+fn twice(q: Q) -> Q { return half(half(q)) }
+fn fact(n: int) -> R { if n == 0 { return R { x: 1 } }  let r = fact(n - 1)  r.x = r.x * n  return r }
+fn next(s: S) -> S { return S { x: s.x + 1 } }
+
+fn main() {
+  // os argumentos e o resultado no mesmo lugar
+  let mut p = P { x: 1, y: 2 }
+  for i in 0..5 { p = step(p, i) }
+  print("${p.x} ${p.y}")
+
+  // duas chamadas do mesmo sítio, ainda em uso as duas
+  let mut old = step(p, 0)
+  let mut sum = 0
+  for i in 0..5 {
+    let q = step(p, i)
+    sum = sum * 7 + q.x - old.x
+    old = q
+  }
+  print("${sum} ${old.x}")
+
+  // o mesmo struct ou um novo, conforme o caso
+  let a = P { x: 5, y: 6 }
+  let b = maybe(a, false)
+  b.x = 50
+  let c = maybe(a, true)
+  c.x = c.x + 1
+  print("${a.x} ${b.x} ${c.x}")
+  let d = swapped(a, false)
+  let e = swapped(a, true)
+  d.y = 9
+  print("${a.x} ${a.y} ${e.x} ${e.y}")
+
+  let mut m = P { x: 1, y: 0 }
+  let mut kept = m
+  for i in 0..8 {
+    let before = m
+    m = maybe(m, i % 3 == 0)
+    m.y = m.y + 1
+    if i % 4 == 0 { kept = before }
+    print("${before.y} ${m.x} ${m.y} ${kept.x}")
+  }
+
+  let q = twice(twice(Q { v: 8.0, n: 0, ok: true }))
+  print("${q.v} ${q.n} ${q.ok}")
+  print(fact(10).x)
+  print(step(step(a, 1), 2).x + step(a, 3).x)
+
+  // sem limite para os que ainda se usam
+  let mut s = S { x: 0 }
+  let mut last = s
+  for i in 0..9 {
+    s = next(s)
+    if i % 4 == 1 { last = s }
+    print(last.x * 10 + s.x)
+  }
+}
