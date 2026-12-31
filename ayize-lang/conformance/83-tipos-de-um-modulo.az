@@ -1,0 +1,59 @@
+// AEP-0066, fase 2: `modulo.Tipo` numa anotação, num `impl` e num bound; e os valores da
+// biblioteca satisfazem contratos pelos métodos que têm.
+import deque
+import ligacoes as lig
+import task
+
+struct Contada { dentro: lig.Conn, opcoes: ?lig.Opcoes, n: int }
+impl lig.Conn for Contada {
+    fn exec(self, q: string) -> int {
+        self.n += 1
+        return self.dentro.exec(q)
+    }
+    fn close(self) { self.dentro.close() }
+}
+
+fn corre<T: lig.Conn>(c: T) -> int { return c.exec("select 1") }
+fn todas(cs: list<lig.Conn>) -> int { return cs.map(fn(c) => corre(c)).sum() }
+fn nome(o: lig.Opcoes) -> string { return o.nome }
+fn modo(o: lig.Opcoes) -> lig.Modo { return o.modo }
+
+contract Medivel { fn len(self) -> int }
+contract Junta { fn push(self, x) }
+contract JuntaDois { fn push(self, x, y) }
+
+fn mede<T: Medivel>(x: T) -> int { return x.len() }
+fn junta(x: Junta) { x.push(1) }
+fn junta_dois(x: JuntaDois) { x.push(1, 2) }
+
+struct Fila { xs: list<int> }
+impl Fila { fn push(self, x: int, y: int) { self.xs.push(x + y) } }
+
+// A primeira linha do erro de `f`.
+fn recusa(f) {
+    match task.guard(f) {
+        Err(e) => print(e.split("\n")[0])
+        Ok(v) => print("aceite:", v)
+    }
+}
+
+fn main() {
+    let o: lig.Opcoes = lig.opcoes("teste")
+    let c = Contada { dentro: lig.abrir(), opcoes: o, n: 0 }
+    print(corre(c), corre(c), todas([c, lig.abrir()]), c.n)
+    print(nome(o), modo(o))
+
+    print(mede([1, 2, 3]), mede("olá"), mede({"a": 1}), mede(b"xy"), mede(deque.new([1, 2])))
+    let d: list<dyn> = []
+    junta(d)
+    print(d)
+    junta_dois(Fila { xs: [] })
+
+    // O número de argumentos conta, num valor da biblioteca e num struct.
+    let soltos: list<dyn> = [d, Fila { xs: [] }, 3, c]
+    recusa(fn() => junta_dois(soltos[0]))
+    recusa(fn() => junta(soltos[1]))
+    recusa(fn() => mede(soltos[2]))
+    recusa(fn() => corre(soltos[1]))
+    recusa(fn() => nome(soltos[3]))
+}

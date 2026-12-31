@@ -32,7 +32,7 @@ use crate::task_ctx;
 use crate::value::{type_name, Value};
 use ayize_parser::ast::{Block, CallArg, Expr, InterpPart, Program, SelectOp, Stmt, Type};
 use ayize_parser::num::NumKind;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// O que um valor tem de ser para satisfazer uma anotação (resolvida na definição).
@@ -72,9 +72,10 @@ pub(crate) enum Check {
     Object(Rc<str>),
     /// Instância de um struct/type declarado: identidade QUALIFICADA (`P` ou `lib.P`).
     Struct(Rc<str>),
-    /// Qualquer struct cujo tipo tenha TODOS os métodos do contrato (estrutural, como
-    /// as interfaces de Go — um `impl Area for R` declarado também o garante).
-    Contract { name: Rc<str>, methods: Rc<Vec<String>> },
+    /// Qualquer valor que tenha TODOS os métodos do contrato, com o mesmo número de argumentos
+    /// (estrutural, como as interfaces de Go): um struct pelos seus, um valor da biblioteca pelas
+    /// assinaturas dela. `methods` é `(nome, argumentos sem o self)`.
+    Contract { name: Rc<str>, methods: Rc<Vec<(String, usize)>> },
     /// Valor de um `enum` declarado (pelo nome do enum).
     Enum(Rc<str>),
     /// `?T`: `nil` ou `T`.
@@ -189,10 +190,11 @@ impl Check {
             Check::Struct(q) => matches!(v, Value::Struct { type_name, .. } if type_name.as_str() == &**q),
             Check::Contract { methods, .. } => match v {
                 Value::Struct { type_name, .. } => match type_info(type_name) {
-                    Some(info) => methods.iter().all(|m| info.methods.contains(m)),
+                    Some(info) => methods.iter().all(|(m, n)| info.methods.get(m) == Some(n)),
                     None => false,
                 },
-                _ => false,
+                v => crate::value::methods_of(v)
+                    .is_some_and(|ty| methods.iter().all(|(m, n)| ayize_parser::stdlib::has_method(ty, m, *n))),
             },
             Check::Enum(n) => matches!(v, Value::Enum { enum_name, .. } if enum_name.as_str() == &**n),
             Check::Optional(c) => matches!(v, Value::Nil) || c.matches(v),
@@ -272,34 +274,52 @@ pub(crate) fn describe_value(v: &Value) -> String {
     }
 }
 
+/// O número de argumentos de um método, sem o `self`.
+pub(crate) fn arity(params: &[ayize_parser::ast::Param]) -> usize {
+    params.iter().filter(|p| p.name.as_str() != "self").count()
+}
+
 /// Resolve nomes de tipo no contexto de UM módulo (os seus structs/types/contratos/enums).
 #[derive(Clone)]
 pub(crate) struct NameCtx {
     names: HashMap<String, Check>,
+    /// O módulo de cada `import`, pelo nome que ele tem aqui.
+    imports: HashMap<String, String>,
+}
+
+/// Os tipos que `prog` declara. `qualify` dá a identidade de um struct.
+fn declared(prog: &Program, qualify: &dyn Fn(&str) -> String) -> HashMap<String, Check> {
+    let mut names = HashMap::new();
+    for n in prog.structs.iter().map(|s| &s.name).chain(prog.types.iter().map(|t| &t.name)) {
+        names.insert(n.clone(), Check::Struct(Rc::from(qualify(n).as_str())));
+    }
+    for e in &prog.enums {
+        names.insert(e.name.clone(), Check::Enum(Rc::from(e.name.as_str())));
+    }
+    for c in &prog.contracts {
+        let methods = c.methods.iter().map(|m| (m.name.clone(), arity(&m.params))).collect();
+        names.insert(c.name.clone(), Check::Contract { name: Rc::from(c.name.as_str()), methods: Rc::new(methods) });
+    }
+    names
 }
 
 impl NameCtx {
     pub(crate) fn from_program(prog: &Program) -> NameCtx {
-        let mut names = HashMap::new();
-        for s in &prog.structs {
-            names.insert(s.name.clone(), Check::Struct(Rc::from(qualify(&s.name).as_str())));
-        }
-        for t in &prog.types {
-            names.insert(t.name.clone(), Check::Struct(Rc::from(qualify(&t.name).as_str())));
-        }
-        for e in &prog.enums {
-            names.insert(e.name.clone(), Check::Enum(Rc::from(e.name.as_str())));
-        }
-        for c in &prog.contracts {
-            names.insert(
-                c.name.clone(),
-                Check::Contract {
-                    name: Rc::from(c.name.as_str()),
-                    methods: Rc::new(c.methods.iter().map(|m| m.name.clone()).collect()),
-                },
-            );
-        }
-        NameCtx { names }
+        let imports = prog.imports.iter().map(|i| (i.binding.clone(), i.module.clone())).collect();
+        NameCtx { names: declared(prog, &qualify), imports }
+    }
+
+    /// O que `n` nomeia neste módulo: um tipo dele, ou `modulo.Tipo` de um que ele importa. Um nome começado por
+    /// `_` é privado ao módulo, como numa função.
+    fn named(&self, n: &str) -> Option<Check> {
+        let Some((binding, name)) = n.split_once('.') else { return self.names.get(n).cloned() };
+        let module = self.imports.get(binding)?;
+        let prog = task_ctx::with(|t| t.programs.borrow().get(module).cloned())?;
+        let found = declared(&prog, &|bare| format!("{module}.{bare}")).remove(name).filter(|_| !name.starts_with('_'))?;
+        Some(match found {
+            Check::Contract { methods, .. } => Check::Contract { name: Rc::from(n), methods },
+            c => c,
+        })
     }
 
     pub(crate) fn resolve(&self, t: &Type) -> Check {
@@ -329,8 +349,8 @@ impl NameCtx {
                 "tuple" => Check::Tuple,
                 "fn" | "function" => Check::Fn,
                 "Result" => Check::Result,
-                other => match self.names.get(other) {
-                    Some(c) => c.clone(),
+                other => match self.named(other) {
+                    Some(c) => c,
                     None if other == "bytes" => Check::Bytes,
                     None if STDLIB_OBJECTS.contains(&other) => Check::Object(Rc::from(other)),
                     None if STDLIB_STRUCTS.contains(&other) => Check::Struct(Rc::from(other)),
@@ -375,8 +395,8 @@ impl NameCtx {
             let mut bounds: Vec<Check> = tp
                 .bounds
                 .iter()
-                .filter_map(|b| match self.names.get(b) {
-                    Some(c @ Check::Contract { .. }) => Some(c.clone()),
+                .filter_map(|b| match self.named(b) {
+                    Some(c @ Check::Contract { .. }) => Some(c),
                     _ => None,
                 })
                 .collect();
@@ -403,7 +423,7 @@ impl NameCtx {
     /// `let` anotados que não foram pré-resolvidos (corpos de lambda, que são clonados
     /// em cada avaliação): aí os nomes de tipos do UTILIZADOR ficam graduais.
     pub(crate) fn empty() -> NameCtx {
-        NameCtx { names: HashMap::new() }
+        NameCtx { names: HashMap::new(), imports: HashMap::new() }
     }
 
     /// `None` se nada na anotação é verificável (evita registar assinaturas vazias).
@@ -431,8 +451,8 @@ pub(crate) struct TypeInfo {
     pub env: Env,
     /// Campos declarados (por ordem), com a verificação do tipo de cada um.
     pub fields: Vec<(String, Check)>,
-    /// Só os métodos normais (sem os getters/setters de propriedades).
-    pub methods: HashSet<String>,
+    /// Só os métodos normais (sem os getters/setters de propriedades), com o número de argumentos.
+    pub methods: HashMap<String, usize>,
     /// Os nomes das propriedades (`@property`), pela ordem de declaração.
     pub properties: Vec<String>,
 }

@@ -58,7 +58,8 @@ impl Parser {
             let mut bounds = Vec::new();
             if self.eat(&Token::Colon) {
                 loop {
-                    bounds.push(self.ident()?);
+                    let first = self.ident()?;
+                    bounds.push(self.module_member(first)?);
                     if !self.eat(&Token::Plus) {
                         break;
                     }
@@ -804,11 +805,14 @@ impl Parser {
         // Distinguir `impl Contrato for Tipo` de `impl Tipo { ... }`
         // Estratégia: parsear o primeiro ident; se o próximo for `for`, é um contrato.
         let first = self.ident()?;
+        let first = self.module_member(first)?;
         // `impl Caixa<T> { .. }` / `impl Show for Caixa<T> { .. }`: os `T` ficam em
         // escopo nos métodos (só nomes aqui; os bounds declaram-se no `struct`).
         let (contract, for_type, type_params) = if self.eat(&Token::For) {
             let ty = self.ident()?;
             (Some(first), ty, self.parse_type_params()?)
+        } else if first.contains('.') {
+            return Err(self.error_prev("methods can only be added to a type of this module — to implement a contract of another module write `impl module.Contract for Type`"));
         } else {
             let tps = self.parse_type_params()?;
             (None, first, tps)
@@ -973,7 +977,8 @@ impl Parser {
         let mut implements = Vec::new();
         if self.eat(&Token::Colon) {
             loop {
-                implements.push(self.ident()?);
+                let first = self.ident()?;
+                implements.push(self.module_member(first)?);
                 if !self.eat(&Token::Comma) {
                     break;
                 }

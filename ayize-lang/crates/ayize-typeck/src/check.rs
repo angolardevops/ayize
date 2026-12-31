@@ -1407,16 +1407,17 @@ impl Infer {
             let found = self.resolve(&found);
             if !generics.is_empty() {
                 if let Some(Some(pat)) = params.get(i) {
-                    // Um primitivo nunca satisfaz um contrato (o runtime só
-                    // aceita structs com os métodos): `T: Show` com `3` falha.
+                    // Um número ou um booleano não tem métodos, e por isso nunca satisfaz
+                    // um contrato: `T: Show` com `3` falha. Uma string tem os seus.
                     if let Ty::Named(n) = pat {
                         if generics.iter().any(|(g, has_bounds)| g == n && *has_bounds)
-                            && concrete_prim(&found)
+                            && matches!(found, Ty::Int | Ty::Float | Ty::Bool | Ty::Num(_))
                         {
                             return Err(TypeError::Annotated {
                                 msg: format!(
-                                    "argument {} of `{fname}`: {} does not satisfy the bounds of type parameter `{n}` (a contract is satisfied only by a struct with its methods)",
+                                    "argument {} of `{fname}`: {} does not satisfy the bounds of type parameter `{n}` (a contract is satisfied by a value with its methods, and {} has none)",
                                     i + 1,
+                                    display_ty(&found),
                                     display_ty(&found)
                                 ),
                             });

@@ -9,6 +9,7 @@ pub(crate) mod sigcheck;
 mod arity;
 pub mod bytes;
 pub mod conc;
+mod crossing;
 pub(crate) mod ds;
 pub mod env;
 pub mod gc;
@@ -504,9 +505,10 @@ fn decl_type_info(d: Decl, impls: &ImplIndex, tctx: &typing::NameCtx, env: &Env)
         .iter()
         .map(|f| (f.name.clone(), f.ty.as_ref().map(|t| ctx.resolve(t)).unwrap_or(typing::Check::Any)))
         .collect();
-    let mut methods: std::collections::HashSet<String> = inline.iter().map(|m| m.name.clone()).collect();
+    let arity = |m: &ayize_parser::ast::Function| (m.name.clone(), typing::arity(&m.params));
+    let mut methods: std::collections::HashMap<String, usize> = inline.iter().map(arity).collect();
     for blk in impls.of(name) {
-        methods.extend(blk.plain_methods().map(|m| m.name.clone()));
+        methods.extend(blk.plain_methods().map(arity));
     }
     typing::TypeInfo { bare: name.to_string(), env: env.clone(), fields, methods, properties: property_names(impls, name) }
 }
@@ -810,7 +812,7 @@ pub(crate) fn define_program_into(
             // Tipo de OUTRO módulo (`lib.P`): o registo de tipos sabe os seus campos/métodos.
             None => match typing::type_info(&name) {
                 Some(info) => {
-                    let mut methods: Vec<String> = info.methods.iter().cloned().collect();
+                    let mut methods: Vec<String> = info.methods.keys().cloned().collect();
                     methods.sort();
                     let fields = info.fields.iter().map(|(f, _)| f.clone()).collect();
                     Ok(type_info_value(&name, fields, methods, info.properties.clone()))
@@ -918,6 +920,7 @@ fn load_user_module(
         }
     };
     let fn_names: Vec<String> = prog.functions.iter().map(|f| f.name.clone()).collect();
+    task_ctx::with(|t| t.programs.borrow_mut().insert(name.to_string(), prog.clone()));
 
     // environment próprio do módulo (builtins + as suas funções/imports); os imports da
     // stdlib do módulo também só se constroem no primeiro uso (ver `env::global_lazy`).
@@ -943,6 +946,15 @@ fn load_user_module(
         name: Rc::new(name.to_string()),
         items: Rc::new(items),
     })
+}
+
+/// O programa do módulo `.az` que `import name` encontra a partir de `base`, para a análise estática conhecer os
+/// tipos dele. `None` se é um módulo da biblioteca, ou se não se consegue ler: quem o diz é a execução.
+pub fn module_program(name: &str, base: &Path) -> Option<ayize_parser::ast::Program> {
+    if modules::is_stdlib_module(name) {
+        return None;
+    }
+    read_user_module(name, base, &mut HashSet::new()).ok().map(|(_, prog)| prog)
 }
 
 /// Procura, lê e analisa o módulo `.az` `name` (visto de `base`), e marca-o em `visited`.

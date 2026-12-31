@@ -184,6 +184,9 @@ pub(crate) fn serve(args: &[Value]) -> Result<Value, String> {
             Err(e) => return Ok(err_val(format!("http.serve: bind {addr} failed: {e}"))),
         },
         Some(Value::Object { type_name, data }) if type_name.as_str() == "TcpListener" => {
+            if let Some(e) = crate::crossing::moved_object(data) {
+                return Err(e);
+            }
             let id = data
                 .downcast_ref::<std::sync::Arc<ayize_stdlib::net::Sock>>()
                 .map(|s| s.id())
@@ -590,15 +593,7 @@ fn serve_with_reactor(listener: &Arc<TcpListener>, handler: &Value, opts: Opts, 
             "http.serve: opts.workers does not support opts.ctx yet: no graceful shutdown in the reactor (LE-019 phase 2)",
         ));
     }
-    fn has_chan(v: &OwnedValue) -> bool {
-        match v {
-            OwnedValue::Chan(_) => true,
-            OwnedValue::List(xs) | OwnedValue::Tuple(xs) => xs.iter().any(has_chan),
-            OwnedValue::Map(kv) => kv.iter().any(|(_, v)| has_chan(v)),
-            _ => false,
-        }
-    }
-    if opts.extra.iter().any(has_chan) {
+    if opts.extra.iter().any(|v| v.any(&|v| matches!(v, OwnedValue::Chan(_)))) {
         return Err(err(
             Code::E0534,
             format!(

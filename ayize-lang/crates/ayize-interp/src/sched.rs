@@ -107,7 +107,7 @@ impl std::fmt::Debug for ChanRef {
 }
 
 /// Subconjunto transferível de `Value` (sem `Rc`): atravessa canais/`spawn`.
-/// Tipos não-transferíveis (closures, objetos, tensores) ficam de fora na v1.
+/// Quem os converte é o módulo `crossing`. Closures e a maioria dos objectos ficam de fora.
 #[derive(Debug, Clone, PartialEq)]
 pub enum OwnedValue {
     Nil,
@@ -120,6 +120,11 @@ pub enum OwnedValue {
     List(Vec<OwnedValue>),
     Tuple(Vec<OwnedValue>),
     Map(Vec<(String, OwnedValue)>),
+    Set(Vec<OwnedValue>),
+    /// `moves`: tem um recurso lá dentro, e por isso só pode ser entregue uma vez.
+    Struct { type_name: String, fields: Vec<(String, OwnedValue)>, moves: bool },
+    Enum { enum_name: String, variant: String, payload: Vec<OwnedValue> },
+    Result(bool, Box<OwnedValue>),
     /// Um canal viaja como o seu **handle** contado ([`ChanRef`]) — o `Scheduler` é
     /// partilhado por todas as tarefas, por isso o id continua válido na tarefa de
     /// destino, e a mensagem em voo mantém o canal vivo (não reciclável).
@@ -134,6 +139,29 @@ pub enum OwnedValue {
     /// Um `Context`: atravessa como uma CÓPIA que partilha o estado (`Arc`) — cancelar do
     /// lado de quem o passou é visto pela tarefa que o recebeu, como no Go.
     Ctx(ayize_stdlib::context::Context),
+    /// Uma biblioteca do FFI: um handle do processo, válido em qualquer thread.
+    Lib(ayize_ffi::Lib),
+    /// Um ponteiro do C. Só dentro de um struct que muda de dono.
+    Ptr(ayize_ffi::Ptr),
+}
+
+impl OwnedValue {
+    /// Se `f` é verdade para este valor ou para algum que ele tenha dentro.
+    pub(crate) fn any(&self, f: &dyn Fn(&OwnedValue) -> bool) -> bool {
+        f(self)
+            || match self {
+                OwnedValue::List(xs) | OwnedValue::Tuple(xs) | OwnedValue::Set(xs) => xs.iter().any(|x| x.any(f)),
+                OwnedValue::Enum { payload, .. } => payload.iter().any(|x| x.any(f)),
+                OwnedValue::Map(kv) | OwnedValue::Struct { fields: kv, .. } => kv.iter().any(|(_, x)| x.any(f)),
+                OwnedValue::Result(_, x) => x.any(f),
+                _ => false,
+            }
+    }
+
+    /// Se leva um struct que muda de dono: copiá-lo dava dois donos ao mesmo recurso.
+    pub(crate) fn moves(&self) -> bool {
+        self.any(&|v| matches!(v, OwnedValue::Struct { moves: true, .. }))
+    }
 }
 
 /// Em que é que uma tarefa está bloqueada (para decidir se já é executável).

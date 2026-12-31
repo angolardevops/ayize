@@ -254,7 +254,7 @@ fn conversoes_e_erros_do_programa() {
         ("abs(1.5)", "E0531"),
         ("abs()", "E0581"),
         ("c.fn(\"abs\", [\"int\"], ffi.i32)", "E0534"),
-        ("c.fn(\"abs\", ffi.i32, ffi.i32)", "E0531"),
+        ("c.fn(\"abs\", ffi.i32, ffi.i32)", "E0510"),
         ("c.nada()", "E0542"),
         ("ffi.open(1)", "E0510"),
         ("ffi.open(\"c\", {\"x\": 1})", "E0534"),
@@ -411,6 +411,26 @@ fn ponteiros_e_buffers_nao_mudam_de_tarefa() {
     assert!(!ok && t.contains("E0571"), "{t}");
 }
 
+/// AEP-0066: dentro de um struct, um ponteiro muda de tarefa com ele. O destrutor corre uma só vez, e na
+/// tarefa que o recebeu; a que o enviou já não o pode usar, por nenhuma referência.
+#[test]
+fn um_ponteiro_num_struct_muda_de_dono() {
+    let p = Proj::new("muda", "[ffi]\nallow = [\"c\"]");
+    let (ok, t) = p.run(
+        "import ffi\nimport task\nstruct Texto { lib: FfiLib, p: FfiPtr }\n\
+         impl Texto { fn len(self) -> int { return self.lib.fn(\"strlen\", [ffi.ptr], ffi.i64)?(self.p) } }\n\
+         fn usa(t: Texto, fim: chan<int>) {\n    fim <- t.len()\n    t.p.close()\n    t.p.close()\n    fim <- 0\n}\n\
+         fn tenta(f) { print(task.guard(f)) }\n\
+         fn main() {\n    let c = ffi.open(\"c\")?\n    let strlen = c.fn(\"strlen\", [ffi.ptr], ffi.i64)?\n    \
+         let p = c.handle(c.fn(\"strdup\", [ffi.str], ffi.ptr)?(\"ayize\"), \"free\")?\n    \
+         let t = Texto { lib: c, p: p }\n    let fim = chan(0)\n    spawn usa(t, fim)\n    print(\"len\", <- fim, <- fim)\n    \
+         tenta(fn() => strlen(p))\n    tenta(fn() => p.close())\n    tenta(fn() => t.len())\n    \
+         let solto = chan(1)\n    tenta(fn() { solto <- p })\n}\n",
+    );
+    assert!(ok && t.contains("len 5 0"), "{t}");
+    assert_eq!(t.matches("E0571").count(), 4, "{t}");
+}
+
 /// AEP-0037 F3: os mesmos programas no interpretador, com `--jit` e num executável nativo.
 #[cfg(feature = "jit")]
 mod nativo {
@@ -488,7 +508,6 @@ mod nativo {
             ("abs(1.5)", "E0531"),
             ("abs()", "E0581"),
             ("abs(1, 2)", "E0581"),
-            ("c.nada()", "E0542"),
             ("ffi.open(\"c\", {\"x\": 1})", "E0534"),
             ("ffi.buffer(8).get(ffi.i64, 1)", "E0534"),
         ] {

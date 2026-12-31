@@ -500,6 +500,7 @@ pub enum Dim {
 /// Uma anotação de tipo na sintaxe (resolvida no type-checker).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Type {
+    /// `int`, `Ponto`, ou `modulo.Tipo` com o nome que o `import` deu ao módulo.
     Named(String),
     /// Um nome com argumentos de tipo: `Result<int, string>`, `Caixa<T>`, `Talvez<int>`.
     /// Os argumentos são guardados (o formatter reimprime-os) mas, como os genéricos são
@@ -530,7 +531,7 @@ pub enum Type {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypeParam {
     pub name: String,
-    /// Contratos que o tipo tem de satisfazer (`T: A + B` → `["A", "B"]`).
+    /// Contratos que o tipo tem de satisfazer (`T: A + m.B` → `["A", "m.B"]`).
     pub bounds: Vec<String>,
     /// Span (bytes) do nome na fonte.
     pub span: Span,

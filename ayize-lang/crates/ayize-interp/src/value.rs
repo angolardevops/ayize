@@ -613,6 +613,10 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
                 return "<cycle>".to_string();
             };
             let f = fields.borrow();
+            if crate::crossing::is_moved(&f) {
+                seen.pop();
+                return format!("{type_name} <moved to another task>");
+            }
             // ordem estável (alfabética) para uma saída determinística.
             let mut keys: Vec<&String> = f.keys().collect();
             keys.sort();

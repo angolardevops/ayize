@@ -1,0 +1,11 @@
+[E0560] error: type `X` does not satisfy contract `lig.Conn`: missing method `close`
+[E0561] error: unknown contract `lig.Nada` in `impl lig.Nada for Y`
+[E0561] error: unknown contract `lig.Zero` in the bound of type parameter `T` of `d`
+[E0617] error: unknown type `lig.Nope`
+hint: the module `lig` declares no public type `Nope`
+[E0617] error: unknown type `foo.Bar`
+hint: `foo` is not an imported module: add `import foo`
+[E0617] error: unknown type `net.TcpStream`
+hint: the types of the library have no prefix: write `TcpStream`
+[E0510] error: argument 1 of `e` expects lig.Opcoes, found int
+[E0510] error: argument 1 of `f`: int does not satisfy the bounds of type parameter `T` (a contract is satisfied by a value with its methods, and int has none)

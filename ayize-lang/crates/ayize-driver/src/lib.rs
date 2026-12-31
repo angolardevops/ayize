@@ -4,11 +4,13 @@
 //! → interpretador. Junta todos os crates reais das Partes 4–8 numa só porta.
 
 pub mod list_forms;
+mod module_types;
 
 use ayize_parser::Parser;
 use ayize_sema::{check_function, Diagnostic, Resolver};
 
 pub use ayize_interp::Value;
+use std::path::Path;
 
 #[derive(Debug)]
 pub enum DriverError {
@@ -53,12 +55,21 @@ impl From<String> for DriverError {
 
 /// Faz a análise estática de um programa: resolução de nomes + retornos garantidos.
 /// Devolve a lista de diagnósticos (vazia = programa limpo). Corre na stack grande.
+///
+/// Sem o caminho do ficheiro, não se sabe que tipos têm os módulos `.az` que ele importa (ver [`analyse_file`]).
 pub fn analyse(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     let s = src.to_string();
-    on_big_stack("analysis", move || analyse_inner(&s))
+    on_big_stack("analysis", move || analyse_inner(&s, None))
 }
 
-fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
+/// [`analyse`] do conteúdo `src` do ficheiro `path`: os módulos importados procuram-se a partir da pasta dele.
+pub fn analyse_file(src: &str, path: &Path) -> Result<Vec<Diagnostic>, DriverError> {
+    let s = src.to_string();
+    let base = path.canonicalize().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    on_big_stack("analysis", move || analyse_inner(&s, base.as_deref()))
+}
+
+fn analyse_inner(src: &str, base: Option<&Path>) -> Result<Vec<Diagnostic>, DriverError> {
     let toks = ayize_lexer::tokenize(src).map_err(|e| {
         // Erro de léxico: caractere não reconhecido
         let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, "<source>");
@@ -102,15 +113,17 @@ fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     // W0013 (alias de import redundante) precisa dos tokens, não dá só com a AST.
     diags.extend(ayize_sema::run_source_lints(src));
     // Conformâncias declaradas (`type T : Contract`): contrato existe + é satisfeito.
-    diags.extend(ayize_sema::check_contracts(&prog));
-    diags.extend(ayize_sema::check_generics(&prog));
-    diags.extend(ayize_sema::check_type_names(&prog));
+    let extended = module_types::extend(&prog, base);
+    let (typed, opaque) = extended.as_ref().map_or((&prog, &[][..]), |(p, o)| (p, o.as_slice()));
+    diags.extend(ayize_sema::check_contracts(typed));
+    diags.extend(ayize_sema::check_generics(typed));
+    diags.extend(ayize_sema::type_names::check_type_names_with(typed, opaque));
     // Verificação de tipos (H4): gradual — só mismatches demonstráveis (1 + "x",
     // let t: int = nil). Identificadores são `Dyn`, por isso código dinâmico passa.
     // O span do TypeDiag (statement onde o mismatch foi provado) segue intacto:
     // `error_span` degrada honestamente para "sem posição" se não houver span real.
     // Os `W…` do typeck (W0024, AEP-0039 F1) são avisos: não bloqueiam o `run`.
-    let (type_diags, strs) = ayize_typeck::check_program_with_receivers(&prog);
+    let (type_diags, strs) = ayize_typeck::check_program_with_receivers(typed);
     for td in type_diags {
         diags.push(match (&td.span, td.is_warning()) {
             (Some(sp), false) => Diagnostic::error_span(td.code, td.msg, sp),

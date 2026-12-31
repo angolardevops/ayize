@@ -47,6 +47,22 @@ pub struct Sig {
     pub text: String,
 }
 
+impl Sig {
+    /// Se se pode chamar com `n` argumentos por posição.
+    pub fn takes(&self, n: usize) -> bool {
+        let needed = self.params.iter().filter(|p| !p.optional && !p.variadic);
+        let most = self.params.iter().filter(|p| !p.named_only).count();
+        let open = self.params.iter().any(|p| p.variadic);
+        let (min, named) = needed.fold((0, false), |(n, k), p| (n + 1, k || p.named_only));
+        !named && min <= n && (open || n <= most)
+    }
+}
+
+/// Se os valores do tipo `ty` da biblioteca têm um método `name` que aceite `n` argumentos.
+pub fn has_method(ty: &str, name: &str, n: usize) -> bool {
+    stdlib().types.get(ty).and_then(|g| g.fns.get(name)).is_some_and(|sigs| sigs.iter().any(|s| s.takes(n)))
+}
+
 /// Um módulo, ou os métodos de um tipo.
 #[derive(Debug, Default)]
 pub struct Group {

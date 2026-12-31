@@ -1,0 +1,9 @@
+1 2 4 3
+teste Escrever(2)
+3 3 1 2 2
+[1]
+[E0554] `junta_dois`: parameter `x` expects contract JuntaDois, got list
+[E0554] `junta`: parameter `x` expects contract Junta, got struct Fila
+[E0554] `mede`: parameter `x` expects contract Medivel, got integer
+[E0554] `corre`: parameter `c` expects contract lig.Conn, got struct Fila
+[E0554] `nome`: parameter `o` expects ligacoes.Opcoes, got struct Contada

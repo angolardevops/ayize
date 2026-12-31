@@ -4,6 +4,7 @@
 //! (Sprint 1 do épico de concorrência.)
 use crate::codes::{err, Code};
 
+use crate::crossing::Crossing;
 use crate::sched::{Ctx, EndWait, OwnedValue, Scheduler, SelOp, SelResult, Stop};
 use crate::task_ctx;
 use crate::value::{type_name, Value};
@@ -369,125 +370,18 @@ pub fn yield_now() -> Result<(), String> {
     }
 }
 
-// ── conversões: a fronteira onde só passam DADOS (não Rc partilhado) ──
+// ── conversões (ver `crossing`) ──
 
-/// Converte um `Value` no seu equivalente transferível. Erro para tipos que não
-/// podem cruzar um canal (closures, structs, objetos da stdlib, …).
+pub use crate::crossing::from_owned;
+
+/// Uma cópia de `v` que se pode entregar várias vezes. E0571 se `v` não atravessa tarefas, ou se só o pode
+/// fazer mudando de dono.
 pub fn to_owned(v: &Value) -> Result<OwnedValue, String> {
-    to_owned_guarded(v, &mut Vec::new())
-}
-
-/// `to_owned` com deteção de CICLOS por identidade de `Rc` (mesmo guard que o
-/// `display`/`==` já têm): uma lista/mapa auto-referente (`a.push(a)`) não tem cópia
-/// finita, por isso NÃO pode atravessar um canal — devolve E0571 em vez de recursar
-/// até ao *stack overflow* (que abortava o processo com SIGABRT, violando a
-/// invariante #1 "erros nunca silenciosos, nunca pânico"). Só List/Map podem formar
-/// ciclos (têm `RefCell`); tuplos são imutáveis e os restantes tipos ou são folhas
-/// ou caem no `other` (E0571) antes de qualquer recursão.
-fn to_owned_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<OwnedValue, String> {
-    let cyclic = || {
-        format!("{}: a cyclic value cannot cross a channel \
-             (channels transfer data by copy — a self-referential list/map has no finite copy)",
-            Code::E0571.as_str())
-    };
-    Ok(match v {
-        Value::Nil => OwnedValue::Nil,
-        Value::Int(n) => OwnedValue::Int(*n),
-        Value::Num(k, bits) => OwnedValue::Num(*k, *bits),
-        Value::Float(x) => OwnedValue::Float(*x),
-        Value::Bool(b) => OwnedValue::Bool(*b),
-        Value::Str(s) => OwnedValue::Str((**s).clone()),
-        Value::Bytes(b) => OwnedValue::Bytes(b.clone()), // sem cópia: o buffer é imutável
-        Value::List(xs) => {
-            let ptr = Rc::as_ptr(xs) as *const ();
-            if seen.contains(&ptr) {
-                return Err(cyclic());
-            }
-            seen.push(ptr);
-            let r = xs.borrow().iter().map(|x| to_owned_guarded(x, seen)).collect::<Result<_, _>>();
-            seen.pop();
-            OwnedValue::List(r?)
-        }
-        Value::Tuple(xs) => {
-            OwnedValue::Tuple(xs.iter().map(|x| to_owned_guarded(x, seen)).collect::<Result<_, _>>()?)
-        }
-        Value::Map(m) => {
-            let ptr = Rc::as_ptr(m) as *const ();
-            if seen.contains(&ptr) {
-                return Err(cyclic());
-            }
-            seen.push(ptr);
-            let r = m
-                .borrow()
-                .iter()
-                .map(|(k, v)| Ok::<_, String>((k.clone(), to_owned_guarded(v, seen)?)))
-                .collect::<Result<_, _>>();
-            seen.pop();
-            OwnedValue::Map(r?)
-        }
-        Value::Channel(c) => OwnedValue::Chan(c.clone()),
-        // Uma fila atravessa por id (registo global).
-        Value::Object { type_name, data } if type_name.as_str() == "Queue" => {
-            match data.downcast_ref::<usize>() {
-                Some(id) => OwnedValue::Handle((**type_name).clone(), *id),
-                None => return Err(format!("{}: handle `{type_name}` corrompido", Code::E0571.as_str())),
-            }
-        }
-        // Um socket atravessa como um clone do seu dono: fecha quando a última tarefa o larga.
-        Value::Object { type_name, data }
-            if matches!(type_name.as_str(), "TcpStream" | "TcpListener" | "UdpSocket") =>
-        {
-            match data.downcast_ref::<std::sync::Arc<ayize_stdlib::net::Sock>>() {
-                Some(s) => OwnedValue::Sock(s.clone()),
-                None => return Err(format!("{}: handle `{type_name}` corrompido", Code::E0571.as_str())),
-            }
-        }
-        Value::Object { type_name, data } if type_name.as_str() == "Context" => {
-            match data.downcast_ref::<ayize_stdlib::context::Context>() {
-                Some(c) => OwnedValue::Ctx(c.clone()),
-                None => return Err(format!("{}: handle `Context` corrompido", Code::E0571.as_str())),
-            }
-        }
-        Value::Object { type_name, .. } if type_name.as_str() == "Task" => {
-            return Err(err(
-                Code::E0571,
-                "a `Task` cannot cross a channel or a `spawn` (wait for it and pass the result: `t.wait()?`)",
-            ))
-        }
-        other => {
-            return Err(format!("{}: a value of type {} cannot cross a channel \
-                 (only int/float/bool/string/bytes/nil/list/tuple/map/channel/queue/socket/context)", Code::E0571.as_str(),
-                type_name(other)
-            ))
-        }
-    })
-}
-
-/// Reconstrói um `Value` (com `Rc` fresco) a partir do valor transferido.
-pub fn from_owned(o: OwnedValue) -> Value {
-    match o {
-        OwnedValue::Nil => Value::Nil,
-        OwnedValue::Int(n) => Value::Int(n),
-        OwnedValue::Num(k, bits) => Value::Num(k, bits),
-        OwnedValue::Float(x) => Value::Float(x),
-        OwnedValue::Bool(b) => Value::Bool(b),
-        OwnedValue::Str(s) => Value::Str(Rc::new(s)),
-        OwnedValue::Bytes(b) => Value::Bytes(b),
-        OwnedValue::List(xs) => {
-            Value::List(Rc::new(RefCell::new(xs.into_iter().map(from_owned).collect())))
-        }
-        OwnedValue::Tuple(xs) => Value::Tuple(Rc::new(xs.into_iter().map(from_owned).collect())),
-        OwnedValue::Map(m) => Value::Map(Rc::new(RefCell::new(
-            m.into_iter().map(|(k, v)| (k, from_owned(v))).collect(),
-        ))),
-        OwnedValue::Chan(c) => Value::Channel(c),
-        OwnedValue::Handle(tag, id) => Value::Object { type_name: Rc::new(tag), data: Rc::new(id) },
-        OwnedValue::Sock(s) => Value::Object {
-            type_name: Rc::new(s.kind().type_name().to_string()),
-            data: Rc::new(s),
-        },
-        OwnedValue::Ctx(c) => Value::Object { type_name: Rc::new("Context".to_string()), data: Rc::new(c) },
+    let owned = Crossing::default().copy(v)?;
+    if owned.moves() {
+        return Err(err(Code::E0571, "a struct that holds a resource (a socket, a pointer) has one owner and cannot be copied"));
     }
+    Ok(owned)
 }
 
 fn chan_id(v: &Value) -> Result<usize, String> {
@@ -627,8 +521,10 @@ pub fn send(chan: &Value, value: &Value) -> Result<(), String> {
             .map_err(|_| err(Code::E0572, "send on a closed queue"));
     }
     let id = chan_id(chan)?;
-    let ov = to_owned(value)?;
+    let mut crossing = Crossing::default();
+    let ov = crossing.copy(value)?;
     if with_ctx(|e| e.ctx.send(id, ov))? {
+        crossing.commit();
         Ok(())
     } else {
         aborted()?;
@@ -781,11 +677,13 @@ pub fn select(
     has_default: bool,
 ) -> Result<(Option<usize>, Option<Value>), String> {
     let mut ops = Vec::with_capacity(cases.len());
-    for c in cases {
+    // Um por caso: só o que for escolhido muda de dono.
+    let mut crossings: Vec<Crossing> = cases.iter().map(|_| Crossing::default()).collect();
+    for (c, crossing) in cases.iter().zip(&mut crossings) {
         let id = chan_id(&c.chan)?;
         if c.is_send {
             let v = c.value.as_ref().ok_or_else(|| err(Code::E0578, "select send case without a value"))?;
-            ops.push(SelOp::Send(id, to_owned(v)?));
+            ops.push(SelOp::Send(id, crossing.copy(v)?));
         } else {
             ops.push(SelOp::Recv(id));
         }
@@ -794,7 +692,10 @@ pub fn select(
         SelResult::Default => Ok((None, None)),
         SelResult::Recv(i, Some(ov)) => Ok((Some(i), Some(from_owned(ov)))),
         SelResult::Recv(i, None) => Ok((Some(i), Some(Value::Nil))),
-        SelResult::Sent(i) => Ok((Some(i), None)),
+        SelResult::Sent(i) => {
+            crossings.swap_remove(i).commit();
+            Ok((Some(i), None))
+        }
         SelResult::SendClosed(_) => Err(err(Code::E0572, "send on a closed channel")),
         SelResult::Aborted => Err(aborted().err().unwrap_or_else(deadlock)),
     }
@@ -924,7 +825,8 @@ impl SpawnTask {
         }
     }
 
-    /// Espera pela tarefa e devolve `Ok(valor)` ou `Err(erro)`. Pode repetir-se: o resultado fica.
+    /// Espera pela tarefa e devolve `Ok(valor)` ou `Err(erro)`. Pode repetir-se: o resultado fica, excepto se
+    /// tiver um recurso, que é de quem o recebe primeiro.
     fn wait(&self) -> Result<Value, String> {
         match with_ctx(|e| e.ctx.wait_end(self.0.ended.id(), false))? {
             EndWait::Ended => {}
@@ -932,7 +834,17 @@ impl SpawnTask {
             EndWait::Shutdown => return Err(deadlock()),
         }
         self.0.observe();
-        let r = self.0.result().clone();
+        let r = {
+            let mut slot = self.0.result();
+            match &mut *slot {
+                Some(r) if r.value.moves() => {
+                    let msg = format!("the result of `{}` holds a resource and was already received by another `wait`", self.0.name);
+                    let gone = TaskResult { ok: false, value: OwnedValue::Str(err(Code::E0571, msg)), stopped: false };
+                    Some(std::mem::replace(r, gone))
+                }
+                r => r.clone(),
+            }
+        };
         Ok(match r {
             Some(r) => Value::Result(r.ok, Rc::new(from_owned(r.value))),
             // O pânico já foi impresso e contado (`FinishGuard`).
@@ -1117,7 +1029,8 @@ pub fn sleep(d: std::time::Duration) -> Result<(), String> {
 /// Corre a função de topo `fn_name` numa nova tarefa cooperativa, que reconstrói o seu próprio
 /// environment a partir do `Program` partilhado.
 fn launch(fn_name: &str, args: &[Value], end: Option<Arc<TaskEnd>>) -> Result<(), String> {
-    let owned: Vec<OwnedValue> = args.iter().map(to_owned).collect::<Result<_, _>>()?;
+    let mut crossing = Crossing::default();
+    let owned = crossing.copy_all(args)?;
     let name = fn_name.to_string();
     let handle = end.clone();
     with_ctx(|e| {
@@ -1164,8 +1077,10 @@ fn launch(fn_name: &str, args: &[Value], end: Option<Arc<TaskEnd>>) -> Result<()
             e.ctx.sched.adopt(child, h.scope.as_ref().map(|s| s.id));
         }
         e.ctx.sched.publish(child);
-        Ok(())
-    })?
+        Ok::<_, String>(())
+    })??;
+    crossing.commit();
+    Ok(())
 }
 
 /// O id da tarefa que corre nesta thread (0 = `main`, e fora do escalonador).
@@ -1314,15 +1229,21 @@ fn run_task(sched: &Scheduler, env: &Env, name: &str, owned: Vec<OwnedValue>, en
     }
     if let Some(end) = end {
         let (ok, value) = match r {
-            Ok(Value::Result(ok, inner)) => (ok, to_owned(&inner)),
-            Ok(v) => (true, to_owned(&v)),
+            // Sem `commit`: a tarefa acabou, e o que ela ainda tem vai ser largado.
+            Ok(Value::Result(ok, inner)) => (ok, Crossing::default().copy(&inner)),
+            Ok(v) => (true, Crossing::default().copy(&v)),
             // Um deadlock derruba o programa inteiro, e é a `main` que o reporta.
             Err(e) => match e.into_message() {
                 msg if msg.contains(Code::E0576.as_str()) => return,
                 msg => (false, Ok(OwnedValue::Str(msg))),
             },
         };
-        // O resultado atravessa por cópia, como uma mensagem; se não puder, é esse o erro.
+        // Um erro chega a mais do que um sítio (o `wait`, o scope, o stderr), e um recurso só pode ir a um.
+        let value = value.and_then(|v| match v.moves() && !ok {
+            true => Err(err(Code::E0571, "a task cannot fail with an error that holds a resource (a socket, a pointer)")),
+            false => Ok(v),
+        });
+        // O resultado atravessa como uma mensagem; se não puder, é esse o erro.
         let (ok, value) = value.map_or_else(|e| (false, OwnedValue::Str(e)), |v| (ok, v));
         let stopped = !ok && matches!(&value, OwnedValue::Str(m) if is_stop(&end.ctx, m));
         if !ok {

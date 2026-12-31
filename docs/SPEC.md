@@ -58,7 +58,8 @@ method      = fn_decl ;
 enum_decl   = 'enum' ident '{' variant { ',' variant } '}' ;
 variant     = ident [ '(' type { ',' type } ')' ] ;
 
-type        = ident [ '<' type { ',' type } '>' ]   (* genéricos: parseados, graduais *)
+type_name   = ident [ '.' ident ] ;                    (* `Tipo`, ou `modulo.Tipo` de um importado *)
+type        = type_name [ '<' type { ',' type } '>' ]   (* genéricos: parseados, graduais *)
             | '[' type ']'                            (* lista *)
             | '?' type                                (* opcional *)
             | '(' [ type { ',' type } ] ')'           (* tuplo; `(T)` só agrupa *)

@@ -1,0 +1,101 @@
+// AEP-0066, fase 2: um struct só com dados atravessa por cópia; com um socket dentro, muda de dono.
+import net
+import task
+
+enum Tipo { Unico, Outro(string) }
+struct Erro { msg: string, tipo: Tipo, etiquetas: set<string> }
+struct Ponto { x: int, vizinhos: list<Ponto> }
+impl Ponto { fn soma(self) -> int { return self.x + self.vizinhos.map(fn(p) => p.soma()).sum() } }
+
+struct Conn { sock: TcpStream, id: int, log: list<string> }
+impl Conn {
+    fn diz(self, t: string) {
+        self.sock.send(t.to_bytes())?
+        self.log.push(t)
+    }
+}
+struct Par { a: Conn, b: Conn }
+struct ComFuncao { f: dyn }
+
+fn dobra(p: Ponto, saida: chan<Ponto>) {
+    p.x *= 2
+    saida <- p
+}
+fn ouve(l: TcpListener, saida: chan<string>) {
+    let (s, _) = l.accept()?
+    while true {
+        let b = s.recv_bytes(100)?
+        if b.is_empty() { break }
+        saida <- b.to_str()?
+    }
+    close(saida)
+}
+fn usa(c: Conn, volta: chan<Conn>, ouvido: chan<string>) {
+    c.diz("da tarefa")
+    print("ouvido:", <- ouvido)
+    volta <- c
+}
+fn falha() { return Err(Erro { msg: "repetido", tipo: Outro("email"), etiquetas: set{"a", "b"} }) }
+fn abre(addr: string) { return Ok(Conn { sock: net.dial(addr)?, id: 9, log: [] }) }
+
+// A primeira linha do erro de `f`.
+fn recusa(f) {
+    match task.guard(f) {
+        Err(e) => print(e.split("\n")[0])
+        Ok(v) => print("aceite:", v)
+    }
+}
+
+fn main() {
+    // Dados: uma cópia, com os métodos do tipo.
+    let p = Ponto { x: 1, vizinhos: [Ponto { x: 5, vizinhos: [] }] }
+    let pontos = chan(0)
+    spawn dobra(p, pontos)
+    let q = <- pontos
+    print(p.soma(), q.soma(), q)
+    match (spawn falha()).wait() {
+        Err(e) => print(e.msg, e.tipo, e.etiquetas)
+        Ok(_) => print("não devia")
+    }
+
+    // Um recurso: muda de dono, e todas as referências que cá ficam deixam de servir.
+    let l = net.listen("127.0.0.1:0")?
+    let ouvido = chan(0)
+    spawn ouve(l, ouvido)
+    let s = net.dial(l.local_addr()?)?
+    let c = Conn { sock: s, id: 1, log: [] }
+    let outro_nome = c
+    c.diz("da main")
+    print("ouvido:", <- ouvido)
+    let volta = chan(0)
+    spawn usa(c, volta, ouvido)
+    let v = <- volta
+    print(v.id, v.log)
+    print(c)
+    recusa(fn() => c.id)
+    recusa(fn() { outro_nome.id = 2 })
+    recusa(fn() => outro_nome.diz("x"))
+    recusa(fn() => s.send(b"x"))
+    recusa(fn() { volta <- c })
+
+    // Duas referências ao mesmo dono no mesmo envio.
+    recusa(fn() { volta <- Par { a: v, b: v } })
+    recusa(fn() { volta <- [v, v] })
+    recusa(fn() { volta <- ComFuncao { f: fn(x) => x } })
+
+    // Um envio que não acontece não tira nada a ninguém.
+    let fechado = chan(1)
+    close(fechado)
+    recusa(fn() { fechado <- v })
+    select {
+        case volta <- v: print("não devia")
+        default: print("ninguém à espera")
+    }
+    print(v.id)
+    v.sock.close()
+
+    // O resultado de uma tarefa também muda de dono: só há um para receber.
+    let t = spawn abre(l.local_addr()?)
+    print(t.wait()?.id)
+    print(t.wait())
+}

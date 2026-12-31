@@ -1,0 +1,21 @@
+// Um módulo que publica um contrato, um struct e um enum (AEP-0066, fase 2).
+contract Conn {
+    fn exec(self, q: string) -> int
+    fn close(self)
+}
+
+enum Modo { Ler, Escrever(int) }
+
+struct Opcoes { nome: string, modo: Modo }
+
+struct Memoria { feitos: list<string> }
+impl Conn for Memoria {
+    fn exec(self, q: string) -> int {
+        self.feitos.push(q)
+        return len(self.feitos)
+    }
+    fn close(self) { self.feitos.clear() }
+}
+
+fn opcoes(nome: string) -> Opcoes { return Opcoes { nome: nome, modo: Escrever(2) } }
+fn abrir() -> Conn { return Memoria { feitos: [] } }

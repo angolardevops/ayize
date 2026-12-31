@@ -154,6 +154,9 @@ fn handle(lib: &Lib, args: &[Value]) -> Result<Value, String> {
             return Err(err(Code::E0581, format!("`handle` expects 2 arguments (pointer, destructor name), got {}", args.len())))
         }
     };
+    if let Some(e) = moved(p) {
+        return Err(e);
+    }
     match arg(p) {
         Arg::Ptr(raw) => match lib.own(raw, free) {
             // Já ter destrutor é um erro do programa: seriam dois `free` da mesma memória.
@@ -198,6 +201,14 @@ fn callable(f: Func) -> Value {
     Value::NativeClosure(Rc::new(NativeClosure { thunk, fn_ptr: 0, captures: Vec::new(), arity, held: None }))
 }
 
+/// O erro de usar um ponteiro que já é de outra tarefa.
+fn moved(v: &Value) -> Option<String> {
+    match v {
+        Value::Object { data, .. } => crate::crossing::moved_object(data),
+        _ => None,
+    }
+}
+
 fn arg(v: &Value) -> Arg<'_> {
     match v {
         Value::Int(n) => Arg::Int(*n),
@@ -220,6 +231,11 @@ fn arg(v: &Value) -> Arg<'_> {
 }
 
 fn call(f: &Func, args: &[Value]) -> Result<Value, String> {
+    for a in args {
+        if let Some(e) = moved(a) {
+            return Err(e);
+        }
+    }
     let args: Vec<Arg> = args.iter().map(arg).collect();
     let ready = f.prepare(&args).map_err(coded)?;
     // Fora do escalonador: não sabemos quanto demora, e as outras tarefas não têm de esperar.

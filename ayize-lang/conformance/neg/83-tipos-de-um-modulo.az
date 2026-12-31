@@ -1,0 +1,21 @@
+// AEP-0066, fase 2: o que o `check` diz de `modulo.Tipo`.
+import ligacoes as lig
+import net
+
+struct X { a: int }
+impl lig.Conn for X { fn exec(self, q: string) -> int { return len(q) + self.a } }
+struct Y { a: int }
+impl lig.Nada for Y { }
+
+fn a(x: lig.Nope) { print(x) }
+fn b(x: foo.Bar) { print(x) }
+fn c(x: net.TcpStream) { print(x) }
+fn d<T: lig.Zero>(x: T) { print(x) }
+fn e(o: lig.Opcoes) { print(o) }
+fn f<T: lig.Conn>(c: T) { c.close() }
+
+fn main() {
+    print(lig.abrir(), net.dial("127.0.0.1:1"))
+    e(3)
+    f(3)
+}

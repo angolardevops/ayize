@@ -142,7 +142,7 @@ pub fn check_generics(prog: &Program) -> Vec<Diagnostic> {
                             format!("unknown contract `{b}` in the bound of type parameter `{}` of {owner}", tp.name),
                             &tp.span,
                         )
-                        .with_hint("a bound must be a `contract` declared in this module"),
+                        .with_hint("a bound must be a `contract` of this module, or `module.Contract` of an imported one"),
                     );
                 }
             }

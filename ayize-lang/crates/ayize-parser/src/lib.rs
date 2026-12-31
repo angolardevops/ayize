@@ -382,6 +382,7 @@ impl Parser {
             }
             Some(Token::Question) => Ok(Type::Optional(Box::new(self.parse_type()?))),
             Some(Token::Ident(s)) => {
+                let s = self.module_member(s)?;
                 // Argumentos genéricos opcionais: `Result<int, string>`, `Option<T>`,
                 // `Foo<A, B>` — guardados em `Type::Applied` (para o formatter), mas
                 // verificados como o nome sozinho (genéricos apagados).
@@ -403,6 +404,14 @@ impl Parser {
             }
             other => Err(self.error(&format!("expected a type, found {:?}", other))),
         }
+    }
+
+    /// O nome de um tipo que começa por `first`: o próprio, ou `modulo.Tipo`.
+    pub(crate) fn module_member(&mut self, first: String) -> Result<String, ParseError> {
+        if !self.eat(&Token::Dot) {
+            return Ok(first);
+        }
+        Ok(format!("{first}.{}", self.ident()?))
     }
 
     /// Tipos separados por vírgulas até ao `)`, que consome.

@@ -79,6 +79,10 @@ pub(crate) struct TaskCtx {
     /// alguém os pede (ver `typing::type_info`). O env é fraco: o registo não pode
     /// segurar o env de uma tarefa (ou da `main` de uma corrida) depois do `teardown`.
     pub(crate) lazy_types: RefCell<Vec<LazyTypes>>,
+    /// Os sockets e ponteiros que mudaram de tarefa e a que esta ainda tem uma referência (ver `crossing`).
+    pub(crate) moved: RefCell<Vec<crate::crossing::MovedResource>>,
+    /// Os programas dos módulos `.az` carregados, pelo nome do `import`: é onde se procura `modulo.Tipo`.
+    pub(crate) programs: RefCell<FixedMap<String, std::sync::Arc<ayize_parser::ast::Program>>>,
     /// Pilha de módulos em carregamento (qualifica os nomes dos tipos).
     pub(crate) module: RefCell<Vec<String>>,
     /// Os `test.describe` activos nesta tarefa (o caminho de um `it`). Uma tarefa
@@ -115,6 +119,8 @@ impl TaskCtx {
             lets: RefCell::new(fixed_map()),
             types: RefCell::new(fixed_map()),
             lazy_types: RefCell::new(Vec::new()),
+            moved: RefCell::new(Vec::new()),
+            programs: RefCell::new(fixed_map()),
             module: RefCell::new(Vec::new()),
             test_path: RefCell::new(Vec::new()),
             yielder: Cell::new(0),
@@ -196,6 +202,8 @@ pub struct TaskState {
     lets: FixedMap<usize, LetEntry>,
     types: FixedMap<String, Option<Rc<TypeInfo>>>,
     lazy_types: Vec<LazyTypes>,
+    moved: Vec<crate::crossing::MovedResource>,
+    programs: FixedMap<String, std::sync::Arc<ayize_parser::ast::Program>>,
     module: Vec<String>,
     test_path: Vec<String>,
     yielder: usize,
@@ -244,6 +252,8 @@ fn swap_all(t: &TaskCtx, s: &mut TaskState, restoring: bool) {
     refcell!(lets);
     refcell!(types);
     refcell!(lazy_types);
+    refcell!(moved);
+    refcell!(programs);
     refcell!(module);
     refcell!(test_path);
     refcell!(debug_frames);

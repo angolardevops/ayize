@@ -357,9 +357,24 @@ mesmos.
 
 ## O que pode atravessar um canal
 
-Só **dados** atravessam um canal ou uma queue:
-`int`/`float`/`bool`/`string`/`nil`/lista/tuplo/mapa/canal/queue/socket. Enviar uma
-**closure** ou uma **struct** é um erro (`E0571`):
+Vale para um `chan`, para os argumentos de `spawn` e para o resultado de `t.wait()`:
+
+| Valor | Como atravessa |
+|---|---|
+| números, textos, `bytes`, listas, tuplos, mapas, conjuntos, enums, `Result` | cópia |
+| `struct` só com dados | cópia, com os métodos do tipo |
+| canal, `queue`, socket, `Context`, biblioteca do FFI | partilhado |
+| `struct` com um socket ou um ponteiro do FFI dentro | **muda de dono** |
+| função, `Task`, buffer, os outros objectos | não atravessa (`E0571`) |
+
+Quem envia um struct que muda de dono deixa de o poder usar, seja por que nome for: é `E0571`, com o campo que
+tem o recurso. O mesmo struct duas vezes num envio também. Um envio que não acontece (canal fechado, outro caso do
+`select`) não muda nada. Só o primeiro `t.wait()` recebe um resultado que muda de dono.
+
+Uma `queue`, o `spawn go` e o `parallel.*` copiam para outro interpretador, e aí um `struct` ainda não passa
+(`E0571` ou `E0531`).
+
+Enviar uma **closure** é um erro:
 
 ```ayize
 fn worker(c) {
@@ -376,7 +391,7 @@ fn main() {
 
 ```console
 $ ayize run send-closure.az
-error in spawned `worker`: [E0571] a value of type function cannot cross a channel (only int/float/bool/string/nil/list/tuple/map/channel/queue/socket)
+error in spawned `worker`: [E0571] a value of type function cannot cross a channel (only data, structs, channels, queues, sockets and contexts)
   traceback (most recent call last):
     worker (line 3)
 error running 'send-closure.az': E0576: the main task is blocked with no progress

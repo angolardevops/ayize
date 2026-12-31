@@ -4,6 +4,7 @@
 
 use crate::num;
 use crate::codes::Code;
+use crate::crossing::is_moved;
 use crate::env::{lookup, Env};
 use crate::task_ctx;
 use crate::value::{type_name, Value};
@@ -428,6 +429,11 @@ pub(crate) fn make_chan(cap: Option<&Value>) -> EvalResult<Value> {
     crate::conc::make_chan(n).map_err(native_err)
 }
 
+/// O erro de usar um struct que já mudou de tarefa.
+fn moved(tn: &str, fields: &Rc<RefCell<HashMap<String, Value>>>) -> Control {
+    native_err(crate::crossing::moved_struct(tn, fields).unwrap_or_default())
+}
+
 /// `b.name`: um campo, uma propriedade ou um membro de módulo.
 #[inline(never)]
 pub(crate) fn get_field(b: &Value, name: &str, env: &Env) -> EvalResult<Value> {
@@ -444,6 +450,7 @@ pub(crate) fn get_field(b: &Value, name: &str, env: &Env) -> EvalResult<Value> {
             }
             match find_method(tn, &format!("@get:{name}"), env) {
                 Some(getter) => call(getter, vec![b.clone()]),
+                None if is_moved(&fields.borrow()) => Err(moved(tn, fields)),
                 None => Err(rt(Code::E0541, format!("struct `{tn}` has no field `{name}`"))),
             }
         }
@@ -485,6 +492,9 @@ pub(crate) fn find_callee(recv: &Value, name: &str, args: &[Value], env: &Env) -
         }
         // Métodos de objeto opaco da stdlib (ex.: `dt.millis()`).
         Value::Object { type_name, data } => {
+            if let Some(e) = crate::crossing::moved_object(data) {
+                return Err(native_err(e));
+            }
             let r = crate::modules::call_method(type_name, name, data, args);
             #[cfg(debug_assertions)]
             if let Some(r) = &r {
@@ -509,6 +519,7 @@ pub(crate) fn find_callee(recv: &Value, name: &str, args: &[Value], env: &Env) -
     }
     // Métodos de `type` (struct): despacha por "Tipo#metodo".
     match recv {
+        Value::Struct { type_name: tn, fields } if is_moved(&fields.borrow()) => Err(moved(tn, fields)),
         Value::Struct { type_name: tn, .. } => match find_method(tn, name, env) {
             Some(m) => Ok(Callee::Method(m)),
             None if find_method(tn, &format!("@get:{name}"), env).is_some() => Err(rt(
@@ -532,6 +543,9 @@ pub(crate) fn set_field(obj: &Value, field: &str, v: Value, env: &Env) -> EvalRe
             fields,
         } => {
             if !fields.borrow().contains_key(field) {
+                if is_moved(&fields.borrow()) {
+                    return Err(moved(tn, fields));
+                }
                 // Não é um campo: pode ser uma propriedade com `@setter`.
                 if find_method(tn, &format!("@get:{field}"), env).is_some() {
                     let setter = property_setter(tn, field, env)?;
@@ -601,6 +615,9 @@ pub(crate) fn read_place(obj: &Value, field: &str, env: &Env) -> EvalResult<(Val
     };
     if let Some(v) = fields.borrow().get(field) {
         return Ok((v.clone(), None));
+    }
+    if is_moved(&fields.borrow()) {
+        return Err(moved(tn, fields));
     }
     let getter = find_method(tn, &format!("@get:{field}"), env)
         .ok_or_else(|| rt(Code::E0541, format!("struct `{tn}` has no field `{field}`")))?;

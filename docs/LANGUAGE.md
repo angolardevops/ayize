@@ -381,6 +381,12 @@ type User : Stringer {
 }
 ```
 
+Satisfazer um contrato é ter os métodos dele, com o mesmo número de argumentos: não é preciso declará-lo. Os
+valores da biblioteca também servem (`contract Medivel { fn len(self) -> int }` aceita uma lista).
+
+O contrato pode ser de outro módulo: `impl lib.Stringer for User`, `x: lib.Stringer`, `fn f<T: lib.Stringer>(x: T)`.
+O mesmo para structs e enums. Os tipos da biblioteca não levam nome de módulo (`TcpStream`).
+
 ## Tipos-soma (enum)
 
 Um `enum` é um tipo cujo valor é **uma de várias variantes**, cada uma com (ou sem)
@@ -483,8 +489,8 @@ select {
 }
 ```
 
-Só tipos de **dados** (números/bool/string/nil/lista/tuplo/mapa/canal) atravessam um
-canal — enviar uma closure ou struct é erro (`E0571`). Um *deadlock* (todas as tarefas
+Dados, structs e canais atravessam um canal; uma função é erro (`E0571`). Um struct com um socket ou um ponteiro
+dentro muda de dono (ver [CONCURRENCY.md](CONCURRENCY.md#o-que-pode-atravessar-um-canal)). Um *deadlock* (todas as tarefas
 bloqueadas) é detetado e reportado (`E0576`), nunca pendura.
 
 ### Paralelismo real: `spawn go`

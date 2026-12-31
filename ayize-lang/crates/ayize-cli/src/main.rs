@@ -10,7 +10,7 @@ mod fix;
 mod fmt;
 mod pkg;
 
-use ayize_driver::{analyse, run_benches, run_file_diag, run_tests, run_tests_v2, DriverError};
+use ayize_driver::{analyse_file, run_benches, run_file_diag, run_tests, run_tests_v2, DriverError};
 use ayize_interp::TestOutcomeV2;
 use ayize_sema::{Diagnostic, Severity};
 use clap::{Parser, Subcommand};
@@ -987,7 +987,7 @@ fn cmd_run(path: &str, jit: bool, profile: Option<&Profile>, trace: Option<&std:
         }
     };
     // Análise estática primeiro: recusa correr se houver ERROS (avisos não bloqueiam).
-    match analyse(&src) {
+    match analyse_file(&src, std::path::Path::new(path)) {
         Ok(diags) => {
             let erros: Vec<_> = diags.iter().filter(|d| d.is_error()).collect();
             if !erros.is_empty() {
@@ -1076,7 +1076,7 @@ fn cmd_check(path: &str) -> ExitCode {
         }
     };
     // Usa o mesmo formato Python-style que cmd_run — File/line/caret/[Exxxx] error/hint.
-    match analyse(&src) {
+    match analyse_file(&src, std::path::Path::new(path)) {
         Ok(diags) if diags.is_empty() => {
             eprintln!("✓ {path}: no problems");
             ExitCode::SUCCESS
@@ -1664,7 +1664,7 @@ fn cmd_build_native(ficheiro: Option<String>, output: Option<String>) -> ExitCod
         }
     };
     // análise estática primeiro: recusa compilar se houver ERROS (avisos não bloqueiam).
-    match analyse(&src) {
+    match analyse_file(&src, &path) {
         Ok(diags) => {
             let erros: Vec<_> = diags.iter().filter(|d| d.is_error()).collect();
             if !erros.is_empty() {
@@ -1894,7 +1894,7 @@ fn cmd_publish(tag: Option<String>, push: bool) -> ExitCode {
     // valida que o pacote constrói (análise estática) + testes passam.
     let entry = root.join(manifest.entry_file());
     if let Ok(src) = std::fs::read_to_string(&entry) {
-        if let Ok(diags) = analyse(&src) {
+        if let Ok(diags) = analyse_file(&src, &entry) {
             let errs: Vec<_> = diags.iter().filter(|d| d.is_error()).collect();
             if !errs.is_empty() {
                 eprintln!("ayize publish: package has {} error(s); fix them first", errs.len());
@@ -2033,7 +2033,7 @@ fn cmd_lint(path: &str) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let diags = match analyse(&src) {
+    let diags = match analyse_file(&src, std::path::Path::new(path)) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("{e:?}");

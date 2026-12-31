@@ -221,7 +221,7 @@ com cancelamento e prazos. Exemplo completo em
 | **Métodos/membros** | `E0542` (método inexistente), `E0544` (membro de módulo inexistente), `E0530` (valor não chamável) | `xs.frobnicate()`, `mod.bar()` | confirma o nome em [MODULES.md](MODULES.md) / [LANGUAGE.md](LANGUAGE.md) |
 | **Recursão** | `E0522` (limite de recursão) | traceback com a mesma função repetida | adiciona um caso base; ou converte para iteração |
 | **Tensores/treino** | `E0562` (shape mismatch), `E0549` (loss não-finita NaN/Inf) | `@` com formas incompatíveis; treino diverge | confere as dimensões das matrizes; baixa o learning rate / normaliza os dados |
-| **Concorrência** | `E0571` (valor não transferível), `E0576` (deadlock), `E0570` (sem programa a correr) | enviar closure/struct por canal; todas as tarefas bloqueadas; canal fora de `ayize run` | envia só dados; revê quem fecha cada canal; corre via `ayize run` (ver [CONCURRENCY.md](CONCURRENCY.md)) |
+| **Concorrência** | `E0571` (valor não transferível), `E0576` (deadlock), `E0570` (sem programa a correr) | enviar uma closure por canal, ou usar um struct com um socket depois de o enviar; todas as tarefas bloqueadas; canal fora de `ayize run` | envia dados ou structs; revê quem fecha cada canal; corre via `ayize run` (ver [CONCURRENCY.md](CONCURRENCY.md)) |
 | **Assert** | `E0550` | uma asserção de teste falhou | a mensagem do `assert` diz o quê (ver [TESTING.md](TESTING.md)) |
 
 Exemplo de uma divisão por zero não tratada (e como o traceback aponta a causa):

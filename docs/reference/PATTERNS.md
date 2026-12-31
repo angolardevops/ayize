@@ -75,13 +75,14 @@ Expr::Send { chan, val } => {
         other => return Err(format!("send: esperava canal, obteve {}", type_name(&other))),
     };
     let owned = to_owned(&val_evaluated)
-        .ok_or("send: só dados (não closures/structs) podem atravessar canais — E0571")?;
+        .ok_or("send: uma closure não atravessa canais — E0571")?;
     self.ctx.send(ch_id, owned);
     Ok(Value::Nil)
 }
 ```
 
-**Regra:** só `OwnedValue` atravessa canais. Converter com `to_owned()`. Se falhar → E0571.
+**Regra:** só `OwnedValue` atravessa canais. Converter com `crossing::Crossing`: `copy`, e `commit` depois de o
+envio resultar. Se falhar → E0571.
 
 ---
 

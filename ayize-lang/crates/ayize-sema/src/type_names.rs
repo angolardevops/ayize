@@ -10,6 +10,29 @@ use std::collections::HashSet;
 
 /// Verifica todas as anotações de `prog`: assinaturas, campos, variantes e `let`.
 pub fn check_type_names(prog: &Program) -> Vec<Diagnostic> {
+    check_type_names_with(prog, &[])
+}
+
+/// Os nomes dos módulos de que `prog` nomeia um tipo ou um contrato (`sql` em `sql.Conn`).
+pub fn modules_named(prog: &Program) -> HashSet<String> {
+    let bounds = |tps: &[TypeParam]| tps.iter().flat_map(|t| t.bounds.clone()).collect::<Vec<_>>();
+    let fns = prog.functions.iter().chain(prog.types.iter().flat_map(|t| &t.methods));
+    let fns = fns.chain(prog.impl_blocks.iter().flat_map(|b| &b.methods));
+    let mut names: Vec<String> = fns.flat_map(|f| bounds(&f.type_params)).collect();
+    names.extend(prog.structs.iter().flat_map(|s| bounds(&s.type_params)));
+    names.extend(prog.enums.iter().flat_map(|e| bounds(&e.type_params)));
+    names.extend(prog.impl_blocks.iter().filter_map(|b| b.contract.clone()));
+    names.extend(prog.types.iter().flat_map(|t| t.implements.clone()));
+    names.extend(walk(prog, &[]).unknown);
+    names.iter().filter_map(|n| n.split_once('.')).map(|(module, _)| module.to_string()).collect()
+}
+
+/// [`check_type_names`], sem nada a dizer dos tipos dos módulos `opaque` (ou de um tipo, `modulo.Tipo`).
+pub fn check_type_names_with(prog: &Program, opaque: &[String]) -> Vec<Diagnostic> {
+    walk(prog, opaque).diags
+}
+
+fn walk<'a>(prog: &'a Program, opaque: &'a [String]) -> Checker<'a> {
     let mut known: HashSet<&str> = HashSet::new();
     known.extend([PRIMITIVES, STDLIB_OBJECTS, STDLIB_STRUCTS].concat());
     known.extend(prog.types.iter().map(|t| t.name.as_str()));
@@ -20,7 +43,8 @@ pub fn check_type_names(prog: &Program) -> Vec<Diagnostic> {
     known.extend(prog.graphs.iter().map(|t| t.name.as_str()));
     known.extend(prog.datasets.iter().map(|t| t.name.as_str()));
     known.extend(prog.checkpoints.iter().map(|t| t.name.as_str()));
-    let mut c = Checker { known, params: Vec::new(), diags: Vec::new() };
+    let imports = prog.imports.iter().map(|i| i.binding.as_str()).collect();
+    let mut c = Checker { known, params: Vec::new(), diags: Vec::new(), unknown: Vec::new(), imports, opaque };
 
     for f in &prog.functions {
         c.function(f, &[]);
@@ -57,7 +81,7 @@ pub fn check_type_names(prog: &Program) -> Vec<Diagnostic> {
             c.function(m, &b.type_params);
         }
     }
-    c.diags
+    c
 }
 
 struct Checker<'a> {
@@ -65,6 +89,12 @@ struct Checker<'a> {
     /// Parâmetros de tipo em escopo.
     params: Vec<&'a str>,
     diags: Vec<Diagnostic>,
+    /// Os nomes que não se conhecem.
+    unknown: Vec<String>,
+    /// Os módulos importados, pelo nome que têm aqui.
+    imports: HashSet<&'a str>,
+    /// Módulos e tipos de que nada se sabe.
+    opaque: &'a [String],
 }
 
 impl<'a> Checker<'a> {
@@ -122,8 +152,24 @@ impl<'a> Checker<'a> {
         if self.known.contains(n) || self.params.contains(&n) {
             return;
         }
+        let module = n.split_once('.').map(|(m, _)| m);
+        if self.opaque.iter().any(|o| o == n || Some(o.as_str()) == module) {
+            return;
+        }
+        self.unknown.push(n.to_string());
         let d = Diagnostic::error_span("E0617", format!("unknown type `{n}`"), at);
-        self.diags.push(d.with_hint(hint(n)));
+        self.diags.push(d.with_hint(self.hint(n)));
+    }
+
+    fn hint(&self, n: &str) -> String {
+        let Some((module, name)) = n.split_once('.') else { return hint(n) };
+        if !self.imports.contains(module) {
+            return format!("`{module}` is not an imported module: add `import {module}`");
+        }
+        if self.known.contains(name) && [PRIMITIVES, STDLIB_OBJECTS, STDLIB_STRUCTS].iter().any(|k| k.contains(&name)) {
+            return format!("the types of the library have no prefix: write `{name}`");
+        }
+        format!("the module `{module}` declares no public type `{name}`")
     }
 
     /// `map<K, V>`: as chaves de um mapa são sempre strings (E0548 em runtime), por isso
@@ -242,7 +288,7 @@ fn hint(n: &str) -> String {
     if DTYPES.contains(&n) {
         return format!("`{n}` exists only as the element type of a tensor (`tensor<{n}>`): use `f32` or `float`");
     }
-    "declare it (`struct`, `enum` or `contract`), or use `dyn` for a type of an imported module".into()
+    "declare it (`struct`, `enum` or `contract`), or write `module.Type` for a type of an imported module".into()
 }
 
 #[cfg(test)]

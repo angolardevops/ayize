@@ -351,6 +351,9 @@ fn to_send_inner(v: &Value, visiting: &mut Vec<usize>) -> Result<SendValue, Stri
         }
         // Sockets (TcpStream/Listener/UdpSocket) também são handles por id.
         Value::Object { type_name, data } if is_handle_tag(type_name) => {
+            if let Some(e) = crate::crossing::moved_object(data) {
+                return Err(e);
+            }
             match data.downcast_ref::<std::sync::Arc<ayize_stdlib::net::Sock>>() {
                 Some(s) => SendValue::Handle(s.clone()),
                 None => return Err(format!("is a corrupted `{type_name}` handle")),

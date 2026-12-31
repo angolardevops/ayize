@@ -655,9 +655,12 @@ select {
 
 <div class="note">
   <strong>OwnedValue vs Value:</strong> pelos canais só viajam <code>OwnedValue</code> (sem <code>Rc</code>):
-  <code>Nil</code>, <code>Int</code>, <code>Float</code>, <code>Bool</code>, <code>Str</code>, <code>List</code>, <code>Tuple</code>, <code>Map</code>, <code>Chan(id)</code> e <code>Handle</code> (queue/socket).
-  Closures e structs NÃO podem atravessar canais — geram erro E0571 em runtime. Isto é o que torna
+  dados (com <code>Struct</code>, <code>Enum</code> e <code>Result</code>), <code>Chan</code>, <code>Handle</code> (queue),
+  <code>Sock</code>, <code>Ctx</code>, <code>Lib</code> e <code>Ptr</code>. Uma closure é E0571. Isto é o que torna
   o modelo seguro (não há <code>Rc</code> a ser partilhado entre threads).
+  A conversão vive em <code>crossing.rs</code> e tem dois tempos: <code>Crossing::copy</code> prepara o valor sem tocar no
+  original; <code>Crossing::commit</code>, só depois de o envio ter resultado, esvazia os structs que levam um recurso e
+  regista em <code>TaskCtx::moved</code> os sockets e ponteiros a que a tarefa ainda tem uma referência.
 </div>
 
 <div class="note">
