@@ -1,0 +1,13 @@
+// O que o `check` recusa ao assinar (AEP-0063, §5).
+import crypto
+
+fn main() {
+    let (public, secret) = crypto.sign_keypair()?
+    print(secret != secret)
+    print(public.sign(b"dados"))
+    print(secret.verify(b"dados", b"assinatura"))
+    print(secret.sign("texto"))
+    print(public.verify(b"dados"))
+    print(crypto.equal(public, public))
+    print(public.export_secret())
+}

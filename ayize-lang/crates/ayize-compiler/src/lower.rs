@@ -15,6 +15,7 @@
 //! QUALQUER `Unsupported` numa função marca-a como não-compilável — é a decisão de fallback
 //! única (ver `MirFunction::has_unsupported`).
 
+use crate::stdlib_allow::{KeyOut, KeyPart, KeyTy};
 use crate::ir::{Inst, IrFunction, IrOp, ValueId};
 use crate::mir::{
     BinOp as MBin, BlockId, CmpOp, FnBuilder, Inst as MInst, LocalId,
@@ -768,7 +769,13 @@ fn lower_program(prog: &Program, heap: &std::collections::HashSet<u32>) -> MirPr
     for (name, m, _) in &methods {
         params.insert(name.clone(), m.params.iter().map(|p| p.name.to_string()).collect());
     }
-    let lifted = std::cell::RefCell::new(LiftAccum { base, funcs: Vec::new(), imports, params, table, sized_variants, divergences: Vec::new() });
+    let keys = prog
+        .functions
+        .iter()
+        .chain(methods.iter().map(|(_, m, _)| *m))
+        .map(|f| (f.params.iter().map(|p| key_annotation(p.ty.as_ref())).collect(), key_annotation(f.ret.as_ref())))
+        .collect();
+    let lifted = std::cell::RefCell::new(LiftAccum { base, funcs: Vec::new(), imports, params, keys, table, sized_variants, divergences: Vec::new() });
     for f in &prog.functions {
         let mf = lower_function(&out, &lifted, &sigs, &struct_idx, &variant_idx, &f.name, f, None);
         out.functions.push(mf);
@@ -793,6 +800,15 @@ fn lower_program(prog: &Program, heap: &std::collections::HashSet<u32>) -> MirPr
     out
 }
 
+/// O tipo de um parâmetro numa assinatura. Uma chave do `crypto` é um `AyValue`: quem chama só a passa se souber que
+/// é desse tipo, porque o interpretador confere-o. Não vale para as lambdas, que ninguém confere.
+fn sig_ty(struct_idx: &HashMap<String, u32>, p: &Param) -> Ty {
+    if key_annotation(p.ty.as_ref()).is_some() {
+        return Ty::Dynamic;
+    }
+    param_ty(struct_idx, p)
+}
+
 /// A assinatura `(tipos dos params, tipo de retorno)` de uma função/método. O 1º
 /// parâmetro de um método é `self` (o struct). Sem anotações → `I64` (como o `llvm.rs`).
 fn fn_signature(
@@ -814,12 +830,16 @@ fn fn_signature(
         }
         params.push(Ty::Struct(si));
         for p in &f.params[1..] {
-            params.push(param_ty(struct_idx, p));
+            params.push(sig_ty(struct_idx, p));
         }
     } else {
         for p in &f.params {
-            params.push(param_ty(struct_idx, p));
+            params.push(sig_ty(struct_idx, p));
         }
+    }
+    // `-> SealKey`: um `AyValue`; cada `return` confere que é mesmo essa chave.
+    if key_annotation(f.ret.as_ref()).is_some() {
+        return (params, Ty::Dynamic);
     }
     // Sem anotação de retorno, INFERIMOS: se o corpo não tem nenhum `return <valor>`,
     // a função devolve unidade (`Ty::Unit`) — ex.: `fn main() { print(...) }`. Se tiver
@@ -955,6 +975,8 @@ struct LiftAccum {
     /// Os nomes dos parâmetros de cada função de topo e de cada método `"Tipo.metodo"` (o 1º é o
     /// `self`). Só-lido; usado por `named_call_args`.
     params: HashMap<String, Vec<String>>,
+    /// As chaves do `crypto` nas assinaturas, por índice de função: as dos parâmetros e a do retorno.
+    keys: Vec<(Vec<Option<KeyTy>>, Option<KeyTy>)>,
     /// A side-table de tipos do typeck (AEP-0039 F4). Só-lida.
     table: ayize_typeck::TypeTable,
     /// As variantes `(type_id, variant_id)` com um campo de tamanho fixo (`A(u8)`): construí-las
@@ -1019,6 +1041,8 @@ struct Ctx<'a> {
     first_poison: Option<(usize, usize)>,
     /// O tipo que cada `return` de um lambda anotado tem de devolver.
     ret_check: Option<Ty>,
+    /// A função declara que devolve esta chave: cada `return` tem de a dar.
+    ret_key: Option<KeyTy>,
 }
 
 /// As anotações de um lambda. O valor continua `Dynamic` (um `float` pode receber um `int`, e fica `int`):
@@ -1074,6 +1098,13 @@ enum DynKind {
     ResultBytes,
     /// Um `FfiBuffer` (AEP-0037): um `Object` cujo `bytes()` dá um `Ty::Bytes`.
     FfiBuffer,
+    /// Uma chave do `crypto`, de um tipo conhecido (AEP-0063).
+    Key(KeyTy),
+    /// Um `Result` cujo `Ok` é uma chave.
+    ResultKey(KeyTy),
+    /// Um par do `crypto` (`sign_keypair`, `encapsulate`), e o `Result` dele.
+    Pair(KeyPart, KeyPart),
+    ResultPair(KeyPart, KeyPart),
 }
 
 impl Ctx<'_> {
@@ -1252,6 +1283,7 @@ fn lower_function(
         span: (0, 0),
         ret_check: None,
         first_poison: None,
+        ret_key: key_annotation(f.ret.as_ref()),
     };
 
     // parâmetros → locais (carregados a partir do valor de entrada). Na MIR
@@ -1260,6 +1292,10 @@ fn lower_function(
     for (i, p) in f.params.iter().enumerate() {
         let ty = params.get(i).cloned().unwrap_or(Ty::Unsupported);
         let l = ctx.b.new_local(&p.name, ty.clone());
+        // Quem chama já conferiu o tipo (`lower_call`).
+        if let Some(k) = key_annotation(p.ty.as_ref()) {
+            ctx.local_kind.insert(l.0, DynKind::Key(k));
+        }
         ctx.define(&p.name, l, ty);
     }
 
@@ -1364,6 +1400,10 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
             // retorno `Dynamic` (função sem anotação que devolve um valor dinâmico — ex.: um
             // enum/Result) aceita um valor tipado, boxando-o para `AyValue` (como o interpretador,
             // que devolve o valor dinâmico tal-e-qual). Espelha a passagem de args para param Dynamic.
+            // Uma função que declara uma chave só devolve o que se sabe ser essa chave.
+            if ctx.ret_key.is_some_and(|k| ctx.kind_of(v) != Some(DynKind::Key(k))) {
+                ctx.poisoned = true;
+            }
             let ret = ctx.b.ret.clone();
             let vty = ctx.b.value_types[v.0 as usize].clone();
             let rv = if vty == ret {
@@ -1455,15 +1495,27 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
                 // errada → `ayize_rt_tuple_get` acende o flag de erro → fallback/abort (a rede de
                 // segurança), nunca resultado errado — espelha o `Stmt::LetPat` do interpretador.
                 Ty::Dynamic => {
+                    let parts = match ctx.kind_of(v) {
+                        Some(DynKind::Pair(a, b)) => [Some(a), Some(b)],
+                        _ => [None, None],
+                    };
                     for (i, name) in names.iter().enumerate() {
                         let name = name.as_ref().map_or("_", |n| n.as_str());
-                        let ev = ctx.b.emit(
+                        let mut ev = ctx.b.emit(
                             MInst::DynTupleGet { base: v, index: i },
                             Ty::Dynamic,
                         );
-                        let l = ctx.b.new_local(name, Ty::Dynamic);
+                        let part = parts.get(i).copied().flatten();
+                        if part == Some(KeyPart::Bytes) {
+                            ev = ctx.unbox_from_dynamic(ev, &Ty::Bytes);
+                        }
+                        let ty = ctx.ty_of(ev);
+                        let l = ctx.b.new_local(name, ty.clone());
                         ctx.b.emit_store(l, ev);
-                        ctx.define(name, l, Ty::Dynamic);
+                        if let Some(KeyPart::Key(k)) = part {
+                            ctx.local_kind.insert(l.0, DynKind::Key(k));
+                        }
+                        ctx.define(name, l, ty);
                     }
                 }
                 _ => {
@@ -1482,6 +1534,13 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
             // O interpretador NÃO coage na atribuição. O tipo tem de bater com o do
             // local (que veio da inferência do valor inicial); divergência → fallback.
             if ctx.b.value_types[v.0 as usize] != lty {
+                ctx.poisoned = true;
+            }
+            // Uma variável com uma chave só recebe outra do mesmo tipo: o despacho confia no sabor.
+            let kept = ctx.local_kind.get(&l.0).copied();
+            if matches!(kept, Some(DynKind::Key(_) | DynKind::ResultKey(_) | DynKind::Pair(..) | DynKind::ResultPair(..)))
+                && ctx.kind_of(v) != kept
+            {
                 ctx.poisoned = true;
             }
             ctx.b.emit_store(l, v);
@@ -1749,7 +1808,7 @@ fn lower_for(ctx: &mut Ctx, vars: &[String], iter: &Expr, body: &Block) -> bool 
             Some(DynKind::Map) => return lower_for_map_or_set(ctx, var, iter_v, body, true),
             Some(DynKind::Set) => return lower_for_map_or_set(ctx, var, iter_v, body, false),
             // iterar sobre um handle opaco / Result não é suportado (não é iterável) → fallback.
-            Some(DynKind::Object | DynKind::Column | DynKind::Rolling | DynKind::ResultObject | DynKind::ResultBytes | DynKind::FfiBuffer) | None => {}
+            Some(_) | None => {}
         }
         return match ity {
             Ty::List(elem) => lower_for_list(ctx, var, iter_v, (*elem).clone(), body),
@@ -2059,6 +2118,7 @@ fn lower_match_result(ctx: &mut Ctx, scrutinee: &Expr, arms: &[ayize_parser::ast
     }
 
     // guarda o Result num slot (sobrevive ao diamante; detém +1).
+    let ok_kind = ctx.kind_of(scrut);
     let rslot = ctx.b.new_local("__m_r", Ty::Dynamic);
     ctx.b.emit_store(rslot, scrut);
 
@@ -2076,7 +2136,7 @@ fn lower_match_result(ctx: &mut Ctx, scrutinee: &Expr, arms: &[ayize_parser::ast
     // Emite um ramo (ok ou err): liga o payload (se houver nome) e baixa o corpo.
     let mut any_fallthrough = false;
     let mut emit_branch =
-        |ctx: &mut Ctx, bb: BlockId, arm: Option<(Option<&str>, &Block)>| {
+        |ctx: &mut Ctx, bb: BlockId, arm: Option<(Option<&str>, &Block)>, kind: Option<DynKind>| {
             ctx.b.switch_to(bb);
             let (bind, body) = match arm {
                 Some(x) => x,
@@ -2087,9 +2147,14 @@ fn lower_match_result(ctx: &mut Ctx, scrutinee: &Expr, arms: &[ayize_parser::ast
                 // liga o nome ao PAYLOAD do Result (um AyValue/Dynamic), como `match_ctor`.
                 let r = ctx.b.emit(MInst::Load(rslot), Ty::Dynamic);
                 let p = ctx.b.emit(MInst::ResultPayload { value: r }, Ty::Dynamic);
-                let l = ctx.b.new_local(name, Ty::Dynamic);
+                let p = ok_payload(ctx, kind, p);
+                let ty = ctx.ty_of(p);
+                let l = ctx.b.new_local(name, ty.clone());
                 ctx.b.emit_store(l, p);
-                ctx.define(name, l, Ty::Dynamic);
+                if let Some(k) = ctx.kind_of(p) {
+                    ctx.local_kind.insert(l.0, k);
+                }
+                ctx.define(name, l, ty);
             }
             let term = lower_block(ctx, body);
             ctx.pop_scope();
@@ -2098,8 +2163,8 @@ fn lower_match_result(ctx: &mut Ctx, scrutinee: &Expr, arms: &[ayize_parser::ast
                 any_fallthrough = true;
             }
         };
-    emit_branch(ctx, ok_bb, ok_arm);
-    emit_branch(ctx, err_bb, err_arm);
+    emit_branch(ctx, ok_bb, ok_arm, ok_kind);
+    emit_branch(ctx, err_bb, err_arm, None);
 
     if any_fallthrough {
         ctx.b.switch_to(after);
@@ -3256,7 +3321,7 @@ fn lower_try(ctx: &mut Ctx, expr: &Expr) -> MVal {
         b
     };
     // a função TEM de devolver um Result (Dynamic) para o `?` propagar. Senão, fallback.
-    if !matches!(ctx.b.ret, Ty::Dynamic) {
+    if !matches!(ctx.b.ret, Ty::Dynamic) || ctx.ret_key.is_some() {
         return ctx.poison();
     }
 
@@ -3283,10 +3348,41 @@ fn lower_try(ctx: &mut Ctx, expr: &Expr) -> MVal {
     ctx.b.switch_to(ok_bb);
     let r_ok = ctx.b.emit(MInst::Load(slot), Ty::Dynamic);
     let payload = ctx.b.emit(MInst::ResultPayload { value: r_ok }, Ty::Dynamic);
+    ok_payload(ctx, kind, payload)
+}
+
+/// O interior de um `Ok`, com o tipo que o sabor do `Result` diz.
+fn ok_payload(ctx: &mut Ctx, kind: Option<DynKind>, payload: MVal) -> MVal {
     match kind {
         Some(DynKind::ResultObject) => ctx.mark_kind(payload, DynKind::Object),
         Some(DynKind::ResultBytes) => ctx.unbox_from_dynamic(payload, &Ty::Bytes),
+        Some(DynKind::ResultKey(k)) => ctx.mark_kind(payload, DynKind::Key(k)),
+        Some(DynKind::ResultPair(a, b)) => ctx.mark_kind(payload, DynKind::Pair(a, b)),
         _ => payload,
+    }
+}
+
+/// O resultado de uma função ou método do `crypto`, com o tipo que a tabela diz.
+fn key_result(ctx: &mut Ctx, r: MVal, out: KeyOut) -> MVal {
+    if ctx.poisoned {
+        return r;
+    }
+    match out {
+        KeyOut::Bool => ctx.unbox_from_dynamic(r, &Ty::Bool),
+        KeyOut::Str => ctx.unbox_from_dynamic(r, &Ty::Str),
+        KeyOut::Bytes => ctx.unbox_from_dynamic(r, &Ty::Bytes),
+        KeyOut::Key(k) => ctx.mark_kind(r, DynKind::Key(k)),
+        KeyOut::ResultBytes => ctx.mark_kind(r, DynKind::ResultBytes),
+        KeyOut::ResultKey(k) => ctx.mark_kind(r, DynKind::ResultKey(k)),
+        KeyOut::ResultPair(a, b) => ctx.mark_kind(r, DynKind::ResultPair(a, b)),
+    }
+}
+
+/// O tipo de chave que uma anotação pede.
+fn key_annotation(t: Option<&Type>) -> Option<KeyTy> {
+    match t {
+        Some(Type::Named(n)) => KeyTy::parse(n),
+        _ => None,
     }
 }
 
@@ -3883,10 +3979,15 @@ fn lower_set_method(ctx: &mut Ctx, s: MVal, name: &str, args: &[Expr]) -> MVal {
 /// Os argumentos de uma chamada com argumentos nomeados, reordenados pelos parâmetros do alvo,
 /// como o interpretador os liga (os posicionais pela posição, depois os nomeados pelo nome).
 /// `None` (→ fallback) quando isso não se decide aqui: o alvo não é uma função ou um método do
-/// programa (builtins, stdlib, closures), um nome não existe ou repete-se, um parâmetro fica sem
+/// programa nem do `crypto` (builtins, o resto da stdlib, closures), um nome não existe ou repete-se, um parâmetro fica sem
 /// argumento (o interpretador dá E0581), ou a reordenação mudaria a ordem de avaliação de mais do
 /// que um argumento com efeitos ou que pode falhar.
 fn named_call_args(ctx: &Ctx, callee: &Expr, args: &[CallArg]) -> Option<Vec<Expr>> {
+    if let Some(sig) = crypto_sig(ctx, callee) {
+        let params: Vec<String> = sig.params.iter().map(|p| p.name.clone()).collect();
+        let required = sig.params.iter().take_while(|p| !p.optional).count();
+        return order_named(&params, required, args);
+    }
     let acc = ctx.lifted.borrow();
     let params: &[String] = match callee {
         // função de topo, não sombreada por um local (uma closure guardada num `let`).
@@ -3900,6 +4001,30 @@ fn named_call_args(ctx: &Ctx, callee: &Expr, args: &[CallArg]) -> Option<Vec<Exp
         }
         _ => return None,
     };
+    order_named(params, params.len(), args)
+}
+
+/// A assinatura de uma função do `crypto` com chaves, ou de um método de uma chave guardada num local.
+fn crypto_sig(ctx: &Ctx, callee: &Expr) -> Option<&'static ayize_parser::stdlib::Sig> {
+    let Expr::Field { base, name } = callee else { return None };
+    let Expr::Ident(b, _) = base.as_ref() else { return None };
+    let lib = ayize_parser::stdlib::stdlib();
+    let group = match ctx.lookup(b) {
+        Some((l, _)) => {
+            let Some(DynKind::Key(k)) = ctx.local_kind.get(&l.0) else { return None };
+            lib.types.get(k.name())?
+        }
+        None if b == "crypto" && ctx.is_imported_module(b) => lib.modules.get("crypto")?,
+        None => return None,
+    };
+    match group.fns.get(name.as_str())?.as_slice() {
+        [one] => Some(one),
+        _ => None,
+    }
+}
+
+/// Os argumentos pela ordem de `params`; só os que vêm depois dos `required` primeiros podem faltar, e só no fim.
+fn order_named(params: &[String], required: usize, args: &[CallArg]) -> Option<Vec<Expr>> {
     // slot do parâmetro → índice do argumento na fonte.
     let mut slots: Vec<Option<usize>> = vec![None; params.len()];
     let mut pos = 0;
@@ -3916,6 +4041,9 @@ fn named_call_args(ctx: &Ctx, callee: &Expr, args: &[CallArg]) -> Option<Vec<Exp
             return None;
         }
         *slot = Some(ai);
+    }
+    while slots.len() > required && slots.last() == Some(&None) {
+        slots.pop();
     }
     let order: Vec<usize> = slots.into_iter().collect::<Option<_>>()?;
     // A ordem de avaliação é a da fonte. Reordenar só é invisível se no máximo um argumento
@@ -4024,6 +4152,10 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                         }
                         return r;
                     }
+                    if let Some(out) = (m == "crypto").then(|| crate::stdlib_allow::crypto_fn(name)).flatten() {
+                        let r = lower_std_call(ctx, m, name, args);
+                        return key_result(ctx, r, out);
+                    }
                     if crate::stdlib_allow::is_object_fn(m, name) {
                         let r = lower_std_call(ctx, m, name, args);
                         if !ctx.poisoned {
@@ -4080,7 +4212,16 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                 }
                 // Um `Result<Object>` não é methodável directamente (só `?`/`unwrap`/`is_ok`, tratados
                 // adiante/no `lower_try`); cai para os caminhos nativos/fallback.
-                Some(DynKind::ResultObject | DynKind::ResultBytes) => {}
+                Some(DynKind::ResultObject | DynKind::ResultBytes | DynKind::ResultKey(_) | DynKind::ResultPair(..)) => {}
+                // Uma chave do `crypto`: o tipo é conhecido, e com ele o do resultado.
+                Some(DynKind::Key(k)) => {
+                    let Some(out) = crate::stdlib_allow::key_method(k, name) else { return ctx.poison() };
+                    let r = lower_std_method(ctx, bv, name, args);
+                    // os nomes da lista genérica (`method_returns_object`) não valem para uma chave.
+                    ctx.dyn_kind.remove(&r.0);
+                    return key_result(ctx, r, out);
+                }
+                Some(DynKind::Pair(..)) => return ctx.poison(),
                 None if bty.is_dynamic()
                     && crate::stdlib_allow::is_ffi_method(name)
                     && ctx.is_imported_module("ffi")
@@ -4250,6 +4391,7 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
         return ctx.poison(); // a função-alvo é ela própria fallback
     }
 
+    let (param_keys, ret_key) = ctx.lifted.borrow().keys[fidx as usize].clone();
     let mut argv: Vec<MVal> = Vec::with_capacity(param_tys.len());
     let mut pi = 0;
     if let Some(sv) = self_val {
@@ -4263,7 +4405,15 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
     if param_tys.len() - pi != args.len() {
         return ctx.poison();
     }
-    for (a, pty) in args.iter().zip(&param_tys[pi..]) {
+    for ((a, pty), key) in args.iter().zip(&param_tys[pi..]).zip(&param_keys[pi..]) {
+        if let Some(k) = key {
+            let v = lower_expr_mir(ctx, a);
+            if ctx.kind_of(v) != Some(DynKind::Key(*k)) {
+                return ctx.poison(); // não se sabe se é: o interpretador confere-o
+            }
+            argv.push(v);
+            continue;
+        }
         if let Some(v) = pty.is_dynamic().then(|| lower_literal_arg(ctx, a)).flatten() {
             argv.push(v);
             continue;
@@ -4286,7 +4436,7 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
         argv.push(arg);
     }
 
-    let v = ctx.b.emit(
+    let r = ctx.b.emit(
         MInst::Call {
             func: fidx,
             args: argv,
@@ -4294,8 +4444,11 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
         },
         ret_ty,
     );
-    ctx.b.call_at.push((v, ctx.span.0));
-    v
+    ctx.b.call_at.push((r, ctx.span.0));
+    match ret_key {
+        Some(k) => ctx.mark_kind(r, DynKind::Key(k)),
+        None => r,
+    }
 }
 
 /// Os literais que só têm tipo onde são recebidos: `nil` e `[]`. Como argumento de uma chamada
@@ -4855,6 +5008,7 @@ fn lower_lifted_lambda(
         span: (0, 0),
         ret_check: checks.ret,
         first_poison: None,
+        ret_key: None,
     };
 
     // prólogo: as CAPTURAS primeiro — cada uma um local `Dynamic` inicializado por `Capture{i}`.

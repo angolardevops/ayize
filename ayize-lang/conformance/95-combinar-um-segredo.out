@@ -1,0 +1,11 @@
+<KemPublic> <KemSecret> 1216 64
+1120 <SharedSecret> <SealKey> Ok(b"hello")
+Err(cannot open: wrong key or altered data)
+Err(cannot open: wrong key or altered data)
+false
+Err(a capsule has 1120 bytes, got 5)
+true true
+true false true true
+Err(a KemPublic has 1216 bytes, got 5)
+Err(a KemSecret has 32 bytes, got 5)
+Err(not a valid KemPublic)

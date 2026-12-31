@@ -1,0 +1,7 @@
+[E0510] error: invalid operation `!=` between SignSecret and SignSecret (compare secret keys with `crypto.equal(a, b)`)
+[E0542] error: VerifyKey has no method `sign`
+[E0542] error: SignSecret has no method `verify`
+[E0510] error: argument 1 of `SignSecret.sign` expects bytes, found string
+[E0581] error: `VerifyKey.verify` is missing the argument `sig`: verify(msg: bytes, sig: bytes, context?: string) -> bool
+[E0510] error: argument 1 of `crypto.equal` expects bytes or SealKey or KemSecret or SharedSecret or SignSecret, found VerifyKey
+[E0542] error: VerifyKey has no method `export_secret`

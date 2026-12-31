@@ -19,6 +19,10 @@ Este crate é só de dev/CI: não é membro do workspace e o binário `ayize` n�
 | `spm` | SentencePiece `tokenizer.model` + encode/decode |
 | `bpe` | HuggingFace `tokenizer.json` (BPE byte-level) + encode/decode |
 | `sqlite` | leitor SQLite: `open`, `tables`, `columns`, `rows` |
+| `seal` | `crypto.seal_key(b)` e `crypto.open` com bytes de fora + ida e volta `seal`→`open`, com um byte trocado |
+| `kem` | `crypto.kem_public(b)`, `crypto.kem_secret(b)` e `decapsulate` com bytes de fora |
+| `sign` | `crypto.verify_key(b)`, `crypto.sign_secret(b)` e `verify` com bytes de fora, nos três algoritmos |
+| `password` | `crypto.password_verify` com um resumo (formato PHC) de fora |
 | `bytes_reader` | a posição e os limites do `bytes.reader`, com tamanhos hostis |
 | `http_request` | pedidos que o `http.serve` recebe (`RequestParser`): o mesmo resultado seja qual for o corte das leituras, e reescrever→reler |
 | `http_response` | respostas que o cliente recebe, incluindo `chunked` e SSE: idem, e servidor→cliente |

@@ -1,0 +1,49 @@
+// Assinar e conferir (AEP-0063, §5).
+import bytes
+import crypto
+import encoding
+
+fn unhex(s: string) -> Result<bytes, string> {
+    return Ok(bytes.from(encoding.hex_decode(s)?))
+}
+
+fn check_in_task(key: VerifyKey, msg: bytes, sig: bytes, out: chan<bool>) {
+    out <- key.verify(msg, sig)
+}
+
+fn main() {
+    // Por omissão, a híbrida: ML-DSA-65 e Ed25519.
+    let (public, secret) = crypto.sign_keypair()?
+    let sig = secret.sign(b"pay 10 to bob")?
+    print(public, secret, public.to_bytes().len(), secret.export_secret().len(), sig.len())
+    print(public.verify(b"pay 10 to bob", sig), public.verify(b"pay 99 to bob", sig), public.verify(b"pay 10 to bob", b""))
+
+    // O contexto separa os usos da mesma chave.
+    let login = secret.sign(b"ana", context: "login")?
+    print(public.verify(b"ana", login, context: "login"), public.verify(b"ana", login, context: "pay"), public.verify(b"ana", login))
+
+    // A pública vai em bytes, atravessa tarefas e compara-se com `==`.
+    let theirs = crypto.verify_key(public.to_bytes())?
+    let c = chan(1)
+    spawn check_in_task(theirs, b"pay 10 to bob", sig, c)
+    print(<-c, theirs == public, theirs.fingerprint() == public.fingerprint())
+
+    // A secreta guarda-se e volta.
+    let again = crypto.sign_secret(secret.export_secret())?
+    print(crypto.equal(again, secret), public.verify(b"x", again.sign(b"x")?))
+
+    // Os outros dois algoritmos.
+    for alg in ["mldsa65", "ed25519"] {
+        let (p, s) = crypto.sign_keypair(alg)?
+        let one = s.sign(b"msg")?
+        print(alg, p.to_bytes().len(), one.len(), p.verify(b"msg", one), public.verify(b"msg", one))
+    }
+
+    // RFC 8032, 7.1, teste 2.
+    let ed = crypto.sign_secret(unhex("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")?, alg: "ed25519")?
+    print(ed.sign(unhex("72")?)?.hex())
+
+    // Uma chave mais fraca não passa pela híbrida.
+    print(crypto.verify_key(b"0123456789abcdef0123456789abcdef"))
+    print(crypto.sign_secret(b"0123456789abcdef0123456789abcdef"))
+}

@@ -1,0 +1,293 @@
+// O cliente: cifra antes de enviar. O relay só vê base64.
+//
+// O aperto de mão, em que «menor» é quem tem o nome menor:
+//   ola    os dois → um desafio novo, ao acaso
+//   chave  maior → menor: uma chave X-Wing nova, assinada com o desafio do menor
+//   kem    menor → maior: o segredo para essa chave, assinado com a chave e o desafio
+// Uma mensagem guardada de outra conversa não serve, porque o desafio ou a chave já são outros.
+import net
+import io
+import os
+import fs
+import json
+import time
+import crypto
+import linhas
+import cifra
+
+struct Sessao {
+    envia: SealKey
+    recebe: SealKey
+    n_env: int
+    n_rec: int
+}
+
+// O par de chaves à espera do `kem`, e o desafio a que responde.
+struct Oferta {
+    desafio: bytes
+    publica: KemPublic
+    secreta: KemSecret
+}
+
+// O nome entra em caminhos de ficheiros e no que se assina.
+fn _nome(n: string) {
+    let letras = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+    if n == "" || n.len() > 32 || n.chars().any(fn(c) => !letras.contains(c)) {
+        return Err("nome inválido: usa até 32 letras sem acento, números, `-` e `_`")
+    }
+    return Ok(n)
+}
+
+fn _identidade(eu: string) {
+    let caminho = "chaves/${eu}.sec"
+    if !fs.exists(caminho) {
+        fs.create_dir_all("chaves")?
+        let (publica, secreta) = crypto.sign_keypair()?
+        // Primeiro as permissões, e só depois o segredo.
+        io.write(caminho, "")?
+        let r = os.exec("chmod", ["600", caminho])?
+        if !r["ok"] {
+            return Err("não consegui proteger ${caminho}")
+        }
+        io.write(caminho, cifra.b64(secreta.export_secret()))?
+        io.write("chaves/${eu}.pub", cifra.b64(publica.to_bytes()))?
+    }
+    return crypto.sign_secret(cifra.de_b64(io.read_to_string(caminho)?.trim())?)
+}
+
+fn _publica(nome: string) {
+    let caminho = "chaves/${nome}.pub"
+    if !fs.exists(caminho) {
+        return Err("falta ${caminho}: pede a chave pública a ${nome} por um meio de confiança")
+    }
+    return crypto.verify_key(cifra.de_b64(io.read_to_string(caminho)?.trim())?)
+}
+
+fn _rede(conn, fila) {
+    let r = linhas.le_todas(conn, fn(l) {
+        fila <- ("rede", l)
+    })
+    match r {
+        Ok(_) => { fila <- ("fim", "ligação fechada") }
+        Err(e) => { fila <- ("fim", "ligação fechada: ${e}") }
+    }
+}
+
+fn _teclado(fila, espera: float) {
+    loop {
+        let l = io.read_line()?
+        if l == nil {
+            time.sleep(espera)
+            fila <- ("fim", "até já")
+            return
+        }
+        fila <- ("tecla", l.trim())
+    }
+}
+
+// Um campo de texto do envelope. O que vem da rede pode ter qualquer forma.
+fn _campo(q, nome: string) {
+    let v = q.get(nome)
+    if v == nil || str(v) != v {
+        return Err("falta o campo `${nome}`")
+    }
+    return Ok(v)
+}
+
+fn corre(endereco: string, eu: string, par: string, espera: float) {
+    if eu == par {
+        return Err("EU e COM têm de ser diferentes")
+    }
+    let minha = _identidade(eu)?
+    let dele = _publica(par)?
+    let menor = eu.to_bytes() < par.to_bytes()
+    let as_duas = if menor { _publica(eu)?.to_bytes() + dele.to_bytes() } else { dele.to_bytes() + _publica(eu)?.to_bytes() }
+
+    let conn = net.dial(endereco)?
+    conn.set_nodelay(true)?
+    conn.send("C ${eu}\n".to_bytes())?
+    let fila = chan(256)
+    spawn _rede(conn, fila)
+
+    let envia = fn(passo, dados, sig) {
+        let q = {"t": passo, "de": eu, "para": par, "d": cifra.b64(dados), "s": cifra.b64(sig)}
+        return conn.send((json.to_string(q) + "\n").to_bytes())
+    }
+    let assina_e_envia = fn(passo, dados, ligado) {
+        return envia(passo, dados, cifra.assina(minha, passo, eu, par, dados + ligado)?)
+    }
+
+    let mut desafio = cifra.acaso()?
+    let mut respondido = false
+    let mut oferta = nil
+    let mut sessao = nil
+    let mut por_enviar = []
+
+    assina_e_envia("ola", desafio, b"")?
+    spawn _teclado(fila, espera)
+
+    for ev in fila {
+        let (origem, l) = ev
+        if origem == "fim" {
+            print("* ${l}")
+            conn.close()
+            return Ok(nil)
+        }
+        if origem == "tecla" {
+            if l != "" {
+                por_enviar.push(l)
+            }
+        } else {
+            // O que cada passo assina, além dos dados.
+            let ligado = {"ola": b"", "chave": desafio, "kem": if oferta == nil { nil } else { oferta.publica.to_bytes() + oferta.desafio }}
+            match _recebe(l, eu, par, dele, ligado) {
+                Err(e) => {
+                    print("! recusado: ${e}")
+                }
+                Ok(q) => {
+                    if q == nil {
+                        // não era para nós
+                    } else if q["t"] == "ola" && menor {
+                        // O outro chegou agora: volta a perguntar, com um desafio por usar.
+                        if respondido {
+                            desafio = cifra.acaso()?
+                            respondido = false
+                        }
+                        assina_e_envia("ola", desafio, b"")?
+                    } else if q["t"] == "ola" {
+                        if oferta == nil || oferta.desafio != q["d"] {
+                            let (publica, secreta) = crypto.kem_keypair()?
+                            oferta = Oferta { desafio: q["d"], publica: publica, secreta: secreta }
+                        }
+                        assina_e_envia("chave", oferta.publica.to_bytes(), oferta.desafio)?
+                    } else if q["t"] == "chave" && menor && !respondido {
+                        match _responde(q["d"], desafio, eu, par, as_duas) {
+                            Err(e) => {
+                                print("! recusado: ${e}")
+                            }
+                            Ok(r) => {
+                                let (ct, nova) = r
+                                assina_e_envia("kem", ct, q["d"] + desafio)?
+                                respondido = true
+                                sessao = nova
+                                print("* sessão cifrada com ${par} (X-Wing: X25519 + ML-KEM-768)")
+                            }
+                        }
+                    } else if q["t"] == "kem" && !menor {
+                        match oferta.secreta.decapsulate(q["d"]) {
+                            Err(e) => {
+                                print("! recusado: ${e}")
+                            }
+                            Ok(segredo) => {
+                                let tr = oferta.desafio + oferta.publica.to_bytes() + q["d"] + as_duas
+                                oferta = nil
+                                sessao = _sessao(segredo, eu, par, tr)
+                                print("* sessão cifrada com ${par} (X-Wing: X25519 + ML-KEM-768)")
+                            }
+                        }
+                    } else if q["t"] == "msg" {
+                        _mostra(sessao, q["d"], par)
+                    }
+                }
+            }
+        }
+        if sessao != nil {
+            for m in por_enviar {
+                sessao.n_env = sessao.n_env + 1
+                envia("msg", cifra.cifra(sessao.envia, sessao.n_env, m)?, b"")?
+            }
+            por_enviar = []
+        }
+    }
+}
+
+fn _sessao(segredo: SharedSecret, eu: string, par: string, tr: bytes) {
+    return Sessao { envia: cifra.deriva(segredo, eu, par, tr), recebe: cifra.deriva(segredo, par, eu, tr), n_env: 0, n_rec: 0 }
+}
+
+// O lado do menor: um segredo novo para a chave do outro.
+fn _responde(chave, desafio, eu: string, par: string, as_duas) {
+    let (ct, segredo) = crypto.kem_public(chave)?.encapsulate()?
+    return Ok((ct, _sessao(segredo, eu, par, desafio + chave + ct + as_duas)))
+}
+
+fn _mostra(sessao, dados, par: string) {
+    if sessao == nil {
+        print("! recusado: mensagem sem sessão")
+        return
+    }
+    match cifra.decifra(sessao.recebe, dados) {
+        Err(e) => {
+            print("! recusado: ${e}")
+        }
+        Ok(r) => {
+            let (n, texto) = r
+            if n <= sessao.n_rec {
+                print("! recusado: mensagem repetida")
+                return
+            }
+            if n > sessao.n_rec + 1 {
+                print("! faltam ${n - sessao.n_rec - 1} mensagens antes desta")
+            }
+            sessao.n_rec = n
+            print("${par}: ${texto}")
+        }
+    }
+}
+
+// Valida o formato, o destinatário e a assinatura. Ok(nil): não é para nós.
+fn _recebe(l: string, eu: string, par: string, dele: VerifyKey, ligado) {
+    if !l.starts_with("{") {
+        return Err("linha sem formato")
+    }
+    let q = json.parse(l)?
+    if _campo(q, "para")? != eu || _campo(q, "de")? != par {
+        return Ok(nil)
+    }
+    let t = _campo(q, "t")?
+    let d = cifra.de_b64(_campo(q, "d")?)?
+    if t == "msg" {
+        // Quem a escreveu prova-se ao abri-la: só os dois têm a chave da sessão.
+        return Ok({"t": t, "d": d})
+    }
+    let junto = ligado.get(t)
+    if junto == nil {
+        return Err("passo `${t}` fora de tempo")
+    }
+    if !cifra.verifica(dele, t, par, eu, d + junto, cifra.de_b64(_campo(q, "s")?)?) {
+        return Err("assinatura inválida")
+    }
+    return Ok({"t": t, "d": d})
+}
+
+fn _env(nome: string, omissao: string) -> string {
+    let v = os.env(nome)
+    return if v == nil { omissao } else { v }
+}
+
+fn _corre_ou_cria() {
+    let eu = _env("EU", "")
+    let com = _env("COM", "")
+    if eu == "" {
+        return Err("define EU=<o teu nome> e COM=<com quem falas>")
+    }
+    _nome(eu)?
+    if com == "" {
+        _identidade(eu)?
+        print("identidade de ${eu} em chaves/${eu}.pub")
+        return Ok(nil)
+    }
+    return corre(_env("RELAY", "127.0.0.1:7001"), eu, _nome(com)?, 1.0)
+}
+
+// RELAY=endereço  EU=nome  COM=nome do par. Sem COM, só cria a identidade.
+fn main() {
+    match _corre_ou_cria() {
+        Ok(_) => {
+        }
+        Err(e) => {
+            print("erro: ${e}")
+            os.exit(1)
+        }
+    }
+}

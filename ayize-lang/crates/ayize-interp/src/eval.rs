@@ -8,6 +8,7 @@ use crate::env::{lookup, Env};
 use crate::task_ctx;
 use crate::items::Items;
 use crate::value::{type_name, Closure, Value};
+use ayize_parser::builtin_types::is_secret;
 use ayize_parser::name::Name;
 use ayize_parser::ast::{BinOp, Block, Expr, Pattern, Spanned, Stmt, UnOp};
 use std::cell::RefCell;
@@ -2844,6 +2845,15 @@ pub(crate) fn apply_binop(op: &BinOp, l: Value, r: Value) -> EvalResult<Value> {
                 && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div) =>
         {
             crate::modules::tensor_scalar_binop(op, &l, &r).map_err(|m| rt(Code::E0510, m))
+        }
+        // `==` pára no primeiro byte diferente, e o tempo diria onde.
+        (Object { type_name: a, .. }, Object { type_name: b, .. })
+            if matches!(op, BinOp::Eq | BinOp::Ne) && is_secret(a) && is_secret(b) =>
+        {
+            Err(rt(
+                Code::E0510,
+                format!("invalid operation `{}` between {a} and {b} (compare secret keys with `crypto.equal(a, b)`)", op_sym(op)),
+            ))
         }
         // Dois `Timestamp` têm ordem; o `==` é o de todos os valores.
         (Object { .. }, Object { .. })

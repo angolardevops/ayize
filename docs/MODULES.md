@@ -108,6 +108,25 @@ CSPRNG do SO: bytes/inteiros/tokens criptograficamente seguros. Todas devolvem *
 | `crypto.rand_u64() -> Result<int>` | inteiro aleatório de 64 bits |
 | `crypto.rand_below(max: int) -> Result<int>` | uniforme em `[0, max)`, `max > 0` |
 | `crypto.token_hex(n: int) -> Result<string>` | token hex a partir de `n` bytes |
+| `crypto.seal_key(b?: bytes) -> Result<SealKey>` | chave secreta nova, ou a que 32 bytes guardam; não se imprime nem se serializa. **Experimental** |
+| `SealKey.export_secret() -> bytes` | o conteúdo da chave |
+| `crypto.equal(a, b) -> bool` | dois `bytes`, ou duas chaves do mesmo tipo, em tempo constante |
+| `crypto.seal(key, data, aad?) -> Result<bytes>` | XChaCha20-Poly1305: `nonce ‖ cifra ‖ etiqueta`, com um nonce novo de cada vez. **Experimental** |
+| `crypto.open(key, sealed, aad?) -> Result<bytes>` | o conteúdo, ou um só erro se a chave, os dados ou o `aad` não baterem certo |
+| `crypto.kdf(secret, info, n, salt?) -> bytes` | HKDF-SHA256; `info` não vazio, `n` de 1 a 8160 |
+| `crypto.kem_keypair() -> Result<(KemPublic, KemSecret)>` | par X-Wing (X25519 e ML-KEM-768). **Experimental** |
+| `crypto.kem_public(b) -> Result<KemPublic>` · `crypto.kem_secret(b) -> Result<KemSecret>` | as chaves a partir de 1216 e 32 bytes |
+| `KemPublic.encapsulate() -> Result<(bytes, SharedSecret)>` | a cápsula a enviar e o segredo |
+| `KemPublic.to_bytes()` · `KemPublic.fingerprint()` | os bytes, e o SHA-256 deles em hexadecimal |
+| `KemSecret.decapsulate(capsule) -> Result<SharedSecret>` | o mesmo segredo; uma cápsula alterada dá outro, não um erro |
+| `crypto.derive(shared, info, transcript?) -> SealKey` | HKDF-SHA256, com `salt = SHA-256(transcript)` |
+| `crypto.sign_keypair(alg?) -> Result<(VerifyKey, SignSecret)>` | `"hybrid"` (ML-DSA-65 e Ed25519, RFC 10073, por omissão), `"mldsa65"` ou `"ed25519"`. **Experimental** |
+| `crypto.verify_key(b, alg?)` · `crypto.sign_secret(b, alg?)` | as chaves a partir de bytes; o tamanho tem de ser o do algoritmo pedido |
+| `SignSecret.sign(msg, context?) -> Result<bytes>` | a assinatura |
+| `VerifyKey.verify(msg, sig, context?) -> bool` | `false` para tudo o que não confere |
+| `VerifyKey.to_bytes()` · `VerifyKey.fingerprint()` | os bytes, e o SHA-256 deles em hexadecimal |
+| `crypto.password_hash(password) -> Result<string>` | Argon2id (19 MiB, 2 passagens), no formato PHC. **Experimental** |
+| `crypto.password_verify(password, stored) -> Result<bool>` | `Err` se `stored` estiver mal formado ou pedir mais de 256 MiB ou 16 passagens |
 
 ### `ffi`
 Chama funções de uma biblioteca C (macOS e Linux; interpretador, JIT e AOT). A biblioteca tem de estar autorizada em
@@ -468,6 +487,9 @@ Resumos e MAC sobre `bytes` ou listas de inteiros (usa `s.to_bytes()` para conve
 |---|---|
 | `hash.sha256_hex(bytes) -> string` · `hash.sha256(bytes) -> list[int]` | SHA-256 (hex / 32 bytes) |
 | `hash.sha512_hex(bytes) -> string` · `hash.sha512(bytes) -> list[int]` | SHA-512 (hex / 64 bytes) |
+| `hash.sha3_256_hex(bytes) -> string` · `hash.sha3_256(bytes) -> list[int]` | SHA3-256 |
+| `hash.sha3_512_hex(bytes) -> string` · `hash.sha3_512(bytes) -> list[int]` | SHA3-512 |
+| `hash.blake3_hex(bytes) -> string` · `hash.blake3(bytes) -> list[int]` | BLAKE3 (32 bytes) |
 | `hash.hmac_sha256_hex(key, msg) -> string` · `hash.hmac_sha256(key, msg) -> list[int]` | HMAC-SHA256 (RFC 2104) |
 
 ### `encoding`

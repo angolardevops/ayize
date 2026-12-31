@@ -69,6 +69,10 @@ jobs:
           - bytes_reader
           - http_request
           - http_response
+          - seal
+          - kem
+          - sign
+          - password
     env:
       FUZZ_SECS: ${{ github.event_name == 'pull_request' && '60' || github.event.inputs.seconds || '900' }}
     steps:

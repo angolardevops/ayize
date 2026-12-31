@@ -96,6 +96,20 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("rand_u64", crypto_rand_u64),
                 ("rand_below", crypto_rand_below),
                 ("token_hex", crypto_token_hex),
+                ("seal_key", crate::crypto::seal_key),
+                ("equal", crate::crypto::equal),
+                ("seal", crate::crypto::seal),
+                ("open", crate::crypto::open),
+                ("kdf", crate::crypto::kdf),
+                ("derive", crate::crypto::derive),
+                ("kem_keypair", crate::crypto::kem_keypair),
+                ("kem_public", crate::crypto::kem_public),
+                ("kem_secret", crate::crypto::kem_secret),
+                ("sign_keypair", crate::crypto::sign_keypair),
+                ("verify_key", crate::crypto::verify_key),
+                ("sign_secret", crate::crypto::sign_secret),
+                ("password_hash", crate::crypto::password_hash),
+                ("password_verify", crate::crypto::password_verify),
             ],
         )),
         "hash" => Some(module(
@@ -105,6 +119,12 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("sha256", hash_sha256),
                 ("sha512_hex", hash_sha512_hex),
                 ("sha512", hash_sha512),
+                ("sha3_256_hex", hash_sha3_256_hex),
+                ("sha3_256", hash_sha3_256),
+                ("sha3_512_hex", hash_sha3_512_hex),
+                ("sha3_512", hash_sha3_512),
+                ("blake3_hex", hash_blake3_hex),
+                ("blake3", hash_blake3),
                 ("hmac_sha256_hex", hash_hmac_sha256_hex),
                 ("hmac_sha256", hash_hmac_sha256),
             ],
@@ -731,6 +751,7 @@ fn call_method_inner(
         "Llama" => data.downcast_ref::<ayize_stdlib::gpt::Llama>().map(|m| llama_method(m, method, args)),
         "HfBpe" => data.downcast_ref::<ayize_stdlib::bpe::Bpe>().map(|t| hf_bpe_method(t, method, args)),
         "Queue" => data.downcast_ref::<usize>().map(|id| queue_method(*id, method, args)),
+        "SealKey" | "SharedSecret" | "KemSecret" | "KemPublic" | "SignSecret" | "VerifyKey" => data.downcast_ref::<ayize_stdlib::secret::Key>().map(|k| crate::crypto::key_method(k, method, args)),
         "BytesBuilder" => {
             data.downcast_ref::<crate::bytes::BuilderCell>().map(|b| crate::bytes::builder_method(b, method, args))
         }
@@ -1320,6 +1341,27 @@ fn hash_sha512_hex(args: &[Value]) -> Result<Value, String> {
 }
 fn hash_sha512(args: &[Value]) -> Result<Value, String> {
     Ok(byte_array_value(&ayize_stdlib::hash::sha512(&as_bytes(args.first())?)))
+}
+fn hash_sha3_256_hex(args: &[Value]) -> Result<Value, String> {
+    let digest = ayize_stdlib::hash::sha3_256(&as_bytes(args.first())?);
+    Ok(Value::Str(Rc::new(ayize_stdlib::encoding::hex_encode(&digest))))
+}
+fn hash_sha3_256(args: &[Value]) -> Result<Value, String> {
+    Ok(byte_array_value(&ayize_stdlib::hash::sha3_256(&as_bytes(args.first())?)))
+}
+fn hash_sha3_512_hex(args: &[Value]) -> Result<Value, String> {
+    let digest = ayize_stdlib::hash::sha3_512(&as_bytes(args.first())?);
+    Ok(Value::Str(Rc::new(ayize_stdlib::encoding::hex_encode(&digest))))
+}
+fn hash_sha3_512(args: &[Value]) -> Result<Value, String> {
+    Ok(byte_array_value(&ayize_stdlib::hash::sha3_512(&as_bytes(args.first())?)))
+}
+fn hash_blake3_hex(args: &[Value]) -> Result<Value, String> {
+    let digest = ayize_stdlib::hash::blake3(&as_bytes(args.first())?);
+    Ok(Value::Str(Rc::new(ayize_stdlib::encoding::hex_encode(&digest))))
+}
+fn hash_blake3(args: &[Value]) -> Result<Value, String> {
+    Ok(byte_array_value(&ayize_stdlib::hash::blake3(&as_bytes(args.first())?)))
 }
 fn hash_hmac_sha256_hex(args: &[Value]) -> Result<Value, String> {
     let key = as_bytes(args.first())?;

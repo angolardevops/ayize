@@ -1,0 +1,13 @@
+// O que o `check` recusa ao combinar um segredo (AEP-0063, §3 e §4).
+import crypto
+
+fn main() {
+    let (public, secret) = crypto.kem_keypair()?
+    print(secret == secret)
+    print(public.export_secret())
+    print(public.decapsulate(b"capsula"))
+    print(crypto.derive(secret, "uso"))
+    print(crypto.derive(b"segredo", "uso"))
+    print(crypto.seal(public, b"dados"))
+    print(crypto.equal(public, public))
+}

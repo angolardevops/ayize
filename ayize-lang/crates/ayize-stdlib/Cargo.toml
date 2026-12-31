@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 description = "Biblioteca padrão da Ayize (Partes 14–16). Módulos reais (json, io, flags) + design para o resto."
 
+[dev-dependencies]
+# O mesmo que o `x-wing` usa por dentro, para lhe dar os vectores do NIST.
+ml-kem = { version = "=0.3.8", default-features = false, features = ["hazmat", "zeroize"] }
+
 [features]
 default = []
 # Despacha o matmul de tensores (e, por arrasto, o autograd/treino) para a GPU via
@@ -36,7 +40,7 @@ mpi = []
 # Cripto NÃO se faz à mão: o TLS é do `rustls`; o SHA-2, o HMAC, o PBKDF2, o SHA-1 e o MD5 são do
 # RustCrypto; e os bytes aleatórios vêm do sistema pelo `getrandom` (LE-010).
 [dependencies]
-# backend `ring` (puro, sem C/cmake) em vez do default aws-lc-rs.
+# backend `ring`; o TLS passa para o `aws-lc-rs` no AEP-0064.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 sha1 = { version = "0.11", default-features = false }
 sha2 = { version = "0.11", default-features = false }
@@ -44,6 +48,17 @@ md-5 = { version = "0.11", default-features = false }
 hmac = { version = "0.13", default-features = false }
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 getrandom = { version = "0.4", features = ["std"] }
+sha3 = { version = "=0.12.0", default-features = false }
+blake3 = { version = "=1.8.9", default-features = false }
+# As chaves do `crypto`: versões fixas, registadas em docs/CRIPTOGRAFIA.md (um teste confere-as).
+# `unstable` dá o `context` do ML-DSA, de que o RFC 10073 precisa; `prebuilt-nasm` evita instalar o NASM no Windows.
+aws-lc-rs = { version = "=1.20.0", default-features = false, features = ["aws-lc-sys", "alloc", "unstable", "prebuilt-nasm"] }
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "password-hash", "zeroize"] }
+chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["zeroize"] }
+hkdf = { version = "=0.13.0", default-features = false }
+x-wing = { version = "=0.1.1", default-features = false, features = ["zeroize"] }
+subtle = { version = "=2.6.1", default-features = false }
+zeroize = { version = "=1.9.2", default-features = false }
 ayize-target = { path = "../ayize-target" }
 ayize-hal = { path = "../ayize-hal", optional = true }
 # Interop colunar (feature `parquet`). default-features=false p/ evitar arrastar tudo.

@@ -5,6 +5,7 @@ use crate::ty::{display_ty, NumKind, Ty};
 use crate::infer::{LambdaBody, LambdaRet};
 use ayize_parser::ast::{BinOp, Block, CallArg, Expr, InterpPart, LambdaTypes, LocalFn, Pattern, Spanned, Stmt, Type, UnOp};
 use ayize_parser::builtin_types::{STDLIB_OBJECTS, STDLIB_STRUCTS};
+use ayize_parser::builtin_types::is_secret;
 use ayize_parser::name::Name;
 use ayize_parser::num::{self, IntArg};
 use ayize_parser::stdlib::{stdlib, Sig};
@@ -1811,6 +1812,15 @@ impl Infer {
                 // Um `char` é, em runtime, uma string.
                 let as_str = |t: Ty| if t == Ty::Char { Ty::Str } else { t };
                 let (lt, rt) = (as_str(self.resolve(&lt)), as_str(self.resolve(&rt)));
+                if let (BinOp::Eq | BinOp::Ne, Ty::Named(a), Ty::Named(b)) = (op, &lt, &rt) {
+                    if is_secret(a) && is_secret(b) {
+                        let msg = format!(
+                            "invalid operation `{}` between {a} and {b} (compare secret keys with `crypto.equal(a, b)`)",
+                            op_symbol(op)
+                        );
+                        return Err(TypeError::Annotated { msg });
+                    }
+                }
                 if is_column(&lt, env) || is_column(&rt, env) {
                     return column_op(op, &self.zonk(&lt), &self.zonk(&rt), env);
                 }

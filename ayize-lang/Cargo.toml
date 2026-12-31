@@ -18,6 +18,12 @@ description = "Ayize — uma linguagem de programação LLM-native (.az)"
 [workspace.dependencies]
 logos = "0.14"
 
+# O Argon2id é lento de propósito: sem isto, cada password dos testes leva segundos.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = "thin"

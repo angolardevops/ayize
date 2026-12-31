@@ -19,11 +19,17 @@ pub const DTYPES: &[&str] = &[
 pub const STDLIB_OBJECTS: &[&str] = &[
     "Adam", "AdamW", "Agent", "AgentTool", "Args", "Bpe", "BytesBuilder", "BytesReader", "CharTokenizer", "ChatSession", "Classifier",
     "Column", "Complex", "Context", "Dataset", "Deque", "DlCapsule", "Duration", "Error", "Expectation",
-    "Frame", "Gen", "Gpt", "Heap", "HfBpe", "Image", "Instant", "Iter", "KnowledgeBase", "KvAttention", "Lazy", "LazyColumn", "LazyRolling",
-    "Llama", "Loader", "Matrix", "MpiTransport", "MyConn", "PgConn", "Plot", "ProcessHandle", "Prompt", "Q4Tensor",
-    "QTensor", "Queue", "RagChat", "Regex", "Rng", "Rolling", "Scope", "Sgd", "Spm", "SqliteDb", "Stopwatch", "Task",
-    "TcpListener", "TcpStream", "TcpTransport", "Tensor", "Timestamp", "TypeInfo", "UdpSocket", "Var",
+    "Frame", "Gen", "Gpt", "Heap", "HfBpe", "Image", "Instant", "Iter", "KemPublic", "KemSecret", "KnowledgeBase",
+    "KvAttention", "Lazy", "LazyColumn", "LazyRolling", "Llama", "Loader", "Matrix", "MpiTransport", "MyConn", "PgConn",
+    "Plot", "ProcessHandle", "Prompt", "Q4Tensor", "QTensor", "Queue", "RagChat", "Regex", "Rng", "Rolling", "Scope",
+    "SealKey", "Sgd", "SharedSecret", "SignSecret", "Spm", "SqliteDb", "Stopwatch", "Task", "TcpListener", "TcpStream",
+    "TcpTransport", "Tensor", "Timestamp", "TypeInfo", "UdpSocket", "Var", "VerifyKey",
 ];
+
+/// Os objectos com um segredo: não se imprimem, não se serializam, e comparam-se com `crypto.equal`.
+pub fn is_secret(name: &str) -> bool {
+    matches!(name, "SealKey" | "KemSecret" | "SharedSecret" | "SignSecret")
+}
 
 /// Structs devolvidos pela stdlib (`make_struct`): verificados pelo nome do tipo.
 pub const STDLIB_STRUCTS: &[&str] = &[

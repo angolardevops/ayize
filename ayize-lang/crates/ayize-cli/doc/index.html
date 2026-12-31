@@ -8373,7 +8373,7 @@ fn main() {
 <h1>crypto e encoding</h1>
 <p class="lead">Bytes aleatórios seguros do sistema, Base64, hexadecimal e percent-encoding.</p>
 
-<p>CSPRNG do SO (chaves, tokens seguros) e codificações web. Todas devolvem <code>Result</code>.</p>
+<p>CSPRNG do SO (chaves, tokens seguros) e codificações web.</p>
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>crypto.rand_bytes(n) -&gt; Result&lt;list[int]&gt;</code> · <code>crypto.token_hex(n)</code></td><td>bytes / token hex seguros</td></tr>
@@ -8388,6 +8388,209 @@ fn main() {
     let e = encoding.base64_encode(b)                 // "QXlpemU="
     print(from_bytes(encoding.base64_decode(e)?)?)    // =&gt; Ayize
 }</code></pre>
+
+<h2 id="crypto-chaves">Chaves secretas</h2>
+<p class="note"><strong>Experimental.</strong> Esta parte do <code>crypto</code> ainda não teve uma revisão externa, e pode
+mudar entre versões, incluindo o formato dos dados cifrados.</p>
+<p>Uma chave guardada em <code>bytes</code> vai parar a um log com um <code>print</code> esquecido. Uma
+<code>SealKey</code> mostra-se só pelo nome do tipo: no <code>print</code>, nas mensagens de erro, no
+<code>--trace</code> e no depurador. O <code>json</code>, o <code>yaml</code> e o <code>toml</code> recusam-na com
+<code>E0535</code>.</p>
+<table>
+  <tr><th>Função</th><th>Descrição</th></tr>
+  <tr><td><code>crypto.seal_key() -&gt; Result&lt;SealKey&gt;</code></td><td>uma chave nova, de 32 bytes do CSPRNG</td></tr>
+  <tr><td><code>crypto.seal_key(b: bytes) -&gt; Result&lt;SealKey&gt;</code></td><td>a chave que esses 32 bytes guardam; outro tamanho é <code>Err</code></td></tr>
+  <tr><td><code>k.export_secret() -&gt; bytes</code></td><td>o conteúdo, para o guardar num sítio seguro</td></tr>
+  <tr><td><code>crypto.equal(a, b) -&gt; bool</code></td><td>compara dois <code>bytes</code>, ou duas chaves do mesmo tipo, em tempo constante</td></tr>
+</table>
+<pre><code>import crypto
+
+fn main() {
+    let key = crypto.seal_key()?
+    print(key, "key: ${key}")                   // =&gt; &lt;SealKey&gt; key: &lt;SealKey&gt;
+
+    let saved = key.export_secret()             // the only way out
+    let again = crypto.seal_key(saved)?
+    print(crypto.equal(key, again))             // =&gt; true
+}</code></pre>
+<p>O <code>==</code> pára no primeiro byte diferente, e o tempo que demora diz onde foi. Por isso, entre duas chaves é
+o erro <code>E0510</code>. Usa <code>crypto.equal</code> também para comparar um código de autenticação ou um token. O
+tamanho não é segredo: dois <code>bytes</code> de tamanhos diferentes dão logo <code>false</code>.</p>
+<p>Uma chave atravessa canais e tarefas sem ser copiada, e a memória é apagada quando a última referência acaba. O
+apagar <strong>não cobre</strong>:</p>
+<ul>
+  <li>os <code>bytes</code> que entraram em <code>seal_key(b)</code> ou saíram de <code>export_secret()</code>;</li>
+  <li>uma página de memória que o sistema tenha passado para disco;</li>
+  <li>um <em>core dump</em>.</li>
+</ul>
+
+<h2 id="crypto-cifrar">Cifrar</h2>
+<p><code>seal</code> esconde o conteúdo e deteta qualquer alteração. Usa XChaCha20-Poly1305.</p>
+<table>
+  <tr><th>Função</th><th>Descrição</th></tr>
+  <tr><td><code>crypto.seal(key, data: bytes, aad?: bytes) -&gt; Result&lt;bytes&gt;</code></td><td>cifra; o resultado tem mais 40 bytes do que os dados</td></tr>
+  <tr><td><code>crypto.open(key, sealed: bytes, aad?: bytes) -&gt; Result&lt;bytes&gt;</code></td><td>o conteúdo, ou <code>Err("cannot open: wrong key or altered data")</code></td></tr>
+</table>
+<p>O resultado é <code>nonce (24) ‖ cifra ‖ etiqueta (16)</code>. O <em>nonce</em> é novo em cada chamada, e não se pode
+escolher: repeti-lo com a mesma chave revelaria o conteúdo. O <code>open</code> tem uma só mensagem de erro, para não
+dizer a quem ataca o que falhou.</p>
+<p>O <code>aad</code> são dados que não vão cifrados nem no resultado, mas que têm de ser os mesmos ao abrir. Serve para
+recusar repetições: o <code>open</code> abre a mesma mensagem as vezes que lha derem, por isso quem recebe conta as
+mensagens e põe o número no <code>aad</code>.</p>
+<pre><code>import crypto
+
+fn send(k: SealKey, n: int, text: string) -&gt; Result&lt;bytes, string&gt; {
+    return crypto.seal(k, text.to_bytes(), aad: "message ${n}".to_bytes())
+}
+
+fn receive(k: SealKey, n: int, sealed: bytes) -&gt; Result&lt;string, string&gt; {
+    let data = crypto.open(k, sealed, aad: "message ${n}".to_bytes())?
+    return data.to_str()
+}
+
+fn main() {
+    let k = crypto.seal_key()?
+    let first = send(k, 1, "hello")?
+    print(receive(k, 1, first))      // =&gt; Ok(hello)
+    print(receive(k, 2, first))      // =&gt; Err(cannot open: wrong key or altered data)
+}</code></pre>
+<p>O tamanho dos dados fica à vista.</p>
+
+<h2 id="crypto-derivar">Derivar chaves</h2>
+<p><code>crypto.kdf(secret: bytes, info: string, n: int, salt?: bytes) -&gt; bytes</code> faz <code>n</code> bytes a partir
+de um segredo, com HKDF-SHA256. O <code>info</code> diz para que serve a chave, e cada <code>info</code> dá um valor
+diferente. Usa um por direção e por uso.</p>
+<pre><code>import crypto
+
+fn main() {
+    let shared = crypto.seal_key()?.export_secret()    // any secret with 32 random bytes
+    let to_bob = crypto.seal_key(crypto.kdf(shared, "chat v1 ana to bob", 32))?
+    let to_ana = crypto.seal_key(crypto.kdf(shared, "chat v1 bob to ana", 32))?
+    print(crypto.equal(to_bob, to_ana))                // =&gt; false
+}</code></pre>
+<p>Um <code>info</code> vazio, ou um <code>n</code> fora de 1 a 8160, é o erro <code>E0562</code>.</p>
+<p class="note"><strong>Não é para passwords.</strong> O <code>kdf</code> é rápido, e uma password adivinha-se por
+tentativas. O segredo tem de ser aleatório.</p>
+
+<h2 id="crypto-combinar">Combinar um segredo</h2>
+<p>Duas pessoas que só trocam mensagens à vista de todos podem ficar com o mesmo segredo. Uma envia a chave pública;
+a outra devolve uma <strong>cápsula</strong>, que só a secreta abre.</p>
+<table>
+  <tr><th>Função</th><th>Descrição</th></tr>
+  <tr><td><code>crypto.kem_keypair() -&gt; Result&lt;(KemPublic, KemSecret)&gt;</code></td><td>um par novo</td></tr>
+  <tr><td><code>public.encapsulate() -&gt; Result&lt;(bytes, SharedSecret)&gt;</code></td><td>a cápsula, de 1120 bytes, e o segredo que ela leva</td></tr>
+  <tr><td><code>secret.decapsulate(capsule: bytes) -&gt; Result&lt;SharedSecret&gt;</code></td><td>o mesmo segredo, do outro lado</td></tr>
+  <tr><td><code>crypto.derive(shared, info: string, transcript?: bytes) -&gt; SealKey</code></td><td>uma chave de cifra a partir do segredo; o <code>info</code> não pode ser vazio (<code>E0562</code>)</td></tr>
+  <tr><td><code>public.to_bytes()</code> · <code>crypto.kem_public(b) -&gt; Result&lt;KemPublic&gt;</code></td><td>a pública em 1216 bytes, para a enviar, e de volta</td></tr>
+  <tr><td><code>secret.export_secret()</code> · <code>crypto.kem_secret(b) -&gt; Result&lt;KemSecret&gt;</code></td><td>a secreta em 32 bytes, para a guardar, e de volta</td></tr>
+  <tr><td><code>public.fingerprint() -&gt; string</code></td><td>o SHA-256 em hexadecimal, para duas pessoas confirmarem a chave por outro meio</td></tr>
+</table>
+<pre><code>import crypto
+
+fn main() {
+    let (public, secret) = crypto.kem_keypair()?       // Ana, who sends `public` to Bob
+
+    let bob = crypto.kem_public(public.to_bytes())?    // Bob, who sends `capsule` back
+    let (capsule, bob_shared) = bob.encapsulate()?
+
+    let ana_shared = secret.decapsulate(capsule)?      // Ana again
+    print(crypto.equal(ana_shared, bob_shared))        // =&gt; true
+
+    // Each side derives one key per direction, tied to what both saw.
+    let seen = public.to_bytes() + capsule
+    let bob_key = crypto.derive(bob_shared, "chat v1 bob to ana", transcript: seen)
+    let ana_key = crypto.derive(ana_shared, "chat v1 bob to ana", transcript: seen)
+    print(crypto.open(ana_key, crypto.seal(bob_key, b"hello")?)?)    // =&gt; b"hello"
+}</code></pre>
+<p>O algoritmo é o X-Wing, que junta o X25519 e o ML-KEM-768. Quem grave a conversa hoje e tenha um computador
+quântico mais tarde quebra o primeiro, mas não o segundo. O X-Wing ainda é um rascunho do IETF, e a implementação
+do ML-KEM não teve uma auditoria independente.</p>
+<p class="note"><strong>Não diz quem está do outro lado.</strong> Quem estiver a meio da ligação pode trocar a chave
+pública pela sua. Confirma o <code>fingerprint</code> por outro meio, como uma chamada, ou
+<a href="#crypto-assinar">assina</a> a chave.</p>
+<p>Uma cápsula alterada, com o tamanho certo, <strong>não é um erro</strong>: dá outro segredo, e nota-se no primeiro
+<code>open</code>. Uma cápsula de outro tamanho é <code>Err</code>.</p>
+<p>O <code>transcript</code> são os bytes que os dois lados viram, como a chave pública e a cápsula. Se alguém os
+alterou, as chaves saem diferentes. A chave é o HKDF-SHA256 do segredo, com o SHA-256 do <code>transcript</code> como
+<code>salt</code>.</p>
+<p>Uma <code>KemSecret</code> e um <code>SharedSecret</code> seguem as regras da <code>SealKey</code>: não se mostram,
+não se serializam e comparam-se com <code>crypto.equal</code>. Duas <code>KemPublic</code> comparam-se com
+<code>==</code>.</p>
+
+<h2 id="crypto-assinar">Assinar</h2>
+<p>Uma assinatura prova quem escreveu uma mensagem, e que ninguém a alterou. Só a chave secreta a faz; qualquer
+pessoa com a pública a confere.</p>
+<table>
+  <tr><th>Função</th><th>Descrição</th></tr>
+  <tr><td><code>crypto.sign_keypair(alg?: string) -&gt; Result&lt;(VerifyKey, SignSecret)&gt;</code></td><td>um par novo; <code>"hybrid"</code> por omissão</td></tr>
+  <tr><td><code>secret.sign(msg: bytes, context?: string) -&gt; Result&lt;bytes&gt;</code></td><td>a assinatura</td></tr>
+  <tr><td><code>public.verify(msg: bytes, sig: bytes, context?: string) -&gt; bool</code></td><td><code>false</code> para tudo o que não confere, sem dizer porquê</td></tr>
+  <tr><td><code>public.to_bytes()</code> · <code>crypto.verify_key(b, alg?) -&gt; Result&lt;VerifyKey&gt;</code></td><td>a pública em bytes, para a enviar, e de volta</td></tr>
+  <tr><td><code>secret.export_secret()</code> · <code>crypto.sign_secret(b, alg?) -&gt; Result&lt;SignSecret&gt;</code></td><td>a secreta em bytes, para a guardar, e de volta</td></tr>
+  <tr><td><code>public.fingerprint() -&gt; string</code></td><td>o SHA-256 em hexadecimal</td></tr>
+</table>
+<pre><code>import crypto
+
+fn main() {
+    let (public, secret) = crypto.sign_keypair()?
+    let order = b"pay 10 to bob"
+    let sig = secret.sign(order, context: "orders v1")?
+
+    print(public.verify(order, sig, context: "orders v1"))               // =&gt; true
+    print(public.verify(b"pay 99 to bob", sig, context: "orders v1"))    // =&gt; false
+    print(public.verify(order, sig, context: "login v1"))                // =&gt; false
+}</code></pre>
+<table>
+  <tr><th><code>alg</code></th><th>Norma</th><th>Pública</th><th>Secreta</th><th>Assinatura</th></tr>
+  <tr><td><code>"hybrid"</code></td><td>ML-DSA-65 e Ed25519 juntos (RFC 10073)</td><td>1984 bytes</td><td>64 bytes</td><td>3373 bytes</td></tr>
+  <tr><td><code>"mldsa65"</code></td><td>ML-DSA-65 (FIPS 204)</td><td>1952 bytes</td><td>32 bytes</td><td>3309 bytes</td></tr>
+  <tr><td><code>"ed25519"</code></td><td>Ed25519 (RFC 8032)</td><td>32 bytes</td><td>32 bytes</td><td>64 bytes</td></tr>
+</table>
+<p>Um computador quântico falsifica uma assinatura Ed25519. A híbrida só confere se as <strong>duas</strong> partes
+conferirem, por isso aguenta enquanto uma delas aguentar. Usa <code>"ed25519"</code> quando o outro lado só conhece
+esse, ou quando o tamanho pesa mais.</p>
+<p>O algoritmo fica na chave, e <code>verify</code> não o lê da mensagem. Ao ler uma chave que chegou em bytes, dizes o
+que esperas: uma de outro tamanho é <code>Err</code>, e ninguém troca a híbrida por uma mais fraca.</p>
+<p>O <code>context</code> separa os usos da mesma chave: uma assinatura feita para um não serve para outro. Tem no
+máximo 255 bytes. O <code>"ed25519"</code> não o tem. Um <code>context</code> que a chave não aceita é o erro
+<code>E0562</code>.</p>
+<p class="note"><strong>Não protege de repetições.</strong> Quem guardar uma mensagem assinada pode enviá-la outra vez,
+e ela confere. Põe um número ou uma data dentro da mensagem.</p>
+<p>Uma <code>SignSecret</code> segue as regras da <code>SealKey</code>: não se mostra, não se serializa e compara-se
+com <code>crypto.equal</code>. Duas <code>VerifyKey</code> comparam-se com <code>==</code>.</p>
+
+<h2 id="crypto-passwords">Guardar passwords</h2>
+<p>Não guardes uma password, nem o seu <code>hash.sha256</code>: quem roubar a base de dados experimenta milhares de
+milhões por segundo. <code>password_hash</code> usa o Argon2id, que gasta 19 MiB e algum tempo em cada tentativa.</p>
+<table>
+  <tr><th>Função</th><th>Descrição</th></tr>
+  <tr><td><code>crypto.password_hash(password: string) -&gt; Result&lt;string&gt;</code></td><td>o texto a guardar, no formato PHC</td></tr>
+  <tr><td><code>crypto.password_verify(password: string, stored: string) -&gt; Result&lt;bool&gt;</code></td><td>se a password é a do texto guardado</td></tr>
+</table>
+<pre><code>import crypto
+
+fn main() {
+    let stored = crypto.password_hash("correct horse")?
+    print(stored)                                            // $argon2id$v=19$m=19456,t=2,p=1$…
+
+    print(crypto.password_verify("correct horse", stored)?)    // =&gt; true
+    print(crypto.password_verify("wrong horse", stored)?)      // =&gt; false
+}</code></pre>
+<p>O texto já traz o algoritmo, os custos e um sal novo: basta guardá-lo numa coluna. Duas pessoas com a mesma password
+ficam com textos diferentes.</p>
+<p><code>password_verify</code> devolve <code>Err</code> se <code>stored</code> não for um texto Argon2id válido, ou se pedir
+mais de 256 MiB ou de 16 passagens. Trata esse caso à parte: o problema está nos dados, e não na password.</p>
+<p class="note"><strong>Limita as tentativas.</strong> Cada conferência gasta a memória que o texto pede, e as de várias
+tarefas somam-se. Num servidor, limita os pedidos de entrada por utilizador e quantos corres ao mesmo tempo.</p>
+
+<h2 id="crypto-exemplo">Um exemplo completo</h2>
+<p>O <code>examples/chat-pq</code>, no repositório da Ayize, é um chat cifrado entre duas pessoas que junta tudo isto:
+identidades, troca de chave, mensagens e contador. Traz seis testes de ataque, cada um corrido com e sem a defesa.</p>
+
+<h2 id="crypto-nativo">No código nativo</h2>
+<p>As funções desta página correm também com <code>ayize run --jit</code> e nos executáveis do
+<a href="#ffi-nativo"><code>ayize build --native</code></a>. Um valor <code>dyn</code> passado a um parâmetro
+<code>SealKey</code>, ou a outro tipo de chave, fica para o interpretador, e o <code>build --native</code> recusa-o.</p>
 </section>
 
 <section class="page" id="hash">
@@ -8399,6 +8602,9 @@ fn main() {
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>hash.sha256_hex(bytes) -&gt; string</code> · <code>hash.sha256(bytes) -&gt; list[int]</code></td><td>SHA-256 (hex / 32 bytes)</td></tr>
   <tr><td><code>hash.sha512_hex(bytes) -&gt; string</code> · <code>hash.sha512(bytes)</code></td><td>SHA-512</td></tr>
+  <tr><td><code>hash.sha3_256_hex(bytes) -&gt; string</code> · <code>hash.sha3_256(bytes) -&gt; list[int]</code></td><td>SHA3-256 (FIPS 202)</td></tr>
+  <tr><td><code>hash.sha3_512_hex(bytes) -&gt; string</code> · <code>hash.sha3_512(bytes)</code></td><td>SHA3-512</td></tr>
+  <tr><td><code>hash.blake3_hex(bytes) -&gt; string</code> · <code>hash.blake3(bytes)</code></td><td>BLAKE3, 32 bytes; o mais rápido para muitos dados</td></tr>
   <tr><td><code>hash.hmac_sha256_hex(key, msg) -&gt; string</code></td><td>HMAC-SHA256 (RFC 2104)</td></tr>
 </table>
 <pre><code>import hash
@@ -8406,6 +8612,7 @@ fn main() {
     print(hash.sha256_hex("ayize".to_bytes()))           // 2fd3fcec…: 64 hexadecimal digits
     print(hash.hmac_sha256_hex(b"key", b"msg"))                 // authenticated MAC
 }</code></pre>
+<p>Para passwords usa <a href="#crypto-passwords"><code>crypto.password_hash</code></a>: estes resumos são rápidos de mais.</p>
 </section>
 
 <section class="page" id="ffi">

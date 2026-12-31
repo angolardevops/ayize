@@ -318,6 +318,21 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
   `fs.*`, e um item de `Dataset.to_frame` que não cabe numa célula são erros; antes davam um resultado errado.
 - `Prompt.fill` lê o modelo uma só vez: um valor com `{{outra}}` fica como está.
 
+### Stdlib — chaves secretas (AEP-0063, experimental)
+
+- **`crypto.seal_key`** devolve uma `SealKey`: não se imprime, o `json` recusa-a e a memória é apagada no fim. Só
+  `export_secret()` dá o conteúdo.
+- **`crypto.equal(a, b)`** compara em tempo constante. `==` entre duas chaves é `E0510`.
+- **`crypto.seal` e `crypto.open`** cifram com autenticação (XChaCha20-Poly1305), sempre com um nonce novo.
+- **`crypto.kdf`** deriva chaves por HKDF-SHA256, uma por `info`.
+- **`crypto.kem_keypair`** combina um segredo entre duas pessoas com o X-Wing (X25519 e ML-KEM-768), e
+  **`crypto.derive`** tira dele uma `SealKey`.
+- **`crypto.sign_keypair`** assina e confere com ML-DSA-65 e Ed25519 juntos (RFC 10073), ou só com um deles.
+- **`crypto.password_hash` e `crypto.password_verify`** guardam e conferem passwords com Argon2id.
+- **`hash.sha3_256`, `hash.sha3_512` e `hash.blake3`**, e as formas `_hex`.
+- Tudo isto corre também no `run --jit` e no `build --native`.
+- Exemplo novo, `examples/chat-pq`: um chat cifrado sem FFI, com seis testes de ataque.
+
 ## [0.2.0] — 2026-06-26
 
 **Ayize AI-Native** — marco que define a identidade da linguagem: IA é agora um conceito

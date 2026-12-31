@@ -455,12 +455,22 @@ fn to_owned_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<OwnedValue, 
             ))
         }
         other => {
+            if let Some(k) = secret_key(other) {
+                return Ok(OwnedValue::Key(k.clone()));
+            }
             return Err(format!("{}: a value of type {} cannot cross a channel \
-                 (only int/float/bool/string/bytes/nil/list/tuple/map/channel/queue/socket/context)", Code::E0571.as_str(),
+                 (only int/float/bool/string/bytes/nil/list/tuple/map/channel/queue/socket/context/secret key)", Code::E0571.as_str(),
                 type_name(other)
             ))
         }
     })
+}
+
+fn secret_key(v: &Value) -> Option<&ayize_stdlib::secret::Key> {
+    match v {
+        Value::Object { data, .. } => data.downcast_ref(),
+        _ => None,
+    }
 }
 
 /// Reconstrói um `Value` (com `Rc` fresco) a partir do valor transferido.
@@ -487,6 +497,7 @@ pub fn from_owned(o: OwnedValue) -> Value {
             data: Rc::new(s),
         },
         OwnedValue::Ctx(c) => Value::Object { type_name: Rc::new("Context".to_string()), data: Rc::new(c) },
+        OwnedValue::Key(k) => crate::crypto::value(k),
     }
 }
 

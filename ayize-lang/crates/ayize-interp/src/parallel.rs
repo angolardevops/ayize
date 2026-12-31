@@ -75,6 +75,8 @@ pub(crate) enum SendValue {
     /// Um socket (`TcpStream`/`TcpListener`/`UdpSocket`): um clone do seu dono, que o fecha
     /// quando o último clone morre (AEP-0032 F3). Atravessa threads/workers.
     Handle(std::sync::Arc<ayize_stdlib::net::Sock>),
+    /// Uma chave do `crypto`: partilha a memória.
+    Key(ayize_stdlib::secret::Key),
 }
 
 type Params = std::sync::Arc<[ayize_parser::name::Name]>;
@@ -398,7 +400,10 @@ fn to_send_inner(v: &Value, visiting: &mut Vec<usize>) -> Result<SendValue, Stri
                         (wait for it first and pass the result: `t.wait()`)"
                 .to_string())
         }
-        Value::Object { type_name, .. } => {
+        Value::Object { type_name, data } => {
+            if let Some(k) = data.downcast_ref::<ayize_stdlib::secret::Key>() {
+                return Ok(SendValue::Key(k.clone()));
+            }
             return Err(format!("is a `{type_name}` object: objects cannot cross into a parallel worker"))
         }
         Value::Channel(_) => {
@@ -438,6 +443,7 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
             type_name: Rc::new(s.kind().type_name().to_string()),
             data: Rc::new(s.clone()),
         },
+        SendValue::Key(k) => crate::crypto::value(k.clone()),
         SendValue::Int(n) => Value::Int(*n),
         SendValue::Num(k, bits) => Value::Num(*k, *bits),
         SendValue::Float(f) => Value::Float(*f),

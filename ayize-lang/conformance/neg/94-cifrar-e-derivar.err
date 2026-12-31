@@ -1,0 +1,6 @@
+[E0510] error: argument 1 of `crypto.seal` expects SealKey, found bytes
+[E0510] error: argument 2 of `crypto.seal` expects bytes, found string
+[E0581] error: `crypto.seal` has no parameter `nonce` (parameters: key, data, aad)
+[E0581] error: `crypto.open` is missing the argument `sealed`: open(key: SealKey, sealed: bytes, aad?: bytes) -> Result<bytes, string>
+[E0510] error: argument 1 of `crypto.kdf` expects bytes, found SealKey
+[E0581] error: `crypto.kdf` is missing the argument `n`: kdf(secret: bytes, info: string, n: int, salt?: bytes) -> bytes

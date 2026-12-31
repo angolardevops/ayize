@@ -117,6 +117,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "seal"
+path = "fuzz_targets/seal.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "http_request"
 path = "fuzz_targets/http_request.rs"
 test = false
@@ -124,8 +131,29 @@ doc = false
 bench = false
 
 [[bin]]
+name = "kem"
+path = "fuzz_targets/kem.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "http_response"
 path = "fuzz_targets/http_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sign"
+path = "fuzz_targets/sign.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "password"
+path = "fuzz_targets/password.rs"
 test = false
 doc = false
 bench = false

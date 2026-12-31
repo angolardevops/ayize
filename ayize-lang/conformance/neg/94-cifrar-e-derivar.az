@@ -1,0 +1,12 @@
+// O que o `check` recusa ao cifrar e derivar (AEP-0063, §2 e §4).
+import crypto
+
+fn main() {
+    let k = crypto.seal_key()?
+    print(crypto.seal(b"0123456789abcdef0123456789abcdef", b"dados"))
+    print(crypto.seal(k, "texto"))
+    print(crypto.seal(k, b"dados", nonce: b"123456789012345678901234"))
+    print(crypto.open(k))
+    print(crypto.kdf(k, "uso", 32))
+    print(crypto.kdf(b"segredo", 32))
+}

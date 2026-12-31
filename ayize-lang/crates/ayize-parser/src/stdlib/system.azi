@@ -47,12 +47,62 @@ fn rand_bytes(n: int) -> Result<list<int>, string>
 fn rand_u64() -> Result<int, string>
 fn rand_below(max: int) -> Result<int, string>
 fn token_hex(n: int) -> Result<string, string>
+// Sem argumento, uma chave nova; com 32 bytes, a que eles guardam.
+fn seal_key(data?: bytes) -> Result<SealKey, string>
+// `aad`: dados que vão à vista, mas que têm de ser os mesmos ao abrir.
+fn seal(key: SealKey, data: bytes, aad?: bytes) -> Result<bytes, string>
+fn open(key: SealKey, sealed: bytes, aad?: bytes) -> Result<bytes, string>
+// HKDF-SHA256: `n` bytes, um valor diferente por `info`.
+fn kdf(secret: bytes, info: string, n: int, salt?: bytes) -> bytes
+fn equal(a: bytes | SealKey | KemSecret | SharedSecret | SignSecret, b: bytes | SealKey | KemSecret | SharedSecret | SignSecret) -> bool
+// X-Wing (X25519 e ML-KEM-768): um segredo combinado com quem tem a `KemSecret`.
+fn kem_keypair() -> Result<(KemPublic, KemSecret), string>
+fn kem_public(data: bytes) -> Result<KemPublic, string>
+fn kem_secret(data: bytes) -> Result<KemSecret, string>
+fn derive(shared: SharedSecret, info: string, transcript?: bytes) -> SealKey
+// Assinaturas. `alg`: "hybrid" (ML-DSA-65 e Ed25519, por omissão), "mldsa65" ou "ed25519".
+fn sign_keypair(alg?: string) -> Result<(VerifyKey, SignSecret), string>
+fn verify_key(data: bytes, alg?: string) -> Result<VerifyKey, string>
+fn sign_secret(data: bytes, alg?: string) -> Result<SignSecret, string>
+// Argon2id, no formato PHC. `stored` é o que `password_hash` devolveu.
+fn password_hash(password: string) -> Result<string, string>
+fn password_verify(password: string, stored: string) -> Result<bool, string>
+
+type SealKey
+@pure fn export_secret() -> bytes
+
+type KemPublic
+@impure fn encapsulate() -> Result<(bytes, SharedSecret), string>
+@pure fn to_bytes() -> bytes
+@pure fn fingerprint() -> string
+
+type KemSecret
+@pure fn decapsulate(capsule: bytes) -> Result<SharedSecret, string>
+@pure fn export_secret() -> bytes
+
+type SharedSecret
+@pure fn export_secret() -> bytes
+
+type VerifyKey
+@pure fn verify(msg: bytes, sig: bytes, context?: string) -> bool
+@pure fn to_bytes() -> bytes
+@pure fn fingerprint() -> string
+
+type SignSecret
+@impure fn sign(msg: bytes, context?: string) -> Result<bytes, string>
+@pure fn export_secret() -> bytes
 
 module hash
 @pure fn sha256_hex(data: bytes | list<int>) -> string
 @pure fn sha256(data: bytes | list<int>) -> list<int>
 @pure fn sha512_hex(data: bytes | list<int>) -> string
 @pure fn sha512(data: bytes | list<int>) -> list<int>
+@pure fn sha3_256_hex(data: bytes | list<int>) -> string
+@pure fn sha3_256(data: bytes | list<int>) -> list<int>
+@pure fn sha3_512_hex(data: bytes | list<int>) -> string
+@pure fn sha3_512(data: bytes | list<int>) -> list<int>
+@pure fn blake3_hex(data: bytes | list<int>) -> string
+@pure fn blake3(data: bytes | list<int>) -> list<int>
 @pure fn hmac_sha256_hex(key: bytes | list<int>, message: bytes | list<int>) -> string
 @pure fn hmac_sha256(key: bytes | list<int>, message: bytes | list<int>) -> list<int>
 

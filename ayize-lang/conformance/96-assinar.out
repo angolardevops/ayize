@@ -1,0 +1,10 @@
+<VerifyKey> <SignSecret> 1984 64 3373
+true false false
+true false false
+true true true
+true true
+mldsa65 1952 3309 true false
+ed25519 32 64 true false
+92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00
+Err(a VerifyKey for hybrid has 1984 bytes, got 32)
+Err(a SignSecret for hybrid has 64 bytes, got 32)

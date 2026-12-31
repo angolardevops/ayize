@@ -290,3 +290,36 @@ fn workers_paralelos_correm_sem_parar() {
     let _ = c.child.wait();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Uma chave do `crypto` mostra-se pelo tipo, nas variáveis e na consola (AEP-0063 §1).
+#[test]
+fn as_chaves_secretas_nao_se_mostram() {
+    let dir = tmpdir("chave");
+    let prog = dir.join("chave.az");
+    std::fs::write(
+        &prog,
+        "import crypto\n\nfn main() {\n    let k = crypto.seal_key(\"Zq7!\".repeat(8).to_bytes())?\n    let ks = [k]\n    \
+         print(ks.len())\n}\n",
+    )
+    .unwrap();
+    let p = prog.display().to_string();
+    let mut c = Client::start();
+    c.request("initialize", "{}");
+    c.request("launch", &format!(r#"{{"program":"{p}"}}"#));
+    c.request("setBreakpoints", &format!(r#"{{"source":{{"path":"{p}"}},"breakpoints":[{{"line":6}}]}}"#));
+    c.request("configurationDone", "{}");
+    c.event("stopped");
+    let frame = c.stack(1)[0].2;
+    let locals = c.locals(frame);
+    let of = |n: &str| locals.iter().find(|v| v.0 == n).map(|v| v.1.clone()).unwrap_or_default();
+    assert_eq!((of("k").as_str(), of("ks").as_str()), ("<SealKey>", "[<SealKey>]"), "{locals:?}");
+    for expr in ["k", "ks"] {
+        let shown = json::to_string(&c.request("evaluate", &format!(r#"{{"expression":"{expr}","frameId":{frame}}}"#)));
+        assert!(shown.contains("<SealKey>") && !shown.contains("Zq7!"), "{shown}");
+    }
+    c.request("continue", r#"{"threadId":1}"#);
+    assert_eq!(num(&c.event("exited"), &["exitCode"]), 0);
+    c.request("disconnect", "{}");
+    let _ = c.child.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+}
