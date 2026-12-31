@@ -1,0 +1,4 @@
+import formas
+struct Pedra { nome: string }
+fn ouve<T: formas.Fala>(x: T) -> int { return 1 }
+fn main() { print("antes")  print(ouve(Pedra { nome: "p" })) }

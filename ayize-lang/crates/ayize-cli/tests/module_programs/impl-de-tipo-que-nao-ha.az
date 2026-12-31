@@ -1,0 +1,3 @@
+struct Gato { n: int }
+impl Gatto { fn v(self) -> int { return self.n } }
+fn main() { print(Gato { n: 1 }.n) }

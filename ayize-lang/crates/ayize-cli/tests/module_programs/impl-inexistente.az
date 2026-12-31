@@ -1,0 +1,4 @@
+import formas
+impl formas.Nada for Gato { fn fala(self) -> int { return 1 } }
+struct Gato { n: int }
+fn main() { print(Gato { n: 1 }.n) }

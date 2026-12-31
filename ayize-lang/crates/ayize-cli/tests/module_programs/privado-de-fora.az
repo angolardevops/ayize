@@ -1,0 +1,2 @@
+import formas
+fn main() { let c = formas.conta("Ana")  print("antes")  print(c._saldo) }

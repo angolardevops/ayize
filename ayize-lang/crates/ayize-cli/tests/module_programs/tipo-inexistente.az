@@ -1,0 +1,3 @@
+import formas
+fn f(p: formas.Nada) -> int { return 1 }
+fn main() { print("antes")  print(f(1)) }

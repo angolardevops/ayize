@@ -1,0 +1,5 @@
+import formas
+type P { y: int  x: int }
+fn meu(p: P) -> int { return p.x }
+fn dele(p: formas.P) -> int { return p.x }
+fn main() { print(meu(P { y: 1, x: 2 }))  print(dele(formas.P { x: 9 }))  print(formas.P { x: 9 }) }

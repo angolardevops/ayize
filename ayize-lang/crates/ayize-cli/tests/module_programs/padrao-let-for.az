@@ -1,0 +1,2 @@
+import formas
+fn main() { let formas.P { x } = formas.novo(5)  for formas.P { x: n } in [formas.novo(1)] { print(x, n) } }

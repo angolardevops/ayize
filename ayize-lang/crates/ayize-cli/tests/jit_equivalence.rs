@@ -17,6 +17,8 @@
 //! Só corre a sério quando compilado com a feature `jit` (que exige LLVM 18). Sem ela,
 //! `--jit` cai no interpretador e o teste no-opa (passa), para não bloquear a CI base.
 
+mod module_programs;
+
 use std::process::Command;
 
 /// Um caso do corpus: `(fonte, in_subset)`. `in_subset == true` significa que o programa
@@ -486,4 +488,27 @@ fn jit_matches_interpreter() {
         "JIT diverge do interpretador (ou regrediu cobertura):\n{}",
         failures.join("\n\n")
     );
+}
+
+/// AEP-0075: os tipos de outros módulos dão o mesmo com `--jit`, na saída e no código de saída.
+#[test]
+fn jit_matches_interpreter_with_module_types() {
+    use module_programs::{interpret, output, project, Expect, PROGRAMS};
+    if !cfg!(feature = "jit") {
+        eprintln!("feature `jit` desligada — a saltar (compila com --features jit para correr)");
+        return;
+    }
+    let dir = project("jit_modules");
+    for &(name, _, expect) in PROGRAMS {
+        let interpreted = interpret(&dir, name, expect);
+        let bin = std::path::Path::new(env!("CARGO_BIN_EXE_ayize"));
+        let (code, stdout, stderr) = output(&dir, bin, &["run", "--jit", &format!("{name}.az")]);
+        assert_eq!((code, stdout), interpreted, "{name}: the JIT diverges from the interpreter\n{stderr}");
+        if let Expect::Fails(error) = expect {
+            assert!(stderr.contains(error), "{name}: expected {error}, got:\n{stderr}");
+        }
+        let compiled = stderr.contains("[compilado e executado via LLVM JIT]");
+        assert_eq!(compiled, expect == Expect::Compiles, "{name}: expected {expect:?}\n{stderr}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,0 +1,2 @@
+enum Cor { Verde  Tom(int) }
+fn main() { let c = Tom(8)  match c { Verde => { print(0) }, Tom(n) => { print(n) } }  let d = Verde  match d { Verde => { print(0) }, Tom(n) => { print(n) } } }
