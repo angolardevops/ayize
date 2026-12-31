@@ -1,0 +1,7 @@
+// `0.1 + 0.2` faz-se em `float`, e não é `0.3`: um `decimal` recusa-o, em vez de ficar com o arredondamento.
+const TOTAL = 0.1 + 0.2
+
+fn main() {
+    let t: decimal = TOTAL
+    print(t)
+}

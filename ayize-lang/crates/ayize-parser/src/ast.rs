@@ -1,6 +1,7 @@
 //! A árvore de sintaxe abstracta (AST) da Ayize.
 
 use crate::name::Name;
+pub use ayize_lexer::FloatLit;
 use ayize_lexer::Span;
 use std::sync::Arc;
 
@@ -204,7 +205,7 @@ pub enum Expr {
     Big(u64),
     /// Um literal como foi escrito, e o valor dele. Só existe para o formatter.
     Spelled(String, Box<Expr>),
-    Float(f64),
+    Float(FloatLit),
     Str(String),
     /// `b"..."`: um literal de `bytes`, já com os escapes resolvidos.
     Bytes(Vec<u8>),

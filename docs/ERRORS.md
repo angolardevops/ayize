@@ -363,6 +363,7 @@ Funções nativas, I/O e formatos:
 | `E0630` | um `infer` sobre um modelo que tem `predict` e `generate`: não se sabe qual chamar | chama o método, ou declara o tipo do modelo: `m: Predictor` ou `m: Generator` |
 | `E0631` | o `train`, o `predict`, o `generate` ou o `embed` de um modelo devolveu um `Err` sem código | a mensagem é a do modelo; para tratar o erro, chama o método ou usa `task.guard` |
 | `E0632` | um modelo não faz o que o contrato dele promete, numa verificação do `ayize test --model` | a mensagem diz o que se esperava e o que veio; se for o `ModelCase` a estar incompleto, diz que campo falta |
+| `E0640` | um resultado ou um literal que não cabe num `decimal` (28 algarismos) sem arredondar | escolhe onde arredondar: `x.mul(y, dp: 10)`, `x.div(y, dp: 10)`, `x.pow(n, dp: 10)`; ou escreve menos algarismos |
 | `E0600`–`E0606` | erros de imagem PPM (cabeçalho/dimensões/maxval/dados truncados) | usa um P6 binário de 8 bits válido |
 | `E0590`–`E0599` | erros de compilação de regex (carácter inesperado, `(`/`[` desequilibrado, `\` final, backreferences não suportadas, …) | corrige o padrão |
 | `E0588` | regex: o orçamento de passos esgotou-se (um padrão que volta a percorrer o texto vezes sem conta) | simplifica o padrão, ou aplica-o a textos mais curtos |
@@ -552,7 +553,7 @@ fn main() {
 
 ```console
 $ ayize lint divzero.az
-divzero.az: [W0010] warning: division by zero (fails at runtime if the dividend is an integer)
+divzero.az: [W0010] warning: division by zero (fails at runtime unless the dividend is a float)
 ```
 
 `W0011` — condição constante: `if true`/`if false` (ramo redundante) e `while false`

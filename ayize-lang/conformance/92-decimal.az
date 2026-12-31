@@ -1,0 +1,101 @@
+// `decimal` (AEP-0074): contas exactas em base 10. O literal lê-se do texto, a escala conserva-se, e nada se
+// arredonda sem se pedir. O que não cabe em 28 algarismos é E0640; com um `float`, E0510.
+import data
+import task
+
+struct Item { name: string, price: decimal, qty: int }
+
+fn erro(f) {
+    return match task.guard(f) {
+        Ok(v) => "Ok(${v})"
+        Err(e) => str(e).split("\n")[0]
+    }
+}
+
+fn vat(x: decimal, rate: decimal) -> decimal {
+    return x.mul(rate, dp: 2, mode: "half_up")
+}
+
+fn total(items: list<Item>) -> decimal {
+    let mut t: decimal = 0
+    for i in items {
+        t += i.price * i.qty
+    }
+    return t
+}
+
+fn parse(text: string) -> Result<decimal, string> {
+    if text == "free" { return Ok(0.00) }
+    return Ok(text.to_decimal()?)
+}
+
+// Sem tipos: o literal só sabe a correr que o outro lado é um `decimal`.
+fn tenth(x) { return x * 0.1 }
+fn times(x, y) { return x * y }
+fn has(xs, x) { return x in xs }
+
+fn main() {
+    print("-- literais e escala")
+    let a: decimal = 1.10
+    let tiny: decimal = 0.1234567890123456789012345678
+    print(a, -a, a.scale(), tiny, 1_000.50 + a)
+    print(a == 1.1, a != 1, a < 1.2, a >= 1.10, 2 > a)
+
+    print("-- contas")
+    let sum: decimal = 0.1 + 0.2
+    print(sum, sum == 0.3, 0.1 + 0.2 == 0.3)
+    print(a + 1, a - 0.10, a * 3, a * a, a % 1, -a % 0.3)
+    print(10.to_decimal() / 4, 6.00.to_decimal(dp: 2)? / 2, a / 3)
+
+    print("-- parâmetros, campos e listas")
+    let items = [Item { name: "pen", price: 0.10, qty: 3 }, Item { name: "book", price: 19.99, qty: 2 }]
+    print(total(items), vat(total(items), 0.14))
+    let xs: list<decimal> = [0.1, 0.2, 0.3, 1]
+    print(xs, xs.sum(), xs.mean(), xs.min(), xs.max(), xs.sort_desc())
+    print(xs.contains(0.2), xs.index_of(0.3), 0.2 in xs, a in [1.1, 2.5])
+    print(xs.map(fn(x) => x * 0.14), xs.filter(fn(x) => x > 0.15))
+    print(xs.map(fn(x) => x.mul(0.25, dp: 2)), xs.reduce(fn(acc, x) => acc + x, 0))
+    print(tenth(a), tenth(1.10))
+
+    print("-- arredondar")
+    for mode in ["half_even", "half_up", "half_down", "up", "down", "ceil", "floor"] {
+        let d: decimal = 2.5
+        print(mode, d.round(dp: 0, mode: mode), (-d).round(dp: 0, mode: mode))
+    }
+    print(a.round(dp: 1), a.round(4), a.div(3, dp: 4), a.pow(10, dp: 6), a.trunc())
+    print((-a).abs(), (-a).sign(), (a - a).sign())
+
+    print("-- converter")
+    print("12.50".to_decimal(), " 7 ".to_decimal(), "1,5".to_decimal(), "0.12345678901234567890123456789".to_decimal())
+    print(0.1.to_decimal(dp: 20), 2.675.to_decimal(dp: 2), u8(200).to_decimal())
+    print(a.to_float() + 0.5, a.to_int(), a.trunc().to_int())
+    print(parse("free"), parse("3.20"), parse("x"))
+    print("${a}", str(a), reflect(a).name)
+
+    print("-- igualdade noutros valores")
+    print(set{a, 1.1.to_decimal(dp: 1)?, 2}.len(), [a] == [1.1.to_decimal(dp: 1)?], (a, 1) == (a, 1))
+    match a.trunc() {
+        1 => print("one")
+        _ => print("other")
+    }
+    let c = chan(1)
+    c <- a
+    print(<-c)
+
+    print("-- erros")
+    print(erro(fn() => a / 0))
+    print(erro(fn() => a % 0))
+    print(erro(fn() => times(tiny, tiny)))
+    print(erro(fn() => times(a, a.to_float())))
+    print(erro(fn() => times(a, "x")))
+    print(erro(fn() => has(xs, 0.1)))
+    print(erro(fn() => a.round(dp: 29)))
+    print(erro(fn() => a.round(dp: 2, mode: "bankers")))
+    print(erro(fn() => a.pow(-1, dp: 2)))
+    print(erro(fn() => [a, a.to_float()].sum()))
+
+    // Um `decimal` ainda não cabe num `Frame`: é um erro, e nunca um nulo.
+    print(erro(fn() => data.from_cols({"a": [a]})))
+    print(erro(fn() => data.from_rows([{"a": a}])))
+    print(erro(fn() => data.column([a])))
+}

@@ -14,6 +14,7 @@ pub mod bytes;
 pub mod conc;
 pub(crate) mod ds;
 mod crypto;
+pub(crate) mod decimal;
 pub mod env;
 pub mod gc;
 pub mod bench;
@@ -643,7 +644,7 @@ pub(crate) fn define_program_into(
         use ayize_parser::ast::Expr;
         let v = match &c.value {
             Expr::Int(n) => Value::Int(*n),
-            Expr::Float(x) => Value::Float(*x),
+            Expr::Float(x) => Value::Float(x.value),
             Expr::Bool(b) => Value::Bool(*b),
             Expr::Str(s) => Value::Str(Rc::new(s.clone())),
             _ => continue,
@@ -1056,7 +1057,7 @@ fn load_user_module(
     for c in prog.consts.iter().filter(|c| !c.name.starts_with('_')) {
         let v = match &c.value {
             Expr::Int(n) => Value::Int(*n),
-            Expr::Float(x) => Value::Float(*x),
+            Expr::Float(x) => Value::Float(x.value),
             Expr::Bool(b) => Value::Bool(*b),
             Expr::Str(s) => Value::Str(Rc::new(s.clone())),
             _ => continue,

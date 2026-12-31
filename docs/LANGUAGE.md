@@ -68,6 +68,7 @@ fn main() {
 | `float` | `3.14`, `0.001` | vírgula flutuante de 64 bits |
 | `i8` `i16` `i32`, `u8` `u16` `u32` `u64` | `let x: u8 = 200` | inteiros de tamanho fixo, também verificados |
 | `f32` | `let p: f32 = 0.5` | vírgula flutuante de 32 bits |
+| `decimal` | `let p: decimal = 19.90` | número exacto de base 10, com 28 algarismos |
 | `bool` | `true`, `false` | |
 | `string` | `"olá"` | suporta interpolação `${...}` e escapes `\n \t \" \\` |
 | `nil` | `nil` | valor de um opcional ausente (`?T`); só se usa via `if let` |
@@ -100,6 +101,23 @@ print(a.rotate_left(1), a.count_ones(), a.leading_zeros(), a.trailing_zeros())  
 
 Os extremos de um intervalo e quase toda a stdlib pedem `int` ou `float`: converte com `int(n)` ou
 `float(x)`. O backend nativo ainda não compila estes tipos ([AEP-0043](aep/AEP-0043.md), F5).
+
+### Números exactos: `decimal`
+
+Para dinheiro e outras contas que têm de bater certo ([AEP-0074](aep/AEP-0074.md)). O literal lê-se do texto,
+sem passar por `float`:
+
+```ayize
+let price: decimal = 19.90
+print(price * 3)                                  // 59.70
+print(price.mul(0.14, dp: 2, mode: "half_up"))    // 2.79
+print("19.90".to_decimal()?)                      // 19.90
+```
+
+`+`, `-` e `*` são exactos, ou dão o erro `E0640` se o resultado não couber em 28 algarismos. `/` arredonda
+(`half_even`) à última casa que cabe; `mul`, `div`, `pow` e `round` arredondam onde se pedir, com `dp:`. Mistura-se
+com inteiros; com um `float` é o erro `E0510`, até no `==`. Ainda não entra em JSON, SQL, CSV ou `Frame`, nem
+compila para nativo.
 
 ## Variáveis
 

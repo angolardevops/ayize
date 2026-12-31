@@ -2750,7 +2750,7 @@ fn coerce(ctx: &mut Ctx, v: MVal, want: &Ty) -> MVal {
 fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
     match e {
         Expr::Int(n) => ctx.b.emit(MInst::ConstInt(*n), Ty::I64),
-        Expr::Float(x) => ctx.b.emit(MInst::ConstFloat(*x), Ty::F64),
+        Expr::Float(x) => ctx.b.emit(MInst::ConstFloat(x.value), Ty::F64),
         Expr::Bool(b) => ctx.b.emit(MInst::ConstBool(*b), Ty::Bool),
         Expr::Ident(name, _) => match ctx.lookup(name) {
             Some((l, ty)) => {

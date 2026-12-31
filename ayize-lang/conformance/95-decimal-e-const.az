@@ -1,0 +1,11 @@
+// Uma `const` chega a um `decimal` como está escrita, e uma conta exacta também (AEP-0074 com o AEP-0056).
+const IVA = 0.14
+const NEG = -0.1
+const MEIO = 0.25 + 0.5
+
+fn main() {
+    let a: decimal = IVA
+    let b: decimal = NEG
+    let c: decimal = MEIO
+    print(a, b, c, a + 0.1)
+}

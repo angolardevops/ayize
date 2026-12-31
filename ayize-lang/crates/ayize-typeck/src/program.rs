@@ -471,7 +471,9 @@ fn check_return(e: Option<&Expr>, ret: Option<&Ty>, env: &TypeEnv, inf: &mut Inf
                     "Err" => Some(err.as_ref()),
                     _ => None,
                 };
-                if let Some(decl) = decl.filter(|_| env.fn_sig(c).is_none() && env.is_known_expr(v)) {
+                if let Some(decl) = decl.filter(|t| c.as_str() == "Ok" && env.fn_sig(c).is_none() && crate::check::has_decimal(t)) {
+                    inf.fits(decl, v, env)?;
+                } else if let Some(decl) = decl.filter(|_| env.fn_sig(c).is_none() && env.is_known_expr(v)) {
                     if let Ok(t) = inf.check_expr(v, env) {
                         let t = inf.zonk(&t);
                         if propagable(&t, env)
@@ -832,7 +834,7 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
                 }
                 if let (Some(t), Some(decl)) = (found, scope.mut_type(name)) {
                     let fits = Infer::new().fits(decl, value, &scope);
-                    if let Err(e @ TypeError::Coded { code: "E0521", .. }) = fits {
+                    if let Err(e @ TypeError::Coded { code: "E0521" | "E0640", .. }) = fits {
                         record(Err(e), sp, out);
                     } else if fits.is_err()
                         && scope.is_known_expr(value)
@@ -858,7 +860,7 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
                 match inf.field_ty(&t, field, &scope) {
                     Ok(Some(decl)) => {
                         let r = inf.fits(&decl, value, &scope);
-                        if let Err(e @ TypeError::Coded { code: "E0521", .. }) = r {
+                        if let Err(e @ TypeError::Coded { code: "E0521" | "E0640", .. }) = r {
                             record(Err(e), sp, out);
                         } else if let Err(TypeError::Mismatch { expected, found }) = r {
                             out.push(TypeDiag {
@@ -884,7 +886,7 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
                 if let Ty::List(elem) | Ty::Dict(_, elem) = &t {
                     let r = Infer::new().store(base, elem, value, &scope, "index assignment");
                     // Os outros erros de `value` já saíram acima.
-                    if let Err(e @ (TypeError::Annotated { .. } | TypeError::Coded { code: "E0521", .. })) = r {
+                    if let Err(e @ (TypeError::Annotated { .. } | TypeError::Coded { code: "E0521" | "E0640", .. })) = r {
                         if !out.last().is_some_and(|d| d.span == span_of(sp)) {
                             record(Err(e), sp, out);
                         }
@@ -893,7 +895,7 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
             }
             Stmt::CompoundAssign { target, op, value } => {
                 let t = check_typed(target, sp, &scope, ctx, out);
-                if matches!(t, Ty::Num(_)) {
+                if matches!(t, Ty::Num(_) | Ty::Decimal) {
                     let sum = Expr::Binary { op: op.clone(), left: Box::new(target.clone()), right: Box::new(value.clone()) };
                     check_one(&sum, sp, &scope, ctx, out);
                 } else {

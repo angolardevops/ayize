@@ -117,6 +117,7 @@ define_codes! {
     (E0630, "`infer` on a model that has both `predict` and `generate`"),
     (E0632, "a model does not do what its contract promises (`ayize test --model`)"),
     (E0631, "a model's `train`, `predict`, `generate` or `embed` returned an `Err`"),
+    (E0640, "a decimal result does not fit in 28 digits without rounding"),
     (E0590, "regex: unexpected character"),
     (E0591, "regex: unbalanced `(`"),
     (E0592, "regex: trailing `\\`"),

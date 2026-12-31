@@ -126,13 +126,13 @@ fn literal(e: &Expr) -> Option<Value> {
     Some(match e {
         Expr::Int(n) => Value::Int(*n),
         Expr::Big(n) => Value::Num(NumKind::U64, *n),
-        Expr::Float(f) => Value::Float(*f),
+        Expr::Float(f) => Value::Float(f.value),
         Expr::Bool(b) => Value::Bool(*b),
         Expr::Nil => Value::Nil,
         Expr::Str(s) => Value::Str(Rc::new(s.clone())),
         Expr::Unary { op: UnOp::Neg, expr } => match expr.as_ref() {
             Expr::Int(n) => Value::Int(n.checked_neg()?),
-            Expr::Float(f) => Value::Float(-f),
+            Expr::Float(f) => Value::Float(-f.value),
             _ => return None,
         },
         _ => return None,
@@ -463,22 +463,28 @@ impl Gen {
             Expr::Field { base, name } => self.field_ty(self.ty(base)?, name),
             Expr::Unary { op: UnOp::Neg | UnOp::BitNot, expr } => self.ty(expr),
             Expr::Binary { op: BinOp::Shl | BinOp::Shr | BinOp::Pow, left, .. } => self.ty(left),
-            Expr::Binary { op, left, right } if keeps_type(op) => {
-                let sum = |c: &Check| matches!(c, Check::Num(_)) || *op == BinOp::Add && matches!(c, Check::ListOf(_));
-                self.ty(left).filter(sum).or_else(|| self.ty(right).filter(sum))
-            }
+            Expr::Binary { op, left, right } if keeps_type(op) => match (self.kind(left), self.kind(right)) {
+                // Um inteiro de qualquer tipo com um `decimal` dá um `decimal`.
+                (Some(Check::Decimal), _) | (_, Some(Check::Decimal)) => Some(Check::Decimal),
+                (None, None) if *op == BinOp::Add => {
+                    let list = |c: &Check| matches!(c, Check::ListOf(_));
+                    self.ty(left).filter(list).or_else(|| self.ty(right).filter(list))
+                }
+                (l, r) => l.or(r),
+            },
             Expr::StructLit { name, .. } => Some(self.struct_ty(name)),
             Expr::Call { callee, .. } => self.call_ty(callee),
+            Expr::Try { expr } => match self.ty(expr)? {
+                Check::ResultOf(c) => Some(*c),
+                _ => None,
+            },
             _ => None,
         }
     }
 
-    /// O tipo de `e`, se for um número de tamanho fixo.
-    fn kind(&self, e: &Expr) -> Option<NumKind> {
-        match self.ty(e) {
-            Some(Check::Num(k)) => Some(k),
-            _ => None,
-        }
+    /// O tipo de `e`, se for um número de tamanho fixo ou um `decimal`.
+    fn kind(&self, e: &Expr) -> Option<Check> {
+        self.ty(e).filter(|c| matches!(c, Check::Num(_) | Check::Decimal))
     }
 
     fn struct_ty(&self, name: &str) -> Check {
@@ -511,6 +517,9 @@ impl Gen {
                 // Um inteiro do mesmo tipo, menos nos que dão bytes ou uma contagem (os sem argumentos).
                 return if params.is_empty() { None } else { self.ty(base) };
             }
+            if crate::decimal::returns_decimal(name) && matches!(self.ty(base), Some(Check::Decimal)) {
+                return Some(Check::Decimal);
+            }
             if matches!(name.as_str(), "wrapping" | "from_be" | "from_le") {
                 return num::converts_to(&self.target(base)?.0);
             }
@@ -542,6 +551,21 @@ impl Gen {
                 let of = |i: usize| params.get(i).filter(|p| **p == IntArg::T).map(|_| c.clone());
                 return (0..args.len()).map(of).collect();
             }
+            match self.ty(base) {
+                // `x.mul(0.14, dp: 2)`: só o primeiro é um valor.
+                Some(c @ Check::Decimal) if matches!(name.as_str(), "mul" | "div") => {
+                    let value = |(i, a): (usize, &CallArg)| match a {
+                        CallArg::Positional(_) => i == 0,
+                        CallArg::Named(n, _) => n == "other",
+                    };
+                    return args.iter().enumerate().map(|a| value(a).then(|| c.clone())).collect();
+                }
+                // Um `decimal` nunca é igual a um `float`: sem isto, `xs.contains(0.1)` seria sempre falso.
+                Some(Check::ListOf(c)) if args.len() == 1 && matches!(name.as_str(), "contains" | "index_of" | "count") => {
+                    return vec![Some(*c).filter(crate::decimal::wanted)];
+                }
+                _ => {}
+            }
         }
         let Some((Value::Closure(f), method)) = self.target(callee) else { return none() };
         let Some(sig) = &f.sig else { return none() };
@@ -564,7 +588,10 @@ impl Gen {
         if !untyped(e) {
             return None;
         }
-        num::literal(&v, self.kind(other)?)?.ok()
+        match self.kind(other)? {
+            Check::Num(k) => num::literal(&v, k)?.ok(),
+            _ => Some(crate::decimal::value(crate::decimal::exact(e)?.ok()?)),
+        }
     }
 
     /// Os lados da próxima instrução que são literais, para ela os adaptar se for preciso.
@@ -572,6 +599,14 @@ impl Gen {
         let sides = u8::from(left.is_some_and(untyped)) | u8::from(untyped(right)) << 1;
         if sides == 1 || sides == 2 {
             self.c.lits.push((self.here(), sides));
+            self.exact(0, if sides == 1 { left } else { Some(right) });
+        }
+    }
+
+    /// Guarda o que o literal `e` da próxima instrução vale num `decimal`, que o `float` dele já não diz.
+    fn exact(&mut self, slot: usize, e: Option<&Expr>) {
+        if let Some(r) = e.filter(|e| !matches!(e, Expr::Int(_))).and_then(crate::decimal::exact) {
+            self.c.exacts.push((self.here(), slot, r.map(crate::decimal::value)));
         }
     }
 
@@ -669,9 +704,9 @@ impl Gen {
         // `x == 300` com um `u8` é falso, e não um erro: decide-se a correr.
         let equality = matches!(op, BinOp::Eq | BinOp::Ne);
         if untyped(e) && !count && (!equality || self.adapted(e, other).is_some()) {
-            if let Some(k) = self.kind(other) {
+            if let Some(want) = self.kind(other) {
                 let t = self.temp()?;
-                self.fill_as(e, t, Some(&Check::Num(k)))?;
+                self.fill_as(e, t, Some(&want))?;
                 return Ok(t);
             }
         }
@@ -701,9 +736,18 @@ impl Gen {
         Ok(t)
     }
 
-    /// Avalia uma conta onde se espera um `k`, se houver literais nela. Devolve se o fez.
-    fn number(&mut self, e: &Expr, k: NumKind, d: u16) -> R<bool> {
-        if let Some(v) = literal(e).filter(|_| untyped(e)) {
+    /// Avalia uma conta onde se espera um `want` (um número), se houver literais nela. Devolve se o fez.
+    fn number(&mut self, e: &Expr, want: &Check, d: u16) -> R<bool> {
+        // Uma conta só com literais faz-se já, em base 10.
+        if let Some(r) = crate::decimal::exact(e).filter(|_| matches!(want, Check::Decimal)) {
+            match r {
+                Ok(v) => self.load(crate::decimal::value(v), d)?,
+                Err((code, m)) => self.fail(code, m)?,
+            }
+            return Ok(true);
+        }
+        let kind = if let Check::Num(k) = want { Some(*k) } else { None };
+        if let (Some(v), Some(k)) = (literal(e).filter(|_| untyped(e)), kind) {
             match num::literal(&v, k) {
                 Some(Ok(v)) => self.load(v, d)?,
                 Some(Err(_)) => {
@@ -718,20 +762,19 @@ impl Gen {
         if !adapts(e) {
             return Ok(false);
         }
-        let want = Check::Num(k);
         match e {
             Expr::Unary { op: op @ (UnOp::Neg | UnOp::BitNot), expr } => {
                 let a = self.temp()?;
-                self.fill_as(expr, a, Some(&want))?;
+                self.fill_as(expr, a, Some(want))?;
                 self.soil(a);
                 self.emit(if *op == UnOp::Neg { I::Unary { neg: true, d, a } } else { I::BitNot { d, a } })?;
             }
             Expr::Binary { op, left, right } if keeps_type(op) => {
-                let count = matches!(op, BinOp::Shl | BinOp::Shr) || *op == BinOp::Pow && k.is_int();
+                let count = matches!(op, BinOp::Shl | BinOp::Shr) || *op == BinOp::Pow && kind.is_none_or(NumKind::is_int);
                 let a = self.temp()?;
-                self.fill_as(left, a, Some(&want))?;
+                self.fill_as(left, a, Some(want))?;
                 let b = self.temp()?;
-                self.fill_as(right, b, (!count).then_some(&want))?;
+                self.fill_as(right, b, (!count).then_some(want))?;
                 self.soil(a);
                 self.soil(b);
                 self.emit(Self::arith_rr(op, d, a, b))?;
@@ -775,8 +818,8 @@ impl Gen {
         while let Some(Check::Optional(c)) = want {
             want = Some(*c);
         }
-        if let Some(Check::Num(k)) = want {
-            if self.number(e, k, d)? {
+        if let Some(c) = want.as_ref().filter(|c| matches!(c, Check::Num(_) | Check::Decimal)) {
+            if self.number(e, c, d)? {
                 return Ok(());
             }
         }
@@ -788,7 +831,7 @@ impl Gen {
             Expr::Big(n) => return self.load(Value::Num(NumKind::U64, *n), d),
             Expr::Spelled(_, e) => return self.value(e, d),
             Expr::Int(n) => return self.load(Value::Int(*n), d),
-            Expr::Float(f) => return self.load(Value::Float(*f), d),
+            Expr::Float(f) => return self.load(Value::Float(f.value), d),
             Expr::Bool(b) => return self.load(Value::Bool(*b), d),
             Expr::Nil => return self.load(Value::Nil, d),
             Expr::Str(s) => return self.load(Value::Str(Rc::new(s.clone())), d),
@@ -822,8 +865,23 @@ impl Gen {
             }
             Expr::Binary { op: BinOp::Pipe, left, right } => return self.pipe(left, right, d, false),
             Expr::Binary { op: BinOp::In, left, right } => {
-                let a = self.reg(right, &[left])?;
-                let b = self.reg(left, &[])?;
+                // Um `decimal` nunca é igual a um `float`: um literal, de um lado ou do outro, tem de ser um `decimal`.
+                let group = matches!(self.ty(left), Some(Check::Decimal)).then(|| match **right {
+                    Expr::List(_) => Some(Check::ListOf(Box::new(Check::Decimal))),
+                    Expr::SetLit(_) => Some(Check::SetOf(Box::new(Check::Decimal))),
+                    _ => None,
+                });
+                let decimal = |c: &Check| matches!(c, Check::Decimal);
+                let item = match (self.ty(right), right.as_ref()) {
+                    (Some(Check::ListOf(c) | Check::SetOf(c)), _) => Some(*c).filter(decimal),
+                    (_, Expr::List(xs) | Expr::SetLit(xs)) => xs.iter().find_map(|x| self.kind(x).filter(decimal)),
+                    _ => None,
+                };
+                let a = match group.flatten() {
+                    Some(c) => self.reg_as(right, Some(&c))?,
+                    None => self.reg(right, &[left])?,
+                };
+                let b = self.reg_as(left, item.as_ref())?;
                 I::Contains { d, a, b }
             }
             Expr::Binary { op: op @ (BinOp::And | BinOp::Or), left, right } => {
@@ -1001,7 +1059,15 @@ impl Gen {
                     I::Try { d, a }
                 }
             }
-            Expr::Call { callee, args } => return self.call(callee, args, d, false),
+            Expr::Call { callee, args } => match (&want, callee.as_ref(), args.as_slice()) {
+                // `return Ok(0.10)`, onde se quer um `Result<decimal, E>`.
+                (Some(Check::ResultOf(c)), Expr::Ident(n, _), [CallArg::Positional(_)]) if n.as_str() == "Ok" && self.home(*n).is_none() => {
+                    let a = self.next;
+                    let n_args = self.args(args, &[Some((**c).clone())])?;
+                    I::CallName { n: n_args, d, a, k: self.name(*n)? }
+                }
+                _ => return self.call(callee, args, d, false),
+            },
             Expr::MakeChan(None) => I::MakeChan { cap: false, d, a: 0 },
             Expr::MakeChan(Some(e)) => {
                 let a = self.reg(e, &[])?;
@@ -1179,6 +1245,13 @@ impl Gen {
         match e {
             Expr::If { cond, then_block, else_block } => self.if_value(cond, then_block, else_block.as_ref(), to)?,
             Expr::Match { scrutinee, arms } => self.matches(scrutinee, arms, Some(to))?,
+            // `return Ok(0.10)`, onde se quer um `Result<decimal, E>`: o literal precisa do tipo, e o `Ok` não é uma
+            // chamada em cauda que se poupe.
+            Expr::Call { callee, .. }
+                if matches!(to.want, Some(Check::ResultOf(_))) && matches!(callee.as_ref(), Expr::Ident(n, _) if n.as_str() == "Ok") =>
+            {
+                self.fill_as(e, to.d, to.want)?
+            }
             Expr::Call { callee, args } if to.tail && self.guard == 0 => self.call(callee, args, to.d, true)?,
             Expr::Binary { op: BinOp::Pipe, left, right } if to.tail && self.guard == 0 => self.pipe(left, right, to.d, true)?,
             e => self.fill_as(e, to.d, to.want)?,
@@ -1267,6 +1340,11 @@ impl Gen {
 
     /// Os argumentos da próxima chamada que são literais: se a função pedir outro tipo de número, tomam-no.
     fn mark_args(&mut self, args: &[CallArg], skip: usize) {
+        // Os posicionais ficam à frente dos nomeados, pela ordem em que estão.
+        let positional = args.iter().filter(|a| matches!(a, CallArg::Positional(_)));
+        for (i, a) in positional.enumerate() {
+            self.exact(i + skip, Some(a.expr()));
+        }
         if args.len() > 64 || args.iter().any(|a| matches!(a, CallArg::Named(..))) {
             return;
         }
@@ -1832,6 +1910,7 @@ impl Gen {
                     let k = self.name(*name)?;
                     if untyped(value) {
                         self.c.lits.push((self.here(), 1));
+                        self.exact(0, Some(value));
                     }
                     self.emit(I::SetName { a, k })?;
                 }
@@ -2296,6 +2375,9 @@ impl Gen {
 
 /// O literal `e` onde se espera um `want`. `None` se não é um literal, ou se não cabe.
 fn literal_as(e: &Expr, want: Option<&Check>) -> Option<Value> {
+    if want.is_some_and(crate::decimal::wanted) && !matches!(e, Expr::Nil) {
+        return crate::decimal::exact(e)?.ok().map(crate::decimal::value);
+    }
     let v = literal(e)?;
     match want.filter(|_| untyped(e)).and_then(|c| num::adapt(&v, c)) {
         Some(r) => r.ok(),

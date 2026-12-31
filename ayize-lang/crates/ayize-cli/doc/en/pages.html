@@ -179,7 +179,7 @@
 <p>Do <a href="#a-erros">lesson 9</a>, on errors, and <a href="#a-tarefas">lesson 10</a>, on tasks. They are where Ayize differs most from Python and JavaScript. Then the <a href="#vars">guide</a> covers each topic in depth.</p>
 </section>
 
-<section class="page" id="m-lista" data-src="1a262ab119054b7a">
+<section class="page" id="m-lista" data-src="d0e018b1eac5d5e1">
 <p class="eyebrow">Library · built-in types</p>
 <h1>List methods</h1>
 <p class="lead">A list is a contiguous block of values: reaching a position is immediate, making room in the middle means moving the rest.</p>
@@ -249,7 +249,7 @@
   <tr id="m-lista-sum"><td><code>sum()</code></td><td>number</td><td>O(n)</td><td><code>int</code> if all are; an empty list gives <code>0</code>; overflow is <code>E0521</code></td></tr>
   <tr id="m-lista-min"><td><code>min()</code></td><td>number or <code>nil</code></td><td>O(n)</td><td>an empty list gives <code>nil</code></td></tr>
   <tr id="m-lista-max"><td><code>max()</code></td><td>number or <code>nil</code></td><td>O(n)</td><td>an empty list gives <code>nil</code></td></tr>
-  <tr id="m-lista-mean"><td><code>mean()</code></td><td><code>float</code> or <code>nil</code></td><td>O(n)</td><td>the average; an empty list gives <code>nil</code></td></tr>
+  <tr id="m-lista-mean"><td><code>mean()</code></td><td><code>float</code> or <code>nil</code></td><td>O(n)</td><td>the average; an empty list gives <code>nil</code>, and one of <code>decimal</code> gives a <code>decimal</code></td></tr>
 </table>
 <pre data-n="7"></pre>
 <pre data-n="8"></pre>
@@ -260,7 +260,7 @@
 <ul><li>To ask many times "have I seen this?", a <a href="#m-conjunto">set</a> answers in O(1); <code>contains</code> walks the list.</li><li>To take from the front, <a href="#deque"><code>deque</code></a> avoids moving everything each time.</li><li>To chain steps over a lot of data without creating lists in between, use <a href="#iter"><code>iter</code></a>.</li><li>For arithmetic over many numbers, use a tensor from <a href="#linalg"><code>linalg</code></a>.</li></ul>
 </section>
 
-<section class="page" id="m-string" data-src="f3bc5f52d2cf5506">
+<section class="page" id="m-string" data-src="69c92dc44049f184">
 <p class="eyebrow">Library · built-in types</p>
 <h1>String methods</h1>
 <p class="lead">A string is Unicode text stored as UTF-8 and never changes: each method returns a new one.</p>
@@ -307,6 +307,7 @@
   <tr id="m-string-chars"><td><code>chars()</code></td><td>list</td><td>O(n)</td><td>one string per character</td></tr>
   <tr id="m-string-to_int"><td><code>to_int()</code></td><td><code>Result</code></td><td>O(n)</td><td>ignores spaces at the ends; text that is not an integer gives <code>Err</code></td></tr>
   <tr id="m-string-to_float"><td><code>to_float()</code></td><td><code>Result</code></td><td>O(n)</td><td>the same, for decimals</td></tr>
+  <tr id="m-string-to_decimal"><td><code>to_decimal()</code></td><td><code>Result</code></td><td>O(n)</td><td>the same, for a <a href="#m-decimal"><code>decimal</code></a>, without losing digits</td></tr>
   <tr id="m-string-to_bytes"><td><code>to_bytes()</code></td><td><code>bytes</code></td><td>O(n)</td><td>the UTF-8 bytes, compact</td></tr>
   <tr id="m-string-bytes"><td><code>bytes()</code></td><td>list of <code>int</code></td><td>O(n)</td><td>the same bytes in a list; for a lot of data, prefer <code>to_bytes</code></td></tr>
 </table>
@@ -378,6 +379,46 @@
 <p><code>union</code>, <code>inter</code> and <code>diff</code> ask for another set:</p>
 <pre data-n="3"></pre>
 <pre data-n="4"></pre>
+</section>
+<section class="page" id="m-decimal" data-src="175d9702fd3fd6f9">
+<p class="eyebrow">Library · built-in types</p>
+<h1>Decimal methods</h1>
+<p class="lead">A <code>decimal</code> does exact calculations in base 10. The methods say where to round, and take values in and out of the type.</p>
+<p class="see"><a href="#types-decimal">The concept behind it</a> <a href="#types-tamanho-fixo">Fixed-size numbers</a> <a href="#math">math</a></p>
+<p>Calculations with <code>+ - * / %</code> and comparisons are in <a href="#types-decimal">Types</a>. In <code>mul</code> and <code>div</code>, <code>x</code> is a <code>decimal</code>, an integer or a literal. <code>dp</code> is the number of decimal places.</p>
+<table>
+  <tr><th>Method</th><th>Returns</th><th>Behaviour</th></tr>
+  <tr id="m-decimal-round"><td><code>round(dp, mode?)</code></td><td><code>decimal</code></td><td>with <code>dp</code> decimal places, from 0 to 28; pads with zeros</td></tr>
+  <tr id="m-decimal-mul"><td><code>mul(x, dp, mode?)</code></td><td><code>decimal</code></td><td>the exact product, rounded only once</td></tr>
+  <tr id="m-decimal-div"><td><code>div(x, dp, mode?)</code></td><td><code>decimal</code></td><td>the exact quotient, rounded only once; by zero it is <code>E0501</code></td></tr>
+  <tr id="m-decimal-pow"><td><code>pow(n, dp, mode?)</code></td><td><code>decimal</code></td><td>integer power, rounded only once; a negative <code>n</code> is <code>E0512</code></td></tr>
+  <tr id="m-decimal-abs"><td><code>abs()</code></td><td><code>decimal</code></td><td>without the sign</td></tr>
+  <tr id="m-decimal-sign"><td><code>sign()</code></td><td><code>int</code></td><td><code>-1</code>, <code>0</code> or <code>1</code></td></tr>
+  <tr id="m-decimal-trunc"><td><code>trunc()</code></td><td><code>decimal</code></td><td>the integer part only</td></tr>
+  <tr id="m-decimal-scale"><td><code>scale()</code></td><td><code>int</code></td><td>how many decimal places it is written with</td></tr>
+  <tr id="m-decimal-to_float"><td><code>to_float()</code></td><td><code>float</code></td><td>the nearest <code>float</code>; may lose digits</td></tr>
+  <tr id="m-decimal-to_int"><td><code>to_int()</code></td><td><code>Result</code></td><td><code>Err</code> if there is a fractional part or it does not fit in <code>int</code></td></tr>
+</table>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<h2 id="m-decimal-modos">Rounding modes</h2>
+<p>Without <code>mode</code>, it is <code>"half_even"</code>: a value exactly halfway goes to the even digit, so that the errors do not always pile up in the same direction. Many invoices ask for <code>"half_up"</code>, which moves away from zero. <code>"up"</code> and <code>"down"</code> move away from and towards zero; <code>"ceil"</code> and <code>"floor"</code> go up and down.</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<h2 id="m-decimal-converter">Converting to decimal</h2>
+<table>
+  <tr><th>From</th><th>Write</th><th>Returns</th></tr>
+  <tr><td>text</td><td><code>s.to_decimal()</code></td><td><code>Result</code>; accepts only digits, a sign and a point</td></tr>
+  <tr><td><code>float</code></td><td><code>x.to_decimal(dp: 2)</code></td><td><code>Result</code>; <code>Err</code> for <code>NaN</code>, infinity or a number that is too large</td></tr>
+  <tr><td>integer</td><td><code>n.to_decimal()</code></td><td><code>decimal</code>; it always fits</td></tr>
+</table>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<h2 id="m-decimal-erro-comum">Common mistake: a result that does not fit</h2>
+<p>The product has as many places as the two factors together. If it goes past 28 digits, it is an error, because rounding is your decision:</p>
+<pre data-n="7"></pre>
+<pre data-n="8"></pre>
+<p>Say where to round: <code>x.mul(x, dp: 10)</code>.</p>
 </section>
 <section class="page" id="aprender" data-src="7187cb3fc32b0895">
 <p class="eyebrow">Learn</p>
@@ -1052,7 +1093,7 @@ optional (<code>const RATE: float = 1</code> stores <code>1.0</code>).</p>
 </ul>
 </section>
 
-<section class="page" id="types" data-src="608abc5d464aefce">
+<section class="page" id="types" data-src="940395f8829b1f85">
 <p class="eyebrow">Language</p>
 <h1>Types</h1>
 <p class="lead">Ayize has a small set of types; everything else is built from these.</p>
@@ -1065,6 +1106,7 @@ optional (<code>const RATE: float = 1</code> stores <code>1.0</code>).</p>
 <tr><td><code>u8</code> <code>u16</code> <code>u32</code> <code>u64</code></td><td><code>u8(200)</code></td><td>unsigned integers, from 8 to 64 bits (see <a href="#types-tamanho-fixo">fixed-size numbers</a>)</td></tr>
 <tr><td><code>float</code></td><td><code>3.14</code> · <code>2e-4</code> · <code>1.5E+10</code></td><td>64-bit floating point (scientific notation included)</td></tr>
 <tr><td><code>f32</code></td><td><code>let p: f32 = 0.5</code></td><td>32-bit floating point</td></tr>
+<tr><td><code>decimal</code></td><td><code>let p: decimal = 19.90</code></td><td>exact number in base 10, with 28 digits (see <a href="#types-decimal">exact numbers</a>)</td></tr>
 <tr><td><code>bool</code></td><td><code>true</code>, <code>false</code></td><td> </td></tr>
 <tr><td><code>string</code></td><td><code>"hello"</code></td><td>interpolation <code>${...}</code> and escapes <code>\n \t \" \\</code>; <code>s[i]</code> is O(1); <code>s.repeat(n)</code> above 1 GiB is <code>E0559</code></td></tr>
 <tr><td>list</td><td><code>[1, 2, 3]</code></td><td>can be indexed and iterated; may mix types, except where an annotation such as <code>[int]</code> fixes them; <code>sort()</code> is a total order (<code>NaN</code> goes last) and <code>min()</code>/<code>max()</code> return <code>NaN</code> if any element is one</td></tr>
@@ -1074,7 +1116,7 @@ optional (<code>const RATE: float = 1</code> stores <code>1.0</code>).</p>
 <tr><td><code>struct</code></td><td><code>Account { ... }</code></td><td>named fields; the methods live in an <a href="#structs"><code>impl</code></a></td></tr>
 </table>
 <pre data-n="1"></pre>
-<p>What each type can do: <a href="#m-lista">list</a> · <a href="#m-string">string</a> · <a href="#m-mapa">map</a> · <a href="#m-conjunto">set</a>.</p>
+<p>What each type can do: <a href="#m-lista">list</a> · <a href="#m-string">string</a> · <a href="#m-mapa">map</a> · <a href="#m-conjunto">set</a> · <a href="#m-decimal">decimal</a>.</p>
 <h2 id="types-fatias">Slices</h2>
 <p>A <strong>slice</strong> is a piece of a list, a string or <code>bytes</code>, with a range inside the
 <code>[]</code>. <code>xs[a..b]</code> goes from <code>a</code> up to before <code>b</code>; <code>xs[a..=b]</code>
@@ -1134,6 +1176,21 @@ are instructions of their own and those of strings and lists go through the libr
 <p><code>y</code> and <code>m</code> have the type of <code>x</code>; the exponent and the count can be of any integer type. An <code>m</code> equal to zero is the error <code>E0501</code>, and a negative <code>m</code> or exponent is <code>E0534</code>.</p>
 <p class="note"><strong>Do not write cryptography with this.</strong> The time these calculations take depends on the values, and someone who measures it can discover a key. To encrypt and sign, use the <a href="#crypto">crypto</a> module.</p>
 <div class="note"><p><strong>Limits today.</strong> An index can be of any integer type, but the ends of a range (<code>0..n</code>) and almost all the functions of the library ask for <code>int</code> or <code>float</code>: pass them <code>int(n)</code> or <code>float(x)</code>. A program with these types does not compile with <code>build --native</code> yet, and <code>--jit</code> runs it in the interpreter.</p></div>
+<h2 id="types-decimal">Exact numbers: <code>decimal</code></h2>
+<p>A <code>float</code> stores fractions in base 2, and <code>0.1</code> is not one of them: the nearest number is stored, and the error grows with every sum. For measuring or for training a model it makes no difference. For money, taxes or an invoice that has to add up, it does. A <code>decimal</code> stores the digits in base 10, just as they are written.</p>
+<pre data-n="12"></pre>
+<pre data-n="13"></pre>
+<p>The literal takes the type of the place where it is, as with fixed-size numbers, and is read from the text, without going through <code>float</code>.</p>
+<ul>
+<li>It holds 28 digits, with up to 28 decimal places. <code>1.10</code> is written <code>1.10</code>, and is equal to <code>1.1</code>.</li>
+<li>A sum, a subtraction or a product gives the exact value, or the error <a href="#E0640"><code>E0640</code></a>. It never rounds unless you ask.</li>
+<li>A division may never end: <code>/</code> rounds at the last place that fits. To choose where to round, use <a href="#m-decimal-div"><code>div</code></a>.</li>
+<li>It mixes with integers, because that conversion is always exact. With a <code>float</code> it is an error:</li>
+</ul>
+<pre data-n="14"></pre>
+<pre data-n="15"></pre>
+<p>All the methods, and how to convert: <a href="#m-decimal">decimal methods</a>.</p>
+<div class="note"><p><strong>Limits today.</strong> A <code>decimal</code> does not go into JSON, SQL, CSV or a <code>Frame</code> yet: JSON gives the error <code>E0535</code>, and the way out is to write it as text, with <code>str(x)</code>. Calculations are slower than with <code>float</code>. A program that uses it does not compile with <code>build --native</code>, and <code>--jit</code> runs it in the interpreter. The type of a parameter of an anonymous function is not checked, with this type as with the others.</p></div>
 </section>
 
 <section class="page" id="strings" data-src="0bda48c21780a681">
@@ -4637,7 +4694,7 @@ corpus and not only its end.</p>
 </ul>
 </section>
 
-<section class="page" id="semantica" data-src="d2bf93d2b74654fc">
+<section class="page" id="semantica" data-src="acf862566e58efa7">
 <p class="eyebrow">Reference</p>
 <h1>Evaluation and values</h1>
 <p class="lead">What happens when a program runs: order, equality, sharing, scope and failures.</p>
@@ -4653,6 +4710,7 @@ corpus and not only its end.</p>
 <ul>
 <li><code>int</code> has 64 bits; the other integers have the <a href="#types-tamanho-fixo">size in their name</a>. A result that does not fit is the error <code>E0521</code>, never a wrong number.</li>
 <li>Fixed-size numbers do not mix: <code>u8</code> with <code>int</code> is the error <code>E0510</code>, but a number written in the code takes the type of the other operand.</li>
+<li>A <code>decimal</code> mixes with any integer, and the result is a <code>decimal</code>. With a <code>float</code> it is the error <code>E0510</code>, even in <code>==</code>.</li>
 <li>Two integers are compared by value with <code>==</code>, whatever their type: <code>u8(1) == 1</code>.</li>
 <li><code>/</code> between integers cuts the decimal part towards zero. <code>%</code> takes the sign of the first operand.</li>
 <li>An <code>int</code> with a <code>float</code> gives a <code>float</code>.</li>
@@ -4838,7 +4896,7 @@ corpus and not only its end.</p>
 <p class="note">Note: <code>model</code> is <strong>not</strong> deprecated. It stays as a configuration struct that you reach by name (the way to give it real AI semantics is left for later).</p>
 </section>
 
-<section class="page" id="error-codes" data-src="9352be241a57f59f">
+<section class="page" id="error-codes" data-src="1907a47c0ca36fa4">
 <p class="eyebrow">Reference</p>
 <h1>Error codes</h1>
 <p class="lead">Each error has a code, and the message points at the cause. This is a selection of the most common ones.</p>
@@ -4901,6 +4959,7 @@ corpus and not only its end.</p>
   <tr id="E0630"><td><code>E0630</code></td><td>an <code>infer</code> on a model that has both <code>predict</code> and <code>generate</code>: which one to call is not known. Call the method, or declare the type of the model: <code>m: Predictor</code> or <code>m: Generator</code></td></tr>
   <tr id="E0631"><td><code>E0631</code></td><td>the <code>train</code>, <code>predict</code>, <code>generate</code> or <code>embed</code> of a model returned an <code>Err</code> with no code. The message is the one of the model; to handle the error, call the method or use <code>task.guard</code></td></tr>
   <tr id="E0632"><td><code>E0632</code></td><td>a model does not do what its contract promises, in a check of <a href="#test-modelos"><code>ayize test --model</code></a>. The message says what was expected and what came</td></tr>
+  <tr id="E0640"><td><code>E0640</code></td><td>a result or a literal that does not fit in a <a href="#types-decimal"><code>decimal</code></a> without rounding</td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>warning: record <code>type</code> is deprecated; <code>ayize fix</code> rewrites it into <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>warning: <code>graph</code>, <code>dataset</code> or <code>checkpoint</code>, <a href="#keywords-deprecated">deprecated</a></td></tr>
   <tr id="W0024"><td><code>W0024</code></td><td>warning: a <code>let mut</code> with a known type is reassigned with another known type (<code>let mut x = 0</code> and then <code>x = "s"</code>); declare <code>let mut x: dyn</code> if it is on purpose</td></tr>
@@ -5323,7 +5382,7 @@ corpus and not only its end.</p>
 </table>
 </section>
 
-<section class="page" id="aeps" data-src="f6753292a0e3824b">
+<section class="page" id="aeps" data-src="205e42d5b5a48bca">
 <p class="eyebrow">Reference</p>
 <h1>AEPs: evolution proposals</h1>
 <p class="lead">The <strong>AEPs</strong> are the design documents of Ayize, the equivalent of the PEP (Python) or the JEP (Java). They are written in Portuguese; the titles are translated here. <em>Standards Track</em> follows the <strong>spec-first</strong> rule: spec + reference implementation + tests before moving to <code>Final</code>.</p>
@@ -5402,6 +5461,7 @@ corpus and not only its end.</p>
   <tr id="aep-69"><td>69</td><td>Model contract: a model written in Ayize is used like a builtin, and <code>ayize test --model</code></td><td>Accepted</td></tr>
   <tr id="aep-72"><td>72</td><td>Operators between columns, <code>df["column"]</code> and <code>Lazy</code> with the same code</td><td>Accepted</td></tr>
   <tr id="aep-73"><td>73</td><td>Tests: annotations with arguments, assertions that show the values, and snapshots</td><td>Accepted</td></tr>
+  <tr id="aep-74"><td>74</td><td><code>decimal</code> and <code>Monetary</code>: exact calculations in base 10 and ISO 4217 currencies</td><td>Accepted</td></tr>
   <tr id="aep-75"><td>75</td><td>Types across modules: <code>lib.P</code>, identity by file, and a <code>check</code> that sees past the <code>import</code></td><td>Accepted</td></tr>
   <tr id="aep-76"><td>76</td><td>Charts (<code>plot</code>) and notebook (<code>ayize kernel</code>)</td><td>Accepted</td></tr>
 </table>

@@ -1,0 +1,10 @@
+[package]
+name = "ayize-decimal"
+version = "0.43.0"
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+description = "O `decimal` da Ayize: contas de base 10 que nunca arredondam em silêncio (AEP-0074)."
+
+[dependencies]
+rust_decimal = { version = "1.43", default-features = false, features = ["std"] }

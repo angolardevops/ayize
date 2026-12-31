@@ -2,7 +2,7 @@
 //!
 //! Quem percorre o programa é o `vm`. PORQUÊ separado: o runtime nativo usa estas mesmas funções.
 
-use crate::num;
+use crate::{decimal, num};
 use crate::codes::Code;
 use crate::env::{lookup, Env};
 use crate::task_ctx;
@@ -1338,6 +1338,14 @@ fn builtin_method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult
     if let Err(m) = crate::arity::check(recv, name, args) {
         return Some(Err(native_err(m)));
     }
+    if let Value::Decimal(d) = recv {
+        return Some(decimal::method(**d, name, args).map_err(native_err));
+    }
+    if name == "to_decimal" {
+        if let Some(r) = decimal::convert(recv, args) {
+            return Some(r.map_err(native_err));
+        }
+    }
     // Os métodos O(n) dos contentores e strings seguem a regra GERAL (`conc::native`): sobre
     // dados grandes e sem callbacks, correm fora do token do escalonador. Os O(1) (`push`,
     // `get`, `first`, …) ficam sempre no token — senão cada chamada num ciclo seria um ponto de
@@ -1498,6 +1506,7 @@ fn cmp_values(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
         (Value::Float(x), Value::Int(y)) => x.partial_cmp(&(*y as f64)),
         (Value::Str(x), Value::Str(y)) => Some(x.cmp(y)),
         (Value::Bytes(x), Value::Bytes(y)) => Some(x[..].cmp(&y[..])),
+        (Value::Decimal(_), _) | (_, Value::Decimal(_)) => decimal::cmp(a, b),
         (Value::Num(..), _) | (_, Value::Num(..)) => num::cmp(a, b),
         _ => Some(crate::modules::timestamp(a)?.cmp(&crate::modules::timestamp(b)?)),
     }
@@ -1525,7 +1534,10 @@ fn sort_cmp(a: &Value, b: &Value, desc: bool) -> std::cmp::Ordering {
 /// `true` se [`cmp_values`] ordena todos estes valores entre si: só números, só strings, só
 /// bytes ou só `Timestamp`. É a condição de `sort` e `sort_desc` (nos elementos) e de `sort_by` (nas chaves).
 fn sortable<'a>(vals: impl Iterator<Item = &'a Value> + Clone) -> bool {
+    // Um `decimal` não se compara com um `float`.
+    let number = |v: &Value| matches!(v, Value::Int(_) | Value::Num(..) | Value::Decimal(_));
     vals.clone().all(|v| matches!(v, Value::Int(_) | Value::Float(_) | Value::Num(..)))
+        || vals.clone().all(|v| number(v) && num::as_f64(v).is_none_or(|_| num::as_int(v).is_some()))
         || vals.clone().all(|v| matches!(v, Value::Str(_)))
         || vals.clone().all(|v| matches!(v, Value::Bytes(_)))
         || vals.clone().all(|v| crate::modules::timestamp(v).is_some())
@@ -1553,6 +1565,7 @@ fn list_aggregate(xs: &Rc<RefCell<Items>>, op: &str) -> EvalResult<Value> {
                 all_int = false;
                 nums.push(*f);
             }
+            Value::Decimal(_) => return decimal::aggregate(&b, op),
             other => {
                 return Err(rt(Code::E0546, format!("`{op}` needs numbers, found {}", type_name(other))))
             }
@@ -1618,7 +1631,9 @@ fn list_method(xs: &Rc<RefCell<Items>>, name: &str, args: &[Value]) -> EvalResul
         "last" => Ok(xs.borrow().last().cloned().unwrap_or(Value::Nil)),
         "contains" => {
             let v = args.first().ok_or_else(|| rt(Code::E0546, "`contains` is missing an argument"))?;
-            Ok(Value::Bool(xs.borrow().iter().any(|x| x == v)))
+            let found = xs.borrow().iter().any(|x| x == v);
+            decimal::comparable(name, v, xs.borrow().iter().filter(|_| !found))?;
+            Ok(Value::Bool(found))
         }
         // Acesso SEGURO por índice: `nil` fora dos limites (vs `xs[i]`, que dá erro).
         // Regra única: `.get` = suave (nil); `[]` = estrito (erro). Negativos contam
@@ -1652,6 +1667,7 @@ fn list_method(xs: &Rc<RefCell<Items>>, name: &str, args: &[Value]) -> EvalResul
         "index_of" => {
             let v = args.first().ok_or_else(|| rt(Code::E0546, "`index_of` needs an argument"))?;
             let pos = xs.borrow().iter().position(|x| x == v).map(|i| i as i64).unwrap_or(-1);
+            decimal::comparable(name, v, xs.borrow().iter().filter(|_| pos < 0))?;
             Ok(Value::Int(pos))
         }
         // `sum()` → soma dos números (int se todos int; senão float). A soma inteira é
@@ -1677,6 +1693,7 @@ fn list_method(xs: &Rc<RefCell<Items>>, name: &str, args: &[Value]) -> EvalResul
                         is_float = true;
                         float_acc += f;
                     }
+                    Value::Decimal(_) => return decimal::aggregate(&xs.borrow(), name),
                     other => {
                         return Err(rt(Code::E0546, format!("`sum` needs numbers, found {}", type_name(other))))
                     }
@@ -1795,6 +1812,7 @@ fn list_method(xs: &Rc<RefCell<Items>>, name: &str, args: &[Value]) -> EvalResul
         // `count(v)` → quantas vezes `v` ocorre (por igualdade).
         "count" => {
             let v = args.first().ok_or_else(|| rt(Code::E0546, "`count` needs an argument"))?;
+            decimal::comparable(name, v, xs.borrow().iter())?;
             Ok(Value::Int(xs.borrow().iter().filter(|x| *x == v).count() as i64))
         }
         "is_empty" => Ok(Value::Bool(xs.borrow().is_empty())),
@@ -2141,6 +2159,7 @@ fn str_method(s: &str, name: &str, args: &[Value]) -> EvalResult<Value> {
             Ok(x) => Value::Result(true, Rc::new(Value::Float(x))),
             Err(_) => Value::Result(false, Rc::new(Value::Str(Rc::new(format!("cannot parse `{s}` as float"))))),
         }),
+        "to_decimal" => Ok(decimal::parse(s)),
         // `index_of(sub)` → índice (em caracteres) da 1ª ocorrência, ou -1.
         "index_of" => {
             let sub = str_arg(args, 0, "index_of")?;
@@ -2611,6 +2630,7 @@ fn matches(pat: &Pattern, v: &Value, loose: bool, out: &mut Vec<Value>) -> bool 
         }
         (Pattern::Int(n), Value::Int(m)) => n == m,
         (Pattern::Int(n), Value::Num(..)) => num::as_int(v) == Some((*n).into()),
+        (Pattern::Int(n), Value::Decimal(d)) => d.to_int() == Some((*n).into()),
         (Pattern::Bool(b), Value::Bool(m)) => b == m,
         (Pattern::Str(s), Value::Str(m)) => s == m.as_str(),
         (Pattern::Ctor(name, ps), Value::Result(ok, inner)) => {
@@ -2775,6 +2795,7 @@ pub(crate) fn apply_unop(op: &UnOp, v: Value) -> EvalResult<Value> {
             .ok_or_else(|| rt(Code::E0521, format!("integer overflow: -({n})"))),
         (UnOp::Neg, Value::Float(f)) => Ok(Value::Float(-f)),
         (UnOp::Neg, Value::Num(k, bits)) => num::neg(*k, *bits),
+        (UnOp::Neg, Value::Decimal(d)) => Ok(decimal::value(d.neg())),
         (UnOp::BitNot, v) => num::not(v),
         (UnOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
         // `-t` num tensor/Var: elemento-a-elemento (Var: scale(-1), diferenciável).
@@ -2811,6 +2832,9 @@ pub(crate) fn apply_binop(op: &BinOp, l: Value, r: Value) -> EvalResult<Value> {
         (Int(a), Float(b)) => float_binop(op, *a as f64, *b),
         (Float(a), Int(b)) => float_binop(op, *a, *b as f64),
         (Num(..), Int(_) | Float(_) | Num(..)) | (Int(_) | Float(_), Num(..)) => num::binop(op, &l, &r),
+        (Decimal(_), Int(_) | Float(_) | Num(..) | Decimal(_)) | (Int(_) | Float(_) | Num(..), Decimal(_)) => {
+            decimal::binop(op, &l, &r)
+        }
         (Bool(a), Bool(b)) => bool_binop(op, *a, *b),
         (Str(a), Str(b)) => str_binop(op, a, b),
         (List(a), List(b)) if matches!(op, BinOp::Add) => {

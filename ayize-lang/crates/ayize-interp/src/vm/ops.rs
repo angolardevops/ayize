@@ -47,6 +47,21 @@ pub(super) fn slow(c: &super::Code, pc: usize, op: &BinOp, a: &Value, b: &Value)
             return crate::eval::apply_binop(op, a.clone(), b?);
         }
     }
+    if matches!(a, Value::Decimal(_)) || matches!(b, Value::Decimal(_)) {
+        match c.literals(pc) {
+            1 => {
+                if let Some(a) = c.exact(pc, 0) {
+                    return crate::eval::apply_binop(op, a?, b.clone());
+                }
+            }
+            2 => {
+                if let Some(b) = c.exact(pc, 0) {
+                    return crate::eval::apply_binop(op, a.clone(), b?);
+                }
+            }
+            _ => {}
+        }
+    }
     crate::eval::apply_binop(op, a.clone(), b.clone())
 }
 

@@ -5,7 +5,7 @@
 mod token;
 mod interp;
 
-pub use token::Token;
+pub use token::{FloatLit, Token};
 pub use interp::{StrPart, split_interpolation, split_interpolation_spanned};
 
 use logos::Logos;
@@ -340,7 +340,7 @@ mod tests {
         // `lr: 2e-4` é o idioma normal de ML — a doc usava-o e não parseava.
         let toks = tokenize("2e-4 1.5E+10 3e8 2.5e-3").unwrap();
         let floats: Vec<f64> = toks.iter().filter_map(|(t, _)| match t {
-            Token::Float(f) => Some(*f),
+            Token::Float(f) => Some(f.value),
             _ => None,
         }).collect();
         assert_eq!(floats, vec![2e-4, 1.5E+10, 3e8, 2.5e-3]);
@@ -392,7 +392,7 @@ mod tests {
     #[allow(clippy::approx_constant)] // 3.14 é apenas um literal de teste, não π
     fn distingue_float_de_int() {
         let t = toks("3.14 e 42");
-        assert_eq!(t[0], Float(3.14));
+        assert!(matches!(&t[0], Float(f) if f.value == 3.14 && &*f.text == "3.14"));
         assert_eq!(t[1], Ident("e".into()));
         assert_eq!(t[2], Int(42));
     }

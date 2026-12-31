@@ -116,6 +116,7 @@ pub enum OwnedValue {
     Nil,
     Int(i64),
     Num(ayize_parser::num::NumKind, u64),
+    Decimal(ayize_decimal::Decimal),
     Float(f64),
     Bool(bool),
     Str(String),

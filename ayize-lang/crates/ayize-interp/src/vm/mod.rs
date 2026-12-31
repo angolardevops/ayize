@@ -223,6 +223,9 @@ impl I {
     }
 }
 
+/// O `decimal` que vale um literal, ou porque não cabe em nenhum.
+type Exact = Result<Value, (Err_, String)>;
+
 /// Uma função compilada. Pertence a uma closure, na tarefa dela: por isso pode guardar `Value`s.
 #[derive(Default)]
 pub(crate) struct Code {
@@ -257,6 +260,9 @@ pub(crate) struct Code {
     lits: Vec<(usize, u8)>,
     /// As chamadas com literais: `(instrução, um bit por argumento)`.
     lit_args: Vec<(usize, u64)>,
+    /// Os literais que não são um inteiro, em base 10: `(instrução, argumento, valor)`, por ordem. Um operando é o
+    /// argumento 0, porque só um dos lados é literal.
+    exacts: Vec<(usize, usize, Exact)>,
     /// Não é o corpo de uma função (ver [`run_top`]).
     top: bool,
     /// As redes: o que fazer a um erro quando há `defer` por correr. A número `n` está em `n - 1`.
@@ -270,6 +276,12 @@ impl Code {
     /// Os lados da instrução antes de `pc` que são literais (ver `lits`).
     fn literals(&self, pc: usize) -> u8 {
         self.lits.binary_search_by_key(&(pc - 1), |l| l.0).map_or(0, |i| self.lits[i].1)
+    }
+
+    /// O `decimal` que vale o literal `slot` da instrução antes de `pc`, se não for um inteiro.
+    fn exact(&self, pc: usize, slot: usize) -> Option<EvalResult<Value>> {
+        let i = self.exacts.binary_search_by_key(&(pc - 1, slot), |e| (e.0, e.1)).ok()?;
+        Some(self.exacts[i].2.clone().map_err(|(code, m)| eval::rt(code, m)))
     }
 
     fn literal_args(&self, pc: usize) -> u64 {
@@ -788,7 +800,12 @@ fn adapt_args(c: &Code, pc: usize, f: &Closure, args: &mut [Value], recv: usize)
     let (bits, Some(sig), Some(code)) = (c.literal_args(pc), &f.sig, f.code.code.get()) else { return Ok(()) };
     for &(reg, i) in &code.checks {
         let Some(at) = usize::from(reg).checked_sub(recv).filter(|at| *at < 64 && bits >> at & 1 == 1) else { continue };
-        if let Some(v) = args.get(at + recv).and_then(|v| crate::num::adapt(v, &sig.params[usize::from(i)].1)) {
+        let want = &sig.params[usize::from(i)].1;
+        let like = |v: &Value| match crate::decimal::wanted(want) {
+            true => c.exact(pc, at).or_else(|| crate::decimal::from_literal(v).map(Ok)),
+            false => crate::num::adapt(v, want),
+        };
+        if let Some(v) = args.get(at + recv).and_then(like) {
             set_place(c, pc);
             args[at + recv] = v?;
         }
@@ -1198,7 +1215,11 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                 if c.literals(pc) != 0 {
                     // Numa closure não se sabe o tipo da variável de fora: é o do valor que lá está.
                     if let Some(old) = crate::env::get(env, name) {
-                        if let Some(like) = crate::num::adapt(&v, &crate::num::check_of(&old)) {
+                        let like = match old {
+                            Value::Decimal(_) => c.exact(pc, 0).or_else(|| crate::decimal::from_literal(&v).map(Ok)),
+                            old => crate::num::adapt(&v, &crate::num::check_of(&old)),
+                        };
+                        if let Some(like) = like {
                             v = like?;
                         }
                     }
@@ -1639,6 +1660,12 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                                 r[a + 1 + i] = v?;
                             }
                         }
+                    }
+                }
+                if n > 0 && matches!(r[a], Value::Decimal(_)) && matches!(&*c.texts[usize::from(k)], "mul" | "div") {
+                    // `x.mul(0.14, dp: 2)`
+                    if let Some(v) = c.exact(pc, 0) {
+                        r[a + 1] = v?;
                     }
                 }
                 let (recv, args) = match r[a..=a + n].split_first() {

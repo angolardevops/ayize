@@ -115,7 +115,7 @@ pub fn never(p: &Pattern, t: &Ty, env: &TypeEnv, loose: bool) -> Option<String> 
         // Um struct que não existe é E0617.
         (Pattern::Struct { name, .. }, _) if env.struct_of(&Ty::Named(name.clone())).is_none() => None,
         // Um `float` pode guardar um `int`.
-        (Pattern::Int(_), Ty::Int | Ty::Float) | (Pattern::Bool(_), Ty::Bool) => None,
+        (Pattern::Int(_), Ty::Int | Ty::Float | Ty::Decimal) | (Pattern::Bool(_), Ty::Bool) => None,
         // Um literal fora do alcance do tipo não casa.
         (Pattern::Int(n), Ty::Num(k)) if !k.is_int() || k.fits((*n).into()) => None,
         (Pattern::Str(_), Ty::Str | Ty::Char) => None,

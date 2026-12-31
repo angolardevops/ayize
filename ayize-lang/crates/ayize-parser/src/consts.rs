@@ -23,16 +23,26 @@ use std::sync::Arc;
 #[derive(Debug, Clone)]
 enum Lit {
     Int(i64),
-    Float(f64),
+    /// Com o texto, que é o que um `decimal` lê: `const IVA = 0.14` tem de lá chegar exacto.
+    Float(FloatLit),
     Bool(bool),
     Str(String),
+}
+
+/// O resultado de uma conta, por extenso: `0.1 + 0.2` não é `0.3`, e um `decimal` tem de o recusar (E0640) em vez de
+/// ficar com o arredondamento.
+fn computed(value: f64) -> Lit {
+    let text = format!("{value:.1074}");
+    let text = text.trim_end_matches('0');
+    let text = if text.ends_with('.') { format!("{text}0") } else { text.to_string() };
+    Lit::Float(FloatLit { value, text: text.into() })
 }
 
 impl Lit {
     fn expr(&self) -> Expr {
         match self {
             Lit::Int(n) => Expr::Int(*n),
-            Lit::Float(x) => Expr::Float(*x),
+            Lit::Float(x) => Expr::Float(x.clone()),
             Lit::Bool(b) => Expr::Bool(*b),
             Lit::Str(s) => Expr::Str(s.clone()),
         }
@@ -90,7 +100,7 @@ impl Folder<'_> {
                 };
                 match (want, l) {
                     ("int" | "i64" | "isize", l @ Lit::Int(_)) => l,
-                    ("float" | "f64", Lit::Int(n)) => Lit::Float(n as f64),
+                    ("float" | "f64", Lit::Int(n)) => computed(n as f64),
                     ("float" | "f64", l @ Lit::Float(_)) => l,
                     ("bool", l @ Lit::Bool(_)) => l,
                     ("string" | "str", l @ Lit::Str(_)) => l,
@@ -113,7 +123,7 @@ impl Folder<'_> {
             Expr::Int(n) => Lit::Int(*n),
             Expr::Big(n) => return Err(err("E0521", format!("{n} does not fit in an int"))),
             Expr::Spelled(_, e) => return self.eval(e),
-            Expr::Float(x) => Lit::Float(*x),
+            Expr::Float(x) => Lit::Float(x.clone()),
             Expr::Bool(b) => Lit::Bool(*b),
             Expr::Str(s) => Lit::Str(s.clone()),
             Expr::Ident(n, _) => match self.index.get(n.as_str()) {
@@ -124,7 +134,10 @@ impl Folder<'_> {
                 (UnOp::Neg, Lit::Int(n)) => {
                     Lit::Int(n.checked_neg().ok_or_else(|| err("E0521", format!("integer overflow: -({n})")))?)
                 }
-                (UnOp::Neg, Lit::Float(x)) => Lit::Float(-x),
+                (UnOp::Neg, Lit::Float(x)) => {
+                    let text = x.text.strip_prefix('-').map_or_else(|| format!("-{}", x.text), str::to_string);
+                    Lit::Float(FloatLit { value: -x.value, text: text.into() })
+                }
                 (UnOp::Not, Lit::Bool(b)) => Lit::Bool(!b),
                 (op, l) => return Err(err("E0629", format!("`{}` does not apply to {} in a const", unop(op), l.kind()))),
             },
@@ -147,7 +160,7 @@ impl Folder<'_> {
                             let text = display(&l);
                             let arg = match &l {
                                 Lit::Int(n) => crate::fmtspec::Arg::Int(i128::from(*n)),
-                                Lit::Float(x) => crate::fmtspec::Arg::Float(*x),
+                                Lit::Float(x) => crate::fmtspec::Arg::Float(x.value),
                                 Lit::Str(s) => crate::fmtspec::Arg::Str(s),
                                 Lit::Bool(_) => crate::fmtspec::Arg::Other { display: text.clone(), debug: text, kind: "bool" },
                             };
@@ -166,8 +179,8 @@ impl Folder<'_> {
 fn display(l: &Lit) -> String {
     match l {
         Lit::Int(n) => n.to_string(),
-        Lit::Float(x) if x.is_finite() && x.fract() == 0.0 => format!("{x:.1}"),
-        Lit::Float(x) => x.to_string(),
+        Lit::Float(x) if x.value.is_finite() && x.value.fract() == 0.0 => format!("{:.1}", x.value),
+        Lit::Float(x) => x.value.to_string(),
         Lit::Bool(b) => b.to_string(),
         Lit::Str(s) => s.clone(),
     }
@@ -228,14 +241,14 @@ fn binary(op: &BinOp, a: Lit, b: Lit) -> R<Lit> {
             })?;
             Int(x.checked_pow(e).ok_or_else(|| overflow(x, y))?)
         }
-        (Add | Sub | Mul | Div | Pow, Int(x), Float(y)) => float_op(op, x as f64, y),
-        (Add | Sub | Mul | Div | Pow, Float(x), Int(y)) => float_op(op, x, y as f64),
-        (Add | Sub | Mul | Div | Pow, Float(x), Float(y)) => float_op(op, x, y),
+        (Add | Sub | Mul | Div | Pow, Int(x), Float(y)) => float_op(op, x as f64, y.value),
+        (Add | Sub | Mul | Div | Pow, Float(x), Int(y)) => float_op(op, x.value, y as f64),
+        (Add | Sub | Mul | Div | Pow, Float(x), Float(y)) => float_op(op, x.value, y.value),
         (Eq | Ne | Lt | Gt | Le | Ge, Int(x), Int(y)) => Bool(cmp(op, x.cmp(&y))),
         (Eq | Ne | Lt | Gt | Le | Ge, x @ (Int(_) | Float(_)), y @ (Int(_) | Float(_))) => {
             let f = |l: Lit| match l {
                 Int(n) => n as f64,
-                Float(x) => x,
+                Float(x) => x.value,
                 _ => 0.0,
             };
             let (x, y) = (f(x), f(y));
@@ -265,7 +278,7 @@ fn binary(op: &BinOp, a: Lit, b: Lit) -> R<Lit> {
 }
 
 fn float_op(op: &BinOp, x: f64, y: f64) -> Lit {
-    Lit::Float(match op {
+    computed(match op {
         BinOp::Add => x + y,
         BinOp::Sub => x - y,
         BinOp::Mul => x * y,

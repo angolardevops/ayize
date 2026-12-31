@@ -2576,6 +2576,12 @@ fn value_to_json_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<Json, S
             }
         }
         Value::Str(s) => return Ok(Json::Str((**s).clone())),
+        Value::Decimal(_) => {
+            return Err(crate::codes::err(
+                Code::E0535,
+                "a decimal cannot be serialized to JSON (many readers would turn it into a float; send it as a string: str(x))",
+            ))
+        }
         Value::Bytes(_) => {
             return Err(crate::codes::err(
                 Code::E0535,
@@ -4558,6 +4564,11 @@ fn value_to_cell_strict(v: &Value, what: &str) -> Result<Cell, String> {
         Value::Str(s) => Ok(Cell::Str((**s).clone())),
         Value::Bool(b) => Ok(Cell::Bool(*b)),
         Value::Object { .. } if timestamp(v).is_some() => Ok(timestamp(v).map_or(Cell::Null, |t| Cell::Time(t.0))),
+        // Passar a nulo, ou a `float`, seria perder dinheiro em silêncio (AEP-0074, F5).
+        Value::Decimal(_) => Err(crate::codes::err(
+            Code::E0531,
+            format!("{what}: a Frame cannot hold a decimal yet: use `x.to_float()`, or `str(x)` to keep every digit"),
+        )),
         other => Err(crate::codes::err(Code::E0531,
             format!("{what}: expected a scalar cell value (int/float/string/bool/Timestamp/nil), got {}",
                 crate::value::type_name(other)))),

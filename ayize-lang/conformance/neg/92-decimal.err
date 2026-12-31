@@ -1,0 +1,13 @@
+[E0510] error: type mismatch: expected decimal, found float
+[E0510] error: invalid operation `*` between decimal and float: the result would not be exact (write the number as a literal, or convert it: `x.to_decimal(dp: 2)`)
+[E0510] error: invalid operation `==` between decimal and float: the result would not be exact (write the number as a literal, or convert it: `x.to_decimal(dp: 2)`)
+[E0510] error: invalid operation `in` between float and decimal: the result would not be exact (write the number as a literal, or convert it: `x.to_decimal(dp: 2)`)
+[E0510] error: invalid operation `**` on a decimal: use `x.pow(n, dp: 10)`, which says where to round
+[E0510] error: invalid operation `&` on a decimal
+[E0510] error: invalid operation `+` between decimal and string
+[E0510] error: argument 1 of `pay` expects decimal, found int
+[E0556] error: field `P.v` expects decimal, got float
+[E0510] error: `float` expects a number, found decimal: use `x.to_int()?` or `x.to_float()`
+[E0542] error: decimal has no method `cents`
+[E0510] error: argument 1 of `decimal.mul` expects decimal or int or i8 or i16 or i32 or u8 or u16 or u32 or u64, found float
+[E0640] error: the literal 0.12345678901234567890123456789 does not fit in a decimal without rounding (up to 28 digits)

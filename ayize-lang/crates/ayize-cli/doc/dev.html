@@ -166,6 +166,8 @@ pub enum Value {
     Float(f64),
     /// Um número de tamanho fixo (`u8`, `f32`…): o tipo e os bits.
     Num(NumKind, u64),
+    /// Um número de base 10. Atrás de um `Rc` para o `Value` não crescer.
+    Decimal(Rc&lt;Decimal&gt;),
     Bool(bool),
     Str(Rc&lt;String&gt;),
     Nil,

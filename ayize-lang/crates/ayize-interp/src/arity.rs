@@ -40,9 +40,18 @@ fn map(method: &str) -> Option<usize> {
 fn string(method: &str) -> Option<usize> {
     Some(match method {
         "to_bytes" | "bytes" | "upper" | "lower" | "trim" | "trim_start" | "trim_end" | "chars" | "to_int"
-        | "to_float" | "is_empty" | "reverse" | "lines" | "capitalize" => 0,
+        | "to_float" | "to_decimal" | "is_empty" | "reverse" | "lines" | "capitalize" => 0,
         "contains" | "starts_with" | "ends_with" | "split" | "index_of" | "rfind" | "count" | "repeat" => 1,
         "replace" | "slice" | "pad_start" | "pad_end" => 2,
+        _ => return None,
+    })
+}
+
+fn decimal(method: &str) -> Option<usize> {
+    Some(match method {
+        "abs" | "sign" | "trunc" | "scale" | "to_float" | "to_int" => 0,
+        "round" => 2,
+        "mul" | "div" | "pow" => 3,
         _ => return None,
     })
 }
@@ -93,6 +102,9 @@ fn of(recv: &Value, method: &str) -> Option<usize> {
         Value::Map(_) => map(method),
         Value::Set(_) => set(method),
         Value::Result(..) => result(method),
+        Value::Decimal(_) => decimal(method),
+        Value::Float(_) if method == "to_decimal" => Some(1),
+        Value::Int(_) | Value::Num(..) if method == "to_decimal" => Some(usize::from(crate::num::as_int(recv).is_none())),
         _ => None,
     }
 }

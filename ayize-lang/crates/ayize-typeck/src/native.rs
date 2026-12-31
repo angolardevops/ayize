@@ -5,7 +5,7 @@
 
 use crate::check::{propagable, ty_of_annotation, TypeEnv};
 use crate::infer::{Infer, LambdaRet, TypeError};
-use crate::ty::{display_ty, Ty};
+use crate::ty::{display_ty, NumKind, Ty};
 use ayize_parser::ast::{CallArg, Expr, Type};
 use ayize_parser::stdlib::{place, stdlib, Group, Sig};
 use std::collections::HashMap;
@@ -89,6 +89,8 @@ pub(crate) fn methods_of(t: &Ty, env: &TypeEnv) -> Option<(&'static str, &'stati
         Ty::Dict(k, v) => ("map", vec![k, v]),
         Ty::Result(t, e) => ("Result", vec![t, e]),
         Ty::Str | Ty::Char => ("string", vec![]),
+        Ty::Decimal => ("decimal", vec![]),
+        Ty::Float | Ty::Num(NumKind::F32) => ("float", vec![]),
         Ty::Tuple(ts) if !ts.is_empty() => ("tuple", vec![]),
         Ty::Named(n) if n == "bytes" || env.is_native(n) => (n.as_str(), vec![]),
         _ => return None,

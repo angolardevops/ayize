@@ -133,6 +133,7 @@ entry       = expr ':' expr ;
 ```
 v ::= n            (inteiro i64)        | r  (float f64)   | b (bool)
     | n:T          (T em i8 i16 i32 u8 u16 u32 u64)        | r:f32
+    | d:decimal    (m · 10⁻ˢ, com |m| < 2⁹⁶ e 0 ≤ s ≤ 28)
     | s (string)   | nil                | b"…" (bytes: imutável)
     | [v…]         (lista)              | (v…) (tuplo)     | {k:v…} (map)
     | set{v…}      | Ok(v) | Err(v)
@@ -165,6 +166,9 @@ n₁ + n₂ → n        se n = n₁ + n₂ não transborda i64
 n₁ + n₂ → Err(E0521)  se transborda                  (nunca *wrap* silencioso)
 a:T + b:T → Err(E0521)  se a + b não cabe em T        (idem para as outras larguras)
 a:T + b:U → Err(E0510)  se T ≠ U                      (um literal toma o tipo do outro operando)
+d₁ ⊕ d₂ → d | Err(E0640)  com ⊕ em + − *                (exacto ou erro; um inteiro alarga para decimal)
+d₁ / d₂ → d                                          (exacto se couber; senão, half_even à última casa)
+d ⊕ r:float → Err(E0510)                             (também em == e <)
 n / 0  → Err(E0501)                                  (divisão por zero é erro)
 ```
 
@@ -200,7 +204,7 @@ um valor normal): mesmo programa + mesmas *seeds* ⇒ mesmo resultado. Ver
 
 ## 5. Sistema de tipos gradual
 
-Tipos: `τ ::= int | float | i8 | i16 | i32 | u8 | u16 | u32 | u64 | f32 | bool | string | bytes | nil | [τ] | set<τ> | map<string, τ> | (τ…) |
+Tipos: `τ ::= int | float | i8 | i16 | i32 | u8 | u16 | u32 | u64 | f32 | decimal | bool | string | bytes | nil | [τ] | set<τ> | map<string, τ> | (τ…) |
 fn(τ…) -> τ | ?τ | Nome | dyn`. `()` é o tuplo vazio: o retorno de quem não devolve valor. O
 tipo desconhecido `dyn` é **consistente** (`~`) com qualquer tipo:
 

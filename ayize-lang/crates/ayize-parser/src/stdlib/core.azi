@@ -78,7 +78,8 @@ type list<T>
 @pure fn sum() -> T
 @pure fn min() -> ?T
 @pure fn max() -> ?T
-@pure fn mean() -> ?float
+// Uma lista de `decimal` tem média `decimal`.
+@pure fn mean() -> ?float | ?decimal
 
 type set<T>
 @pure fn len() -> int
@@ -137,6 +138,23 @@ type string
 @pure fn pad_end(width: int, fill?: string) -> string
 @pure fn to_int() -> Result<int, string>
 @pure fn to_float() -> Result<float, string>
+@pure fn to_decimal() -> Result<decimal, string>
+
+// `mode`: "half_even" (por omissão), "half_up", "half_down", "up", "down", "ceil" ou "floor".
+type decimal
+@pure fn round(dp: int, mode?: string) -> decimal
+@pure fn mul(other: decimal | integer, dp: int, mode?: string) -> decimal
+@pure fn div(other: decimal | integer, dp: int, mode?: string) -> decimal
+@pure fn pow(n: int, dp: int, mode?: string) -> decimal
+@pure fn abs() -> decimal
+@pure fn sign() -> int
+@pure fn trunc() -> decimal
+@pure fn scale() -> int
+@pure fn to_float() -> float
+@pure fn to_int() -> Result<int, string>
+
+type float
+@pure fn to_decimal(dp: int) -> Result<decimal, string>
 
 type tuple
 @pure fn len() -> int

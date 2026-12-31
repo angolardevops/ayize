@@ -30,6 +30,7 @@ use std::rc::Rc;
 pub(crate) enum SendValue {
     Int(i64),
     Num(ayize_parser::num::NumKind, u64),
+    Decimal(ayize_decimal::Decimal),
     Float(f64),
     Bool(bool),
     Str(String),
@@ -320,6 +321,7 @@ fn to_send_inner(v: &Value, visiting: &mut Vec<usize>) -> Result<SendValue, Stri
     Ok(match v {
         Value::Int(n) => SendValue::Int(*n),
         Value::Num(k, bits) => SendValue::Num(*k, *bits),
+        Value::Decimal(d) => SendValue::Decimal(**d),
         Value::Float(f) => SendValue::Float(*f),
         Value::Bool(b) => SendValue::Bool(*b),
         Value::Str(s) => SendValue::Str((**s).clone()),
@@ -446,6 +448,7 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
         SendValue::Key(k) => crate::crypto::value(k.clone()),
         SendValue::Int(n) => Value::Int(*n),
         SendValue::Num(k, bits) => Value::Num(*k, *bits),
+        SendValue::Decimal(d) => crate::decimal::value(*d),
         SendValue::Float(f) => Value::Float(*f),
         SendValue::Bool(b) => Value::Bool(*b),
         SendValue::Str(s) => Value::Str(Rc::new(s.clone())),

@@ -120,7 +120,7 @@ impl Env<'_> {
                 match (n.as_str(), v) {
                     ("int", Value::Int(_)) | ("float", Value::Float(_)) | ("bool", Value::Bool(_)) => true,
                     ("float", Value::Int(_)) => arg,
-                    ("string", Value::Str(_)) | ("bytes", Value::Bytes(_)) | ("tuple", Value::Tuple(_)) => true,
+                    ("string", Value::Str(_)) | ("bytes", Value::Bytes(_)) | ("decimal", Value::Decimal(_)) | ("tuple", Value::Tuple(_)) => true,
                     (n, Value::Num(k, _)) => k.name() == n,
                     (n, Value::Object { type_name, .. }) => type_name.as_str() == n,
                     (n, Value::Struct { type_name, .. }) => type_name.as_str() == n,
@@ -162,6 +162,7 @@ mod tests {
         ("string", "eval.rs", "str_method"),
         ("set", "modules.rs", "set_method"),
         ("bytes", "bytes.rs", "method"),
+        ("decimal", "decimal.rs", "method"),
         ("BytesBuilder", "bytes.rs", "builder_method"),
         ("BytesReader", "bytes.rs", "reader_method"),
         ("Deque", "ds.rs", "deque_method"),

@@ -771,3 +771,24 @@ fn side_table_sem_divergencias_no_corpus() {
     }
     assert!(bad.is_empty(), "divergências typeck × lowering:\n{}", bad.join("\n"));
 }
+
+/// Um `decimal` (AEP-0074) em qualquer sítio do programa manda-o para o interpretador: aqui o literal já seria um
+/// `float`, e a conta deixava de ser exacta sem ninguém dar por isso.
+#[test]
+fn um_decimal_nunca_passa_por_float() {
+    for src in [
+        "fn main() { let a: decimal = 1.10 print(a) }",
+        "fn main() { let xs: list<decimal> = [0.1, 0.2] print(xs.sum()) }",
+        "fn main() { let o: ?decimal = 0.10 print(o) }",
+        "fn main() { let m: map<string, decimal> = {\"a\": 0.10} print(m) }",
+        "fn main() { let mut t: decimal = 0 t += 0.10 print(t) }",
+        "fn f(x: decimal) -> decimal { return x * 0.1 } fn main() { print(f(0.10)) }",
+        "fn f() -> Result<decimal, string> { return Ok(0.10) } fn main() { print(f()) }",
+        "struct P { v: decimal } fn main() { print(P { v: 0.10 }.v) }",
+        "fn main() { print(\"1.10\".to_decimal()) }",
+        "fn main() { print(10.to_decimal() / 4) }",
+        "fn main() { print(2.5.to_decimal(dp: 2)) }",
+    ] {
+        assert!(to_mir(src).has_unsupported(), "devia cair no interpretador: {src}");
+    }
+}

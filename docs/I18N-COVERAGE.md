@@ -6,6 +6,6 @@ A origem é o português. Uma tradução está atrasada quando a página origina
 
 ## en
 
-- Traduzidas: 129 de 129
+- Traduzidas: 130 de 130
 - Atrasadas: nenhuma
 - Por traduzir: nenhuma
