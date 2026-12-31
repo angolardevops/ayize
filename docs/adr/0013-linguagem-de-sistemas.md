@@ -27,17 +27,17 @@ empréstimos tem um custo de aprendizagem alto. A decisão abaixo limita-o a que
 | Tema | Hoje | Fonte |
 |---|---|---|
 | Código nativo escalar | a par do Go e perto do Rust (`loop` 26,1 ms contra 25,5; `fib` 3,7 contra 2,5) | [resultados §8](../language-engineering/AYIZE_BENCHMARK_RESULTS.md) |
-| Cobertura do nativo | **10 de 148** programas da conformance geram binário | medição abaixo |
+| Cobertura do nativo | **11 de 149** programas da conformance geram binário | medição abaixo |
 | `spawn`, canais e `select` no nativo | não compilam | [AEP-0030](../aep/AEP-0030.md), estado da F1 |
 | Mensagens (100 000, sem buffer) | 55 ms com `green`, no interpretador; o Go fez 11,7 ms noutra corrida | [AEP-0029](../aep/AEP-0029.md), resultados §8 |
 | `spawn` em vários núcleos | existe (`AYIZE_PROCS`), desligado por omissão | [AEP-0031](../aep/AEP-0031.md) |
 | Memória | contagem de referências com colector de ciclos; o nativo ainda não tem colector | [AEP-0032](../aep/AEP-0032.md) |
-| Tipos | estáticos; a F4 está escrita e falta juntá-la à `develop` | AEP-0043 |
+| Tipos | estáticos; a F4 está na `develop` desde 2026-12-31 | AEP-0043 |
 
-**Medição da cobertura (2026-12-31).** Com um binário da `develop` (`70d61e41`, macOS arm64), `ayize build --native`
-gerou 10 dos 148 programas de `conformance/`, e os 10 deram a saída e o código esperados. Dos 138 recusados, 137 estão
-fora do subconjunto compilável e 1 é um programa sem `main`. Destes 138, 45 usam concorrência, 35 usam IA ou dados e 58
-só usam o resto da linguagem e da biblioteca. O detalhe está no [AEP-0079](../aep/AEP-0079.md#medição-de-partida).
+**Medição da cobertura (2026-12-31).** Com um binário da `develop` já com a F4 (`3f155d16`, macOS arm64), `ayize build --native`
+gerou 11 dos 149 programas de `conformance/`, e os 11 deram a saída e o código esperados. Dos 138 recusados, 137 estão
+fora do subconjunto compilável e 1 é um programa sem `main`. Destes 138, 46 usam concorrência, 35 usam IA ou dados e 57
+só usam o resto da linguagem e da biblioteca. Antes da F4 (`70d61e41`) eram 10 em 148. O detalhe está no [AEP-0079](../aep/AEP-0079.md#medição-de-partida).
 
 ## Decisão
 
@@ -114,8 +114,8 @@ AEP-0043 F4 ─> AEP-0043 F5 ─> 80 F1-F2 ─> 79 ─┬─> 81
 
 | Portão | Passa quando | Sem ele não começa |
 |---|---|---|
-| S0 | a F4 do AEP-0043 está na `develop`; a cobertura nativa foi medida outra vez depois dela | nada disto |
-| S1 | ≥ 60 % dos programas da conformance sem concorrência nem IA compilam para nativo, com o mesmo resultado (hoje 10 de 68) | 78 e 81 |
+| S0 ✅ | a F4 do AEP-0043 está na `develop`, e a cobertura nativa foi medida depois dela (2026-12-31) | nada disto |
+| S1 | ≥ 60 % dos programas da conformance sem concorrência nem IA compilam para nativo, com o mesmo resultado (hoje 11 de 68) | 78 e 81 |
 | S2 | um protótipo do verificador de empréstimos (P-OWN-1, no AEP-0078) cumpre os critérios | o resto do 78 |
 | S3 | `spawn`, canais e `select` no nativo, com os limiares do AEP-0081 | qualquer afirmação sobre concorrência |
 | S4 | um programa de sistemas real, escrito em Ayize, fica dentro das metas | mudar a declaração pública |

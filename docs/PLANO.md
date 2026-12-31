@@ -97,7 +97,7 @@ muito mais lento. A partilha de structs e a pilha gasta em ciclos longos ficaram
 | O quê | Falta |
 |---|---|
 | AEP-0070 (pacote de modelo) e AEP-0071 (servir e fazer deploy) | escrever a proposta. Servir um modelo exige uma tarefa dona e um canal |
-| [ADR-0013](adr/0013-linguagem-de-sistemas.md) e AEPs 77 a 82: linguagem de sistemas, `needs`, posse, nativo, tipos, concorrência, baixo nível | o mantenedor decidir o âmbito e a ordem. Nada começa antes da F4 do AEP-0043. O 77 pode avançar sozinho |
+| [ADR-0013](adr/0013-linguagem-de-sistemas.md) e AEPs 77 a 82: linguagem de sistemas, `needs`, posse, nativo, tipos, concorrência, baixo nível | o mantenedor decidir o âmbito e a ordem. A F4 do AEP-0043, de que dependiam, já entrou. O 77 pode avançar sozinho |
 | AEPs 30, 33, 35, 41 e 45, entregues mas em `Draft` | o comité aceitar |
 | LE-012, 017, 022, 023 e 024, com código mas em `Proposto` | o comité decidir |
 | ADR-0001 a 0009: âmbito, tensores, autograd, precisão mista, GPU, NPU, vários nós | o comité decidir a ordem. O ADR-0003 vem antes dos outros |
