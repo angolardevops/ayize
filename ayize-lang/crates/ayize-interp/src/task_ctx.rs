@@ -308,6 +308,11 @@ pub const THREAD_LOCAL_ALLOWLIST: &[(&str, &str, &str)] = &[
         "runtime nativo (AOT): idem",
     ),
     (
+        "ayize-rt-std/src/lib.rs",
+        "CELLS",
+        "ponte do runtime nativo (AOT e JIT): idem; cada chamada à ponte repõe o valor ao sair",
+    ),
+    (
         "ayize-cli/src/fmt.rs",
         "COMMENTS",
         "`ayize fmt`: corre fora do avaliador e do escalonador",

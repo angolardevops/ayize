@@ -1,0 +1,59 @@
+// Os métodos das listas e do `Result` recebem e devolvem structs e enums do código compilado.
+struct P {
+    x: int
+}
+
+struct Pessoa {
+    nome: string
+    idade: int
+}
+
+enum Cor {
+    Verde
+    Tom(int)
+}
+
+fn make(n: int) -> P {
+    return P { x: n }
+}
+
+fn pessoa(n: int) -> Pessoa {
+    return Pessoa { nome: "p${n}", idade: n }
+}
+
+fn cor(n: int) -> Cor {
+    if n == 1 {
+        return Verde
+    }
+    return Tom(n)
+}
+
+fn tenta(n: int) -> Result<P> {
+    if n > 2 {
+        return Err("too big")
+    }
+    return Ok(make(n))
+}
+
+fn main() {
+    let ps = [1, 2, 3].map(make)
+    print(ps[1].x)
+    print(ps.len())
+    print(ps)
+    print([1, 2].map(pessoa))
+    print([1, 2].map(cor))
+    print([1, 2].flat_map(fn(n) => [n, n + 1].map(make)))
+    print([1, 2].try_map(tenta))
+    print([1, 3].try_map(tenta))
+    print(Ok(3).map(make))
+    print([1, 2, 1].group_by(make).len())
+    print([1, 2, 1].map(make).unique())
+    print([1, 2].map(make).reverse())
+    print([1, 2, 3].map(make).map(fn(p) => p.x * 2))
+    print([1, 2, 3].map(make).filter(fn(p) => p.x > 1).len())
+    // O `map` guarda o próprio struct, e não uma cópia.
+    let a = pessoa(7)
+    let iguais = [1, 2].map(fn(_n) => a)
+    a.idade = 9
+    print(iguais[0].idade)
+}

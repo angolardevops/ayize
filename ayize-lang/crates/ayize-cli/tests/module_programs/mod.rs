@@ -20,6 +20,7 @@ pub const PROGRAMS: &[(&str, &str, Expect)] = &[
     ("impl-contrato", include_str!("impl-contrato.az"), Expect::Compiles),
     ("enum-corpo", include_str!("enum-corpo.az"), Expect::Compiles),
     ("enum-sem-anotacao", include_str!("enum-sem-anotacao.az"), Expect::Compiles),
+    ("structs-em-metodos", include_str!("structs-em-metodos.az"), Expect::Compiles),
     ("literal", include_str!("literal.az"), Expect::Interprets),
     ("anotacao", include_str!("anotacao.az"), Expect::Interprets),
     ("colisao-struct", include_str!("colisao-struct.az"), Expect::Interprets),

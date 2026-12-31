@@ -443,6 +443,17 @@ pub enum Value {
     },
 }
 
+/// Um struct ou um enum do código compilado, dentro de um [`Value::Object`]. O interpretador não lhe vê
+/// os campos: um método como o `map` só o guarda, o entrega à função ou o compara.
+pub struct NativeCell(pub Box<dyn NativeValue>);
+
+/// O que a ponte (`ayize-rt-std`) sabe fazer com uma [`NativeCell`].
+pub trait NativeValue: std::any::Any {
+    /// O `==` da linguagem.
+    fn same(&self, other: &dyn NativeValue) -> bool;
+    fn as_any(&self) -> &dyn std::any::Any;
+}
+
 /// O conteúdo de uma [`Value::NativeClosure`]: um callback chamável que carrega estado
 /// capturado (o trampolim para o código nativo, AEP-0022 Fase 3). A função interior
 /// marshala os args `Value → AyValue`, chama o `fn_ptr` nativo com o ambiente capturado,
@@ -829,11 +840,13 @@ impl PartialEq for Value {
                 let (a, b) = (a.borrow(), b.borrow());
                 a.len() == b.len() && a.iter().all(|x| b.contains(x))
             }),
-            // Dois `Timestamp` do mesmo instante, e as chaves públicas do `crypto`; os outros objectos nunca são iguais.
+            // Dois `Timestamp` do mesmo instante, as chaves públicas do `crypto` e os structs do código
+            // compilado; os outros objectos nunca são iguais.
             (Object { data: a, .. }, Object { data: b, .. }) => {
                 let t = crate::modules::timestamp;
                 (t(self).is_some() && t(self) == t(other))
                     || a.downcast_ref::<Key>().is_some_and(|a| b.downcast_ref::<Key>() == Some(a))
+                    || matches!((a.downcast_ref(), b.downcast_ref()), (Some(NativeCell(a)), Some(NativeCell(b))) if a.same(b.as_ref()))
             }
             _ => false, // closures e nativas nunca são iguais
         }

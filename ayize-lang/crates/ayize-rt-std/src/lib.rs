@@ -24,7 +24,7 @@
 //! isto à partida pela *allow-list* de funções valor-puro (ver `ayize-compiler`).
 
 use ayize_interp::bytes::Bytes;
-use ayize_interp::value::{set_native_dispatch, NativeClosure, Value};
+use ayize_interp::value::{set_native_dispatch, NativeCell, NativeClosure, NativeValue, Value};
 use ayize_parser::ast::BinOp;
 use ayize_rt::{
     ayize_rt_box_bool, ayize_rt_box_float, ayize_rt_box_int, ayize_rt_box_list, ayize_rt_box_map,
@@ -43,7 +43,7 @@ use ayize_rt::{
     TAG_BOOL, TAG_CLOSURE, TAG_FLOAT, TAG_INT, TAG_LIST, TAG_MAP, TAG_NIL, TAG_OBJECT, TAG_RESULT,
     TAG_SET, TAG_STR, TAG_TUPLE,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 /// Carimbo de ABI deste build da ponte (auditoria M2) — cobre as fontes deste crate, do
 /// `ayize-interp` e do `ayize-stdlib` (que a staticlib embute) e as features. O AOT exige-o (e o
@@ -285,11 +285,77 @@ unsafe extern "C" fn foreign_call(obj: AyValue, args: *const AyValue, nargs: i64
         return ayize_rt_box_nil();
     }
     ayize_rt::ayize_rt_note_effect();
+    let _cells = CellsScope::enter(false);
     let (Ok(Value::NativeClosure(f)), Ok(argv)) = (ayvalue_to_value(obj), marshal_args(args, nargs)) else {
         ayize_rt_set_dyn_error(ERR_OBJECT_UNSUPPORTED);
         return ayize_rt_box_nil();
     };
     finish((f.thunk)(&argv))
+}
+
+// ── Structs e enums nos métodos das colecções ───────────────────────────────────────────────
+//
+// `xs.map(make)` corre no interpretador, mas o struct que `make` devolve é uma célula nativa. Não se
+// copia para um `Value::Struct`: a cópia deixava de ser o mesmo struct (`a.x = 9` tem de se ver em
+// `ps[0].x`). Vai a própria célula, opaca, e volta a sair igual.
+//
+// Só nos métodos das colecções, das strings e do `Result`, que guardam os elementos, os entregam à função
+// ou os comparam. Uma função de módulo (`json.encode`) lê os campos, e o `parallel` muda de thread: aí
+// continua o E0539.
+
+thread_local! {
+    static CELLS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Diz se os structs e enums passam, até ao fim do bloco. Uma chamada feita por um callback tem o seu.
+struct CellsScope(bool);
+
+impl CellsScope {
+    fn enter(allowed: bool) -> Self {
+        Self(CELLS.replace(allowed))
+    }
+}
+
+impl Drop for CellsScope {
+    fn drop(&mut self) {
+        CELLS.set(self.0);
+    }
+}
+
+/// Uma célula nativa retida (+1) enquanto o `Value` existir.
+struct HeldCell(AyValue);
+
+impl Drop for HeldCell {
+    fn drop(&mut self) {
+        // SAFETY: a célula foi retida em `hold_cell`, e larga-se uma vez.
+        unsafe { ayize_rt_val_release(self.0) };
+    }
+}
+
+impl NativeValue for HeldCell {
+    fn same(&self, other: &dyn NativeValue) -> bool {
+        // O mesmo struct é igual a si próprio sem lhe ver os campos, como no interpretador.
+        // SAFETY: as duas células estão retidas.
+        other.as_any().downcast_ref::<HeldCell>().is_some_and(|o| {
+            (self.0.tag, self.0.payload) == (o.0.tag, o.0.payload) || unsafe { ayize_rt::ayize_rt_dyn_eq(self.0, o.0) != 0 }
+        })
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// # Safety
+/// `v` tem de ser um `AyValue` struct ou enum válido.
+unsafe fn hold_cell(v: AyValue) -> Value {
+    ayize_rt_val_retain(v);
+    let name = if v.tag == ayize_rt::TAG_ENUM { "enum" } else { "struct" };
+    Value::Object { type_name: Rc::new(name.into()), data: Rc::new(NativeCell(Box::new(HeldCell(v)))) }
+}
+
+/// A célula nativa que o objecto guarda, se for uma.
+fn held_cell(data: &dyn std::any::Any) -> Option<AyValue> {
+    Some(data.downcast_ref::<NativeCell>()?.0.as_any().downcast_ref::<HeldCell>()?.0)
 }
 
 // ── O trampolim de closures (AyValue::Closure ↔ Value::NativeClosure) — AEP-0022 Fase 3 ─────
@@ -375,6 +441,7 @@ unsafe fn ayvalue_to_native_closure(clo: AyValue) -> Value {
     let n = ayize_rt_closure_n_captures(clo);
     let mut captures: Vec<Value> = Vec::with_capacity(n.max(0) as usize);
     let mut snapshotable = n >= 0;
+    let _cells = CellsScope::enter(false); // uma célula nativa não muda de thread
     for i in 0..n {
         let cap = ayize_rt_closure_capture(clo, i); // *borrow* (não retém)
         match ayvalue_to_value(cap) {
@@ -603,7 +670,8 @@ unsafe fn ayvalue_to_value(v: AyValue) -> Result<Value, i64> {
             }
             Ok(Value::Tuple(Rc::new(out)))
         }
-        // Enum/Struct e qualquer outro tag → fora do valor-puro/objecto/closure (Fase 4+).
+        ayize_rt::TAG_STRUCT | ayize_rt::TAG_ENUM if CELLS.get() => Ok(hold_cell(v)),
+        // Um struct ou enum fora dos métodos das colecções, e qualquer outro tag.
         _ => Err(ERR_OBJECT_UNSUPPORTED),
     }
 }
@@ -680,6 +748,12 @@ unsafe fn value_to_ayvalue(v: &Value) -> AyValue {
         // detém a célula (+1); aliasá-lo partilha o MESMO objecto; `release` a 0 larga o `Box<Value>`.
         // Um `bytes` vai na mesma célula: o clone partilha o buffer (`Arc`).
         Value::Object { .. } | Value::Bytes(_) => {
+            if let Value::Object { data, .. } = v {
+                if let Some(cell) = held_cell(data.as_ref()) {
+                    ayize_rt_val_retain(cell);
+                    return cell;
+                }
+            }
             let boxed: Box<Value> = Box::new(v.clone());
             let payload = Box::into_raw(boxed) as *mut ();
             ayize_rt_object_new(payload, object_drop)
@@ -797,6 +871,7 @@ pub unsafe extern "C" fn ayize_rt_call(
     ayize_rt::ayize_rt_note_effect();
     let mname = read_c_str(module, mlen);
     let fname = read_c_str(func, flen);
+    let _cells = CellsScope::enter(false);
 
     let argv = match marshal_args(args, nargs) {
         Ok(a) => a,
@@ -853,6 +928,7 @@ pub unsafe extern "C" fn ayize_rt_method(
     }
     ayize_rt::ayize_rt_note_effect(); // idem `ayize_rt_call`
     let _mname = read_c_str(name, nlen);
+    let _cells = CellsScope::enter(recv.tag != TAG_OBJECT);
     let recv_val = match ayvalue_to_value(recv) {
         Ok(v) => v,
         Err(code) => {

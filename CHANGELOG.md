@@ -24,6 +24,12 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - `ayize fix` escreve as assinaturas que consegue deduzir, `list<dyn>`, `5.0` e `float(n)`, e diz quantas ficam por escrever.
 - O nativo compila `float(n)`, `dyn` e assinaturas com enums, funções e `?T`.
 
+### Fixed — structs e enums nos métodos das listas, no código compilado
+
+- Com `ayize run --jit` e `ayize build --native`, `[1, 2, 3].map(make)` dava `E0539` quando `make` devolvia um struct
+  ou um enum. O mesmo acontecia com `flat_map`, `try_map`, `group_by` e o `map` de um `Result`. Agora dão o mesmo que
+  o interpretador, e a lista guarda o próprio struct, e não uma cópia.
+
 ### Fixed — structs devolvidos por uma função, no código compilado
 
 - `ayize run --jit` e `ayize build --native` davam números ao acaso quando uma função ou um método devolvia um

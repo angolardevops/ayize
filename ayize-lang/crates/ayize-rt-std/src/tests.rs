@@ -983,3 +983,59 @@ fn codigo_do_erro_nas_duas_formas() {
         assert_eq!(code_of(m), ERR_TYPE);
     }
 }
+
+/// `fn(n) => P { x: n }`, como o código gerado: consome o argumento e devolve um struct novo (+1).
+unsafe extern "C" fn lifted_make(_env: *const (), n: AyValue) -> AyValue {
+    let p = ayize_rt::ayize_rt_struct_new(0, 1);
+    ayize_rt::ayize_rt_struct_set_field(p, n);
+    p
+}
+
+/// `fn(p) => p`.
+unsafe extern "C" fn lifted_same(_env: *const (), p: AyValue) -> AyValue {
+    p
+}
+
+unsafe fn structs_nos_metodos_uma_vez() {
+    ayize_rt_dyn_error_clear();
+    let xs = list_123();
+    let make = ayize_rt_closure_new(lifted_make as *const (), 0);
+    let same = ayize_rt_closure_new(lifted_same as *const (), 0);
+    let ps = method(xs, "map", &[make]);
+    let qs = method(ps, "map", &[same]);
+    assert_eq!(ayize_rt_dyn_error(), 0);
+    let at = |l: AyValue, i| ayize_rt_dyn_list_get(l.payload as usize as *const ayize_rt::AyList, i);
+    assert_eq!(at(ps, 1).tag, ayize_rt::TAG_STRUCT);
+    assert_eq!(at(ps, 1).payload, at(qs, 1).payload, "the struct is the same cell, not a copy");
+
+    // `contains` compara com o `==` da linguagem: outro struct com os mesmos campos.
+    let two = lifted_make(std::ptr::null(), ayize_rt_box_int(2));
+    let nine = lifted_make(std::ptr::null(), ayize_rt_box_int(9));
+    assert_eq!(method(ps, "contains", &[two]).payload, 1);
+    assert_eq!(method(ps, "contains", &[nine]).payload, 0);
+    assert_eq!(ayize_rt_dyn_error(), 0);
+
+    // Fora dos métodos das colecções, um struct continua a não passar.
+    assert!(matches!(ayvalue_to_value(two), Err(ERR_OBJECT_UNSUPPORTED)));
+
+    for v in [two, nine, qs, ps, same, make, xs] {
+        ayize_rt_val_release(v);
+    }
+}
+
+#[test]
+fn structs_nos_metodos_sem_copia_nem_fuga() {
+    let _guard = LEAK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut best = i64::MAX;
+    for _ in 0..50 {
+        let base = ayize_rt_live_count();
+        for _ in 0..20 {
+            unsafe { structs_nos_metodos_uma_vez() };
+        }
+        best = best.min(ayize_rt_live_count() - base);
+        if best <= 0 {
+            break;
+        }
+    }
+    assert!(best <= 0, "leak: {best} live objects");
+}
