@@ -577,6 +577,30 @@ impl<'ctx> Codegen<'ctx> {
         Some(())
     }
 
+    /// O lugar na pilha de um struct novo: um só, ou `n` usados à vez. `n` é uma potência de 2.
+    fn struct_slot(&self, sty: StructType<'ctx>, n: u32) -> Option<PointerValue<'ctx>> {
+        let entry = self.builder.get_insert_block()?.get_parent()?.get_first_basic_block()?;
+        let b = self.ctx.create_builder();
+        match entry.get_first_instruction() {
+            Some(first) => b.position_before(&first),
+            None => b.position_at_end(entry),
+        }
+        if n == 1 {
+            return b.build_alloca(sty, "struct").ok();
+        }
+        let i64t = self.ctx.i64_type();
+        let all = b.build_alloca(sty.array_type(n), "structs").ok()?;
+        let turn = b.build_alloca(i64t, "turn").ok()?;
+        b.build_store(turn, i64t.const_zero()).ok()?;
+        let bd = &self.builder;
+        let i = bd.build_load(i64t, turn, "i").ok()?.into_int_value();
+        let next = bd.build_int_add(i, i64t.const_int(1, false), "next").ok()?;
+        let next = bd.build_and(next, i64t.const_int(u64::from(n) - 1, false), "next").ok()?;
+        bd.build_store(turn, next).ok()?;
+        // SAFETY: `i` começa em 0 e a máscara mantém-no abaixo de `n`, o tamanho de `all`.
+        unsafe { bd.build_in_bounds_gep(sty, all, &[i], "struct").ok() }
+    }
+
     /// Chama um intrínseco do LLVM que mexe no ponteiro da pilha.
     fn stack_intrinsic(&self, name: &str, args: &[inkwell::values::BasicMetadataValueEnum<'ctx>]) -> Option<inkwell::values::CallSiteValue<'ctx>> {
         let ptr = self.ctx.ptr_type(AddressSpace::default());
@@ -670,7 +694,7 @@ impl<'ctx> Codegen<'ctx> {
         let mut sp = None;
         if again {
             // Os agregados reservados a meio do corpo só se largam com o frame, que agora não acaba.
-            let grows = |i: &Inst| matches!(i, Inst::StructMake { .. } | Inst::TupleMake { .. } | Inst::Binary { op: BinOp::Pow, .. });
+            let grows = |i: &Inst| matches!(i, Inst::TupleMake { .. } | Inst::Binary { op: BinOp::Pow, .. });
             if f.blocks.iter().flat_map(|b| &b.insts).any(grows) {
                 sp = Some(self.stack_intrinsic("llvm.stacksave", &[])?.try_as_basic_value().left()?);
             }
@@ -1078,9 +1102,10 @@ impl<'ctx> Codegen<'ctx> {
                     let ptr = self.ayval_payload_ptr(sval)?;
                     some(ptr.into())
                 } else {
-                    // Caminho RÁPIDO (campos escalares): agregado numa `alloca` por valor.
+                    // Caminho RÁPIDO (campos escalares): agregado numa `alloca` por valor. Fica no bloco de
+                    // entrada, para um ciclo não gastar pilha em cada volta.
                     let sty = self.struct_ty(*struct_idx);
-                    let sptr = self.builder.build_alloca(sty, "struct").ok()?;
+                    let sptr = self.struct_slot(sty, crate::escape::slots(f, inst)?)?;
                     for (fi, fv) in fields.iter().enumerate() {
                         let v = self.val(values, *fv)?;
                         let fptr = self

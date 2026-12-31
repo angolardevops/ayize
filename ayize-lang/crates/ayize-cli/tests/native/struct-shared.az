@@ -1,0 +1,49 @@
+// Um struct partilhado com uma lista, um mapa, uma closure ou uma função sem tipos: uma mutação vê-se dos dois lados.
+struct P { x: int, y: int }
+struct F { v: float, ok: bool }
+fn same(p: P) { return p }
+fn bump(p) { p.x = p.x + 100 }
+
+fn captured() {
+  let a = P { x: 1, y: 2 }
+  let f = fn(d) => a.x + d
+  let c = a
+  c.x = 5
+  print(f(1))
+}
+
+fn main() {
+  let a = P { x: 1, y: 2 }
+  let xs = [a]
+  a.x = 9
+  print(xs[0].x)
+
+  let b = same(a)
+  b.x = 10
+  print(a.x)
+
+  let m = {"k": a}
+  a.y = 11
+  print("${m}")
+
+  bump(a)
+  print(a.x)
+
+  captured()
+
+  let mut i = 0
+  while i < 3 {
+    a.x = i
+    xs.push(a)
+    i = i + 1
+  }
+  print(xs.len())
+  print(xs[1].x)
+
+  let g = F { v: 1.5, ok: false }
+  let gs = [g]
+  g.ok = true
+  g.v = 2.5
+  print(gs[0].ok)
+  print(gs[0].v)
+}

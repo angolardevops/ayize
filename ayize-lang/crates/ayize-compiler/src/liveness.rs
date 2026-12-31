@@ -49,15 +49,7 @@ impl CrossBlock {
             for inst in &b.insts {
                 for_each_operand(inst, &mut note);
             }
-            match &b.term {
-                Terminator::Ret(Some(v)) => note(*v),
-                Terminator::Again { args } | Terminator::TailCall { args, .. } => args.iter().for_each(|v| note(*v)),
-                Terminator::TailClosure { callee, args, .. } => {
-                    note(*callee);
-                    args.iter().for_each(|v| note(*v));
-                }
-                _ => {}
-            }
+            for_each_ref_operand(&b.term, &mut note);
         }
 
         let mut out = CrossBlock {
@@ -112,8 +104,21 @@ impl CrossBlock {
     }
 }
 
+/// Visita os operandos de um terminador que podem ser refcontados ou structs (uma condição nunca o é).
+pub(crate) fn for_each_ref_operand(t: &Terminator, f: &mut impl FnMut(ValueId)) {
+    match t {
+        Terminator::Ret(Some(v)) => f(*v),
+        Terminator::Again { args } | Terminator::TailCall { args, .. } => args.iter().copied().for_each(f),
+        Terminator::TailClosure { callee, args, .. } => {
+            f(*callee);
+            args.iter().copied().for_each(f);
+        }
+        _ => {}
+    }
+}
+
 /// Os blocos para onde um terminador pode saltar.
-fn successors(t: &Terminator) -> Vec<usize> {
+pub(crate) fn successors(t: &Terminator) -> Vec<usize> {
     let ix = |b: &BlockId| b.0 as usize;
     match t {
         Terminator::Br(b) => vec![ix(b)],
@@ -129,7 +134,7 @@ fn successors(t: &Terminator) -> Vec<usize> {
 
 /// Visita os operandos de uma instrução. Exaustivo de propósito (sem `_`): uma instrução nova que
 /// aqui faltasse seria um uso invisível, isto é, um valor libertado cedo de mais.
-fn for_each_operand(inst: &Inst, f: &mut impl FnMut(ValueId)) {
+pub(crate) fn for_each_operand(inst: &Inst, f: &mut impl FnMut(ValueId)) {
     match inst {
         Inst::ConstInt(_)
         | Inst::ConstFloat(_)

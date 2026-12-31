@@ -1,0 +1,14 @@
+// Um struct criado em cada volta não pode gastar pilha.
+struct P { x: int, y: int }
+fn deep(p: P, n: int) -> int { if n == 0 { return p.x }  return deep(p, n - 1) + p.y - p.y }
+
+fn main() {
+  let mut s = 0
+  let mut i = 0
+  while i < 3000000 {
+    let p = P { x: i, y: 2 }
+    s = s + deep(p, 2)
+    i = i + 1
+  }
+  print(s)
+}
