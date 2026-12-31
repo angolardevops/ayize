@@ -1,0 +1,11 @@
+// O mesmo com um método, num `for`; o primeiro struct não muda.
+struct P { x: int, y: int }
+impl P { fn passo(self, d: int) -> P { return P { x: self.x + d, y: self.y } } }
+fn main() {
+    let mut p = P { x: 1, y: 2 }
+    let first = p
+    for i in 0..5 { p = p.passo(i) }
+    print(p.x)
+    print(p.y)
+    print(first.x)
+}

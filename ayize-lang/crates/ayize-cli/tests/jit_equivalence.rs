@@ -438,6 +438,14 @@ const CORPUS: &[Case] = &[
     c("import linalg\nfn main() { let a = linalg.ones([2])  print(a + a)  print(a == a) }\n"),
     // um método do programa com o nome de um de `bytes`: o receptor pode ser o struct.
     fb("struct P { n: string }\nimpl P { fn hex(self) -> string { return \"p\" } }\nfn f(x) { print(x.hex()) }\nfn main() { f(P { n: \"a\" }) }\n"),
+    // ── structs devolvidos por funções e métodos: os mesmos programas do `aot_native` ──
+    c(include_str!("native/struct-return.az")),
+    c(include_str!("native/struct-return-method.az")),
+    c(include_str!("native/struct-return-fields.az")),
+    c(include_str!("native/struct-return-nested.az")),
+    c(include_str!("native/struct-return-alias.az")),
+    // ler um campo de um struct que está dentro de outro ainda não se compila.
+    fb("struct P { x: int }\nstruct L { a: P, b: P }\nfn f(l: L) -> L { return L { a: l.b, b: P { x: l.b.x + 1 } } }\nfn main() {\n  let mut l = L { a: P { x: 1 }, b: P { x: 2 } }\n  for _i in 0..3 { l = f(l) }\n  print(l)\n}\n"),
     // ── as chaves do `crypto` (AEP-0063): os mesmos programas do `aot_native` ──
     c(include_str!("native/crypto-seal.az")),
     c(include_str!("native/crypto-kem.az")),

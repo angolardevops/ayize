@@ -1,0 +1,14 @@
+// Campos string, float e bool.
+struct Q { name: string, v: float }
+struct F { a: float, ok: bool }
+fn q(s: Q) -> Q { return Q { name: s.name + "!", v: s.v * 2.0 } }
+fn f(s: F) -> F { return F { a: s.a + 0.5, ok: s.a > 1.0 } }
+fn main() {
+    let mut a = Q { name: "ana", v: 1.5 }
+    let mut b = F { a: 0.5, ok: false }
+    for _i in 0..4 { a = q(a)  b = f(b) }
+    print(a.name)
+    print(a.v)
+    print(b.a)
+    print(b.ok)
+}

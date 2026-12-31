@@ -39,6 +39,12 @@ fn native_binary_matches_interpreter() {
         include_str!("native/crypto-kem.az"),
         include_str!("native/crypto-sign.az"),
         include_str!("native/crypto-password.az"),
+        // structs devolvidos por funções e métodos.
+        include_str!("native/struct-return.az"),
+        include_str!("native/struct-return-method.az"),
+        include_str!("native/struct-return-fields.az"),
+        include_str!("native/struct-return-nested.az"),
+        include_str!("native/struct-return-alias.az"),
         "fn fib(n: int) -> int { if n < 2 { return n } return fib(n-1) + fib(n-2) }\nfn main() -> int { return fib(20) }\n",
         "fn area(r: float) -> float { return 3.0 * r * r }\nfn main() -> float { return area(2.0) / 2.0 }\n",
         "fn main() -> bool { let a = 3 > 1 && 2 < 5  return a }\n",
