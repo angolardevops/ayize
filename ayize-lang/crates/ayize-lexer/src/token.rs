@@ -7,6 +7,28 @@
 
 use logos::{Lexer, Logos};
 
+/// Um literal decimal: o valor, e o texto de onde veio. O `float` não chega: um `decimal` (AEP-0074) lê-se do
+/// texto, porque `1.10` e `0.1234567890123456789` não sobrevivem a 64 bits.
+#[derive(Clone)]
+pub struct FloatLit {
+    pub value: f64,
+    /// Como está no código, com os `_`.
+    pub text: Box<str>,
+}
+
+impl PartialEq for FloatLit {
+    fn eq(&self, o: &FloatLit) -> bool {
+        self.value == o.value
+    }
+}
+
+// O valor chega para as mensagens de erro do parser.
+impl std::fmt::Debug for FloatLit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.value.fmt(f)
+    }
+}
+
 /// O valor de um literal inteiro, em qualquer base e com `_` entre algarismos (`0xFF`, `0b1010`,
 /// `1_000`). O padrão aceita algarismos a mais (`0b12`) para o erro ser um só, e não dois tokens.
 fn int_value(text: &str) -> Option<u64> {
@@ -29,8 +51,9 @@ fn lex_int(lex: &mut Lexer<Token>) -> Option<i64> {
     }
 }
 
-fn lex_float(lex: &mut Lexer<Token>) -> Option<f64> {
-    lex.slice().replace('_', "").parse().ok()
+fn lex_float(lex: &mut Lexer<Token>) -> Option<FloatLit> {
+    let value = lex.slice().replace('_', "").parse().ok()?;
+    Some(FloatLit { value, text: lex.slice().into() })
 }
 
 /// Lê uma string `"..."` a partir da aspa de abertura (já consumida). Suporta
@@ -190,7 +213,7 @@ pub enum Token {
     // learning rates e constantes em ML — a doc usava `lr: 2e-4` e não parseava.
     #[regex(r"[0-9][0-9_]*\.[0-9][0-9_]*([eE][+-]?[0-9]+)?", lex_float)]
     #[regex(r"[0-9][0-9_]*[eE][+-]?[0-9]+", lex_float, priority = 5)]
-    Float(f64),
+    Float(FloatLit),
     // O literal é sempre NÃO-negativo (o `-` é um operador). `9223372036854775808`
     // (= 2^63, só válido como `-9223372036854775808` = `i64::MIN`) é lexado como
     // `Int(i64::MIN)` — um valor que nenhum outro literal produz — e o parser aceita-o

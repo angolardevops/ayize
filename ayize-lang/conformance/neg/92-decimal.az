@@ -1,0 +1,26 @@
+// Um `decimal` só se mistura com inteiros e com literais: o `check` apanha o resto (AEP-0074).
+struct P { v: decimal }
+
+fn pay(x: decimal) -> decimal { return x }
+
+fn ok(f: float) -> Result<decimal, string> { return Ok(f) }
+
+fn main() {
+    let d: decimal = 1.5
+    let f = 2.5
+    let n = 3
+    print(d * n, d * 2.5)
+    print(d * f)
+    print(d == f)
+    print(f in [d])
+    print(d ** 2)
+    print(d & 1)
+    print(d + "a")
+    print(pay(n))
+    print(P { v: f })
+    print(float(d))
+    print(d.cents())
+    print(d.mul(f, dp: 2))
+    let long: decimal = 0.12345678901234567890123456789
+    print(long, ok(f))
+}

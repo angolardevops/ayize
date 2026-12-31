@@ -361,7 +361,7 @@ fn integer(e: &Expr) -> Option<i64> {
 /// O valor de um literal numérico, com sinal.
 fn number(e: &Expr) -> Option<f64> {
     match e {
-        Expr::Float(x) => Some(*x),
+        Expr::Float(x) => Some(x.value),
         Expr::Unary { op: UnOp::Neg, expr } => number(expr).map(|x| -x),
         _ => integer(e).map(|n| n as f64),
     }

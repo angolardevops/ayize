@@ -126,15 +126,15 @@ fn modulos(html: &str) -> BTreeMap<String, Vec<Item>> {
 fn metodos(html: &str) -> BTreeMap<String, Vec<Item>> {
     let tabela = include_str!("../../ayize-interp/src/arity.rs");
     let paginas =
-        [("list", "m-lista"), ("string", "m-string"), ("map", "m-mapa"), ("set", "m-conjunto"), ("iter", "iter"), ("tensor", "linalg")];
+        [("list", "m-lista"), ("string", "m-string"), ("map", "m-mapa"), ("set", "m-conjunto"), ("decimal", "m-decimal"), ("iter", "iter"), ("tensor", "linalg")];
     paginas
         .iter()
         .map(|(tipo, pagina)| {
             let corpo = tabela.split_once(&format!("fn {tipo}(")).unwrap_or_else(|| panic!("falta `{tipo}` em arity.rs")).1;
             let corpo = &corpo[..corpo.find("\n}\n").expect("fim da função")];
             let mut nomes: BTreeSet<&str> = corpo.split('"').skip(1).step_by(2).collect();
-            if pagina.starts_with("m-") {
-                nomes.insert("len"); // comum a todos, e por isso fora da tabela
+            if pagina.starts_with("m-") && *tipo != "decimal" {
+                nomes.insert("len"); // comum a todos os que têm elementos, e por isso fora da tabela
             }
             let sec = seccao(html, pagina);
             let (soltos, corridos) = codigos(sec);

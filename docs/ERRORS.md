@@ -344,6 +344,7 @@ Funções nativas, I/O e formatos:
 | `E0620` | o processo acabou a meio de um teste: um `os.exit`, um sinal ou uma biblioteca nativa que rebentou | para testar um programa que sai, corre-o com `os.exec` |
 | `E0621` | um teste acabou e deixou tarefas `spawn` bloqueadas para sempre, ou ainda a correr 5 s depois | fecha o canal em que esperam, espera por elas com `wait()` ou cancela-as com `cancel()` |
 | `E0622` | um teste demorou mais do que o `--timeout` do `ayize test` | vê em que espera (um ciclo sem fim, um canal, a rede), ou aumenta o limite |
+| `E0640` | um resultado ou um literal que não cabe num `decimal` (28 algarismos) sem arredondar | escolhe onde arredondar: `x.mul(y, dp: 10)`, `x.div(y, dp: 10)`, `x.pow(n, dp: 10)`; ou escreve menos algarismos |
 | `E0600`–`E0606` | erros de imagem PPM (cabeçalho/dimensões/maxval/dados truncados) | usa um P6 binário de 8 bits válido |
 | `E0590`–`E0599` | erros de compilação de regex (carácter inesperado, `(`/`[` desequilibrado, `\` final, backreferences não suportadas, …) | corrige o padrão |
 | `E0588` | regex: o orçamento de passos esgotou-se (um padrão que volta a percorrer o texto vezes sem conta) | simplifica o padrão, ou aplica-o a textos mais curtos |
@@ -534,7 +535,7 @@ fn main() {
 
 ```console
 $ ayize lint divzero.az
-divzero.az: [W0010] warning: division by zero (fails at runtime if the dividend is an integer)
+divzero.az: [W0010] warning: division by zero (fails at runtime unless the dividend is a float)
 ```
 
 `W0011` — condição constante: `if true`/`if false` (ramo redundante) e `while false`

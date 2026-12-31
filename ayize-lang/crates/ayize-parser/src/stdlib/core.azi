@@ -65,7 +65,8 @@ fn join(separator: string) -> string
 fn sum() -> T
 fn min() -> ?T
 fn max() -> ?T
-fn mean() -> ?float
+// Uma lista de `decimal` tem média `decimal`.
+fn mean() -> ?float | ?decimal
 
 type set<T>
 fn len() -> int
@@ -119,6 +120,23 @@ fn pad_start(width: int, fill?: string) -> string
 fn pad_end(width: int, fill?: string) -> string
 fn to_int() -> Result<int, string>
 fn to_float() -> Result<float, string>
+fn to_decimal() -> Result<decimal, string>
+
+// `mode`: "half_even" (por omissão), "half_up", "half_down", "up", "down", "ceil" ou "floor".
+type decimal
+fn round(dp: int, mode?: string) -> decimal
+fn mul(other: decimal | integer, dp: int, mode?: string) -> decimal
+fn div(other: decimal | integer, dp: int, mode?: string) -> decimal
+fn pow(n: int, dp: int, mode?: string) -> decimal
+fn abs() -> decimal
+fn sign() -> int
+fn trunc() -> decimal
+fn scale() -> int
+fn to_float() -> float
+fn to_int() -> Result<int, string>
+
+type float
+fn to_decimal(dp: int) -> Result<decimal, string>
 
 type tuple
 fn len() -> int

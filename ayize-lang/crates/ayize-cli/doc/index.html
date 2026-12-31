@@ -170,6 +170,7 @@
   <a href="#m-string">String</a>
   <a href="#m-mapa">Mapa</a>
   <a href="#m-conjunto">Conjunto</a>
+  <a href="#m-decimal">Decimal</a>
 </details>
 <details><summary>Colecções e texto</summary>
   <a href="#collections">collections</a>
@@ -2810,6 +2811,7 @@ fn main() {
   <tr><td><code>u8</code> <code>u16</code> <code>u32</code> <code>u64</code></td><td><code>u8(200)</code></td><td>inteiros sem sinal, de 8 a 64 bits (ver <a href="#types-tamanho-fixo">números de tamanho fixo</a>)</td></tr>
   <tr><td><code>float</code></td><td><code>3.14</code> · <code>2e-4</code> · <code>1.5E+10</code></td><td>vírgula flutuante de 64 bits (notação científica incluída)</td></tr>
   <tr><td><code>f32</code></td><td><code>let p: f32 = 0.5</code></td><td>vírgula flutuante de 32 bits</td></tr>
+  <tr><td><code>decimal</code></td><td><code>let p: decimal = 19.90</code></td><td>número exacto de base 10, com 28 algarismos (ver <a href="#types-decimal">números exactos</a>)</td></tr>
   <tr><td><code>bool</code></td><td><code>true</code>, <code>false</code></td><td> </td></tr>
   <tr><td><code>string</code></td><td><code>"hello"</code></td><td>interpolação <code>${...}</code> e escapes <code>\n \t \" \\</code>; <code>s[i]</code> é O(1); <code>s.repeat(n)</code> acima de 1 GiB é <code>E0559</code></td></tr>
   <tr><td>lista</td><td><code>[1, 2, 3]</code></td><td>indexável e iterável; pode misturar tipos, excepto onde uma anotação como <code>[int]</code> os fixa; <code>sort()</code> é uma ordem total (<code>NaN</code> fica no fim) e <code>min()</code>/<code>max()</code> devolvem <code>NaN</code> se algum elemento o for</td></tr>
@@ -2826,7 +2828,7 @@ let xs  = [10, 20, 30]         // list
 let pair = (1, "one", true)    // tuple
 let m   = { "a": 1, "b": 2 }   // map
 print(n, pi, ok, s, xs, pair, m)   // =&gt; 42 3.14159 true Ana [10, 20, 30] (1, one, true) {a: 1, b: 2}</code></pre>
-<p>O que cada tipo sabe fazer: <a href="#m-lista">lista</a> · <a href="#m-string">string</a> · <a href="#m-mapa">mapa</a> · <a href="#m-conjunto">conjunto</a>.</p>
+<p>O que cada tipo sabe fazer: <a href="#m-lista">lista</a> · <a href="#m-string">string</a> · <a href="#m-mapa">mapa</a> · <a href="#m-conjunto">conjunto</a> · <a href="#m-decimal">decimal</a>.</p>
 
 <h2 id="types-fatias">Fatias</h2>
 <p>Uma <strong>fatia</strong> é um pedaço de uma lista, de uma string ou de <code>bytes</code>, com um intervalo
@@ -2913,6 +2915,36 @@ Traceback (most recent call last):
 [E0521] integer overflow: 255 + 1 does not fit in u8</code></pre>
 <p>Os nomes do Rust e do Go também servem: <code>i64</code> e <code>isize</code> são <code>int</code>, <code>f64</code> é <code>float</code>, <code>byte</code> é <code>u8</code>, <code>uint</code> e <code>usize</code> são <code>u64</code>.</p>
 <div class="note"><p><strong>Os limites de hoje.</strong> Um índice pode ser de qualquer tipo inteiro, mas os extremos de um intervalo (<code>0..n</code>) e quase todas as funções da biblioteca pedem <code>int</code> ou <code>float</code>: passa-lhes <code>int(n)</code> ou <code>float(x)</code>. Um programa com estes tipos ainda não compila com <code>build --native</code>, e o <code>--jit</code> corre-o no interpretador.</p></div>
+<h2 id="types-decimal">Números exactos: <code>decimal</code></h2>
+<p>Um <code>float</code> guarda fracções de base 2, e <code>0.1</code> não é uma delas: fica o número mais próximo, e o erro cresce em cada soma. Para medir ou treinar um modelo não faz diferença. Para dinheiro, impostos ou uma factura que tem de bater certo, faz. Um <code>decimal</code> guarda os algarismos em base 10, tal como se escrevem.</p>
+<pre data-doc="corre"><code>print(0.1 + 0.2)
+
+let sum: decimal = 0.1 + 0.2
+print(sum, sum == 0.3)
+
+let price: decimal = 19.90
+print(price * 3, (price * 0.14).round(dp: 2))</code></pre>
+<pre class="out"><code class="text">0.30000000000000004
+0.3 true
+59.70 2.79</code></pre>
+<p>O literal toma o tipo do sítio onde está, como nos números de tamanho fixo, e é lido do texto, sem passar por <code>float</code>.</p>
+<ul>
+<li>Guarda 28 algarismos, com até 28 casas decimais. <code>1.10</code> escreve-se <code>1.10</code>, e é igual a <code>1.1</code>.</li>
+<li>Uma soma, uma subtracção ou um produto dá o valor exacto, ou o erro <a href="#E0640"><code>E0640</code></a>. Nunca arredonda sem se pedir.</li>
+<li>Uma divisão pode não ter fim: <code>/</code> arredonda à última casa que cabe. Para escolher onde arredondar, usa <a href="#m-decimal-div"><code>div</code></a>.</li>
+<li>Mistura-se com inteiros, porque a conversão é sempre exacta. Com um <code>float</code> é um erro:</li>
+</ul>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>let price: decimal = 19.90
+let rate = 0.14
+print(price * rate)</code></pre>
+<pre class="out bad"><code class="text">  File "example.az", line 3
+    print(price * rate)
+    ^^^^^^^^^^^^^^^^^^^
+[E0510] error: invalid operation `*` between decimal and float: the result would not be exact (write the number as a literal, or convert it: `x.to_decimal(dp: 2)`)
+
+example.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
+<p>Todos os métodos, e como se converte: <a href="#m-decimal">métodos de decimal</a>.</p>
+<div class="note"><p><strong>Os limites de hoje.</strong> Um <code>decimal</code> ainda não entra em JSON, SQL, CSV nem num <code>Frame</code>: o JSON dá o erro <code>E0535</code>, e a solução é escrevê-lo como texto, com <code>str(x)</code>. As contas são mais lentas do que com <code>float</code>. Um programa que o use não compila com <code>build --native</code>, e o <code>--jit</code> corre-o no interpretador. O tipo de um parâmetro de uma função anónima não é verificado, com este tipo como com os outros.</p></div>
 </section>
 
 <section class="page" id="strings">
@@ -7058,7 +7090,7 @@ ana, rui, ana</code></pre>
   <tr id="m-lista-sum"><td><code>sum()</code></td><td>número</td><td>O(n)</td><td><code>int</code> se todos o forem; lista vazia dá <code>0</code>; o excesso é <code>E0521</code></td></tr>
   <tr id="m-lista-min"><td><code>min()</code></td><td>número ou <code>nil</code></td><td>O(n)</td><td>lista vazia dá <code>nil</code></td></tr>
   <tr id="m-lista-max"><td><code>max()</code></td><td>número ou <code>nil</code></td><td>O(n)</td><td>lista vazia dá <code>nil</code></td></tr>
-  <tr id="m-lista-mean"><td><code>mean()</code></td><td><code>float</code> ou <code>nil</code></td><td>O(n)</td><td>média; lista vazia dá <code>nil</code></td></tr>
+  <tr id="m-lista-mean"><td><code>mean()</code></td><td><code>float</code> ou <code>nil</code></td><td>O(n)</td><td>média; lista vazia dá <code>nil</code>, e uma de <code>decimal</code> dá um <code>decimal</code></td></tr>
 </table>
 <pre data-doc="corre"><code>let times = [120, 45, 300]
 print(times.sort(), times.sort_desc())
@@ -7145,17 +7177,18 @@ coffee..  12</code></pre>
   <tr id="m-string-chars"><td><code>chars()</code></td><td>lista</td><td>O(n)</td><td>uma string por carácter</td></tr>
   <tr id="m-string-to_int"><td><code>to_int()</code></td><td><code>Result</code></td><td>O(n)</td><td>ignora espaços nas pontas; texto que não é um inteiro dá <code>Err</code></td></tr>
   <tr id="m-string-to_float"><td><code>to_float()</code></td><td><code>Result</code></td><td>O(n)</td><td>o mesmo, para decimais</td></tr>
+  <tr id="m-string-to_decimal"><td><code>to_decimal()</code></td><td><code>Result</code></td><td>O(n)</td><td>o mesmo, para um <a href="#m-decimal"><code>decimal</code></a>, sem perder algarismos</td></tr>
   <tr id="m-string-to_bytes"><td><code>to_bytes()</code></td><td><code>bytes</code></td><td>O(n)</td><td>os bytes em UTF-8, compactos</td></tr>
   <tr id="m-string-bytes"><td><code>bytes()</code></td><td>lista de <code>int</code></td><td>O(n)</td><td>os mesmos bytes numa lista; para muitos dados, prefere <code>to_bytes</code></td></tr>
 </table>
 <pre data-doc="corre"><code>print("a,,b".split(","), "one\ntwo\n".lines(), "olá".chars())
 print("é".len(), "é".to_bytes().len(), "é".bytes())
-print(" 42 ".to_int(), "2.5".to_float())
+print(" 42 ".to_int(), "2.5".to_float(), "2.50".to_decimal())
 print("4x".to_int())
 print(unwrap_or("4x".to_int(), 0))</code></pre>
 <pre class="out"><code class="text">[a, , b] [one, two] [o, l, á]
 1 2 [195, 169]
-Ok(42) Ok(2.5)
+Ok(42) Ok(2.5) Ok(2.50)
 Err(cannot parse `4x` as int)
 0</code></pre>
 <h2 id="m-string-escolher">Quando não usar</h2>
@@ -7260,6 +7293,77 @@ true</code></pre>
 [E0510] error: argument 1 of `set.union` expects set&lt;int&gt;, found list&lt;int&gt;
 
 example.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
+</section>
+
+<section class="page" id="m-decimal">
+<p class="eyebrow">Biblioteca · tipos nativos</p>
+<h1>Métodos de decimal</h1>
+<p class="lead">Um <code>decimal</code> faz contas exactas em base 10. Os métodos servem para dizer onde se arredonda, e para entrar e sair do tipo.</p>
+<p class="see"><a href="#types-decimal">O conceito por trás</a> <a href="#types-tamanho-fixo">Números de tamanho fixo</a> <a href="#math">math</a></p>
+<p>As contas com <code>+ - * / %</code> e as comparações estão em <a href="#types-decimal">Tipos</a>. Em <code>mul</code> e <code>div</code>, <code>x</code> é um <code>decimal</code>, um inteiro ou um literal. <code>dp</code> é o número de casas decimais (<em>decimal places</em>).</p>
+<table>
+  <tr><th>Método</th><th>Devolve</th><th>Comportamento</th></tr>
+  <tr id="m-decimal-round"><td><code>round(dp, mode?)</code></td><td><code>decimal</code></td><td>com <code>dp</code> casas decimais, de 0 a 28; completa com zeros</td></tr>
+  <tr id="m-decimal-mul"><td><code>mul(x, dp, mode?)</code></td><td><code>decimal</code></td><td>o produto exacto, arredondado uma só vez</td></tr>
+  <tr id="m-decimal-div"><td><code>div(x, dp, mode?)</code></td><td><code>decimal</code></td><td>o quociente exacto, arredondado uma só vez; por zero é <code>E0501</code></td></tr>
+  <tr id="m-decimal-pow"><td><code>pow(n, dp, mode?)</code></td><td><code>decimal</code></td><td>potência inteira, arredondada uma só vez; <code>n</code> negativo é <code>E0512</code></td></tr>
+  <tr id="m-decimal-abs"><td><code>abs()</code></td><td><code>decimal</code></td><td>sem o sinal</td></tr>
+  <tr id="m-decimal-sign"><td><code>sign()</code></td><td><code>int</code></td><td><code>-1</code>, <code>0</code> ou <code>1</code></td></tr>
+  <tr id="m-decimal-trunc"><td><code>trunc()</code></td><td><code>decimal</code></td><td>só a parte inteira</td></tr>
+  <tr id="m-decimal-scale"><td><code>scale()</code></td><td><code>int</code></td><td>quantas casas decimais tem escritas</td></tr>
+  <tr id="m-decimal-to_float"><td><code>to_float()</code></td><td><code>float</code></td><td>o <code>float</code> mais próximo; pode perder algarismos</td></tr>
+  <tr id="m-decimal-to_int"><td><code>to_int()</code></td><td><code>Result</code></td><td><code>Err</code> se houver parte decimal ou se não couber em <code>int</code></td></tr>
+</table>
+<pre data-doc="corre"><code>let price: decimal = 19.99
+
+print(price.mul(0.14, dp: 2), price.div(3, dp: 4))
+print(price.round(dp: 1), price.round(dp: 1, mode: "down"))
+
+let rate: decimal = 1.05
+print(rate.pow(10, dp: 6))
+
+let debt: decimal = -7.50
+print(debt.abs(), debt.sign(), debt.trunc(), debt.scale())
+print(debt.to_float(), debt.to_int(), debt.trunc().to_int())</code></pre>
+<pre class="out"><code class="text">2.80 6.6633
+20.0 19.9
+1.628895
+7.50 -1 -7 2
+-7.5 Err(-7.50 is not an integer: round it first (`x.round(dp: 0)` or `x.trunc()`)) Ok(-7)</code></pre>
+<h2 id="m-decimal-modos">Modos de arredondamento</h2>
+<p>Sem <code>mode</code>, vale <code>"half_even"</code>: um valor mesmo a meio vai para o algarismo par, para os erros não se acumularem sempre no mesmo sentido. Muitas facturas pedem <code>"half_up"</code>, que se afasta do zero. <code>"up"</code> e <code>"down"</code> afastam-se e aproximam-se do zero; <code>"ceil"</code> e <code>"floor"</code> sobem e descem.</p>
+<pre data-doc="corre"><code>let half: decimal = 2.5
+for mode in ["half_even", "half_up", "half_down", "up", "down", "ceil", "floor"] {
+    print(mode, half.round(dp: 0, mode: mode), (-half).round(dp: 0, mode: mode))
+}</code></pre>
+<pre class="out"><code class="text">half_even 2 -2
+half_up 3 -3
+half_down 2 -2
+up 3 -3
+down 2 -2
+ceil 3 -2
+floor 2 -3</code></pre>
+<h2 id="m-decimal-converter">Converter para decimal</h2>
+<table>
+  <tr><th>De</th><th>Escreve</th><th>Devolve</th></tr>
+  <tr><td>texto</td><td><code>s.to_decimal()</code></td><td><code>Result</code>; só aceita algarismos, um sinal e um ponto</td></tr>
+  <tr><td><code>float</code></td><td><code>x.to_decimal(dp: 2)</code></td><td><code>Result</code>; <code>Err</code> para <code>NaN</code>, infinito ou um número grande demais</td></tr>
+  <tr><td>inteiro</td><td><code>n.to_decimal()</code></td><td><code>decimal</code>; cabe sempre</td></tr>
+</table>
+<pre data-doc="corre"><code>print("19.90".to_decimal(), "19,90".to_decimal())
+print(2.5.to_decimal(dp: 2), 7.to_decimal())</code></pre>
+<pre class="out"><code class="text">Ok(19.90) Err(cannot parse `19,90` as decimal)
+Ok(2.50) 7</code></pre>
+<h2 id="m-decimal-erro-comum">Erro comum: um resultado que não cabe</h2>
+<p>O produto tem tantas casas como os dois factores juntos. Se passar dos 28 algarismos, é um erro, porque arredondar é uma decisão tua:</p>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>let x: decimal = 0.1234567890123456789
+print(x * x)</code></pre>
+<pre class="out bad"><code class="text">Traceback (most recent call last):
+  File "example.az", line 2, in main
+    print(x * x)
+    ^^^^^^^^^^^^
+[E0640] 0.1234567890123456789 * 0.1234567890123456789 does not fit in a decimal without rounding (up to 28 digits; use `.mul`, `.div` or `.round` with `dp:` to choose where to round)</code></pre>
+<p>Diz onde queres arredondar: <code>x.mul(x, dp: 10)</code>.</p>
 </section>
 
 <section class="page" id="collections">
@@ -7940,6 +8044,7 @@ true</code></pre>
 <ul>
 <li><code>int</code> tem 64 bits; os outros inteiros têm o <a href="#types-tamanho-fixo">tamanho do nome</a>. Um resultado que não cabe é o erro <code>E0521</code>, nunca um número errado.</li>
 <li>Os números de tamanho fixo não se misturam: <code>u8</code> com <code>int</code> é o erro <code>E0510</code>, mas um número escrito no código toma o tipo do outro operando.</li>
+<li>Um <code>decimal</code> mistura-se com qualquer inteiro, e o resultado é um <code>decimal</code>. Com um <code>float</code> é o erro <code>E0510</code>, até no <code>==</code>.</li>
 <li>Dois inteiros comparam-se pelo valor com <code>==</code>, seja qual for o tipo: <code>u8(1) == 1</code>.</li>
 <li><code>/</code> entre inteiros corta a parte decimal em direcção a zero. <code>%</code> fica com o sinal do primeiro operando.</li>
 <li>Um <code>int</code> com um <code>float</code> dá um <code>float</code>.</li>
@@ -8849,6 +8954,7 @@ selecção dos mais comuns:</p>
   <tr id="E0620"><td><code>E0620</code></td><td>o processo acabou a meio de um <a href="#test-isolado">teste</a>: um <code>os.exit</code>, um sinal ou uma biblioteca nativa que rebentou</td></tr>
   <tr id="E0621"><td><code>E0621</code></td><td>um teste deixou <a href="#test-tarefas">tarefas</a> bloqueadas para sempre, ou ainda a correr 5 segundos depois</td></tr>
   <tr id="E0622"><td><code>E0622</code></td><td>um teste demorou mais do que o <a href="#test-limites"><code>--timeout</code></a> do <code>ayize test</code></td></tr>
+  <tr id="E0640"><td><code>E0640</code></td><td>um resultado ou um literal que não cabe num <a href="#types-decimal"><code>decimal</code></a> sem arredondar</td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>aviso: <code>type</code> de registo deprecado; <code>ayize fix</code> reescreve-o em <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>aviso: <code>graph</code>, <code>dataset</code> ou <code>checkpoint</code>, <a href="#keywords-deprecated">deprecados</a></td></tr>
   <tr id="W0023"><td><code>W0023</code></td><td>aviso: <code>[workspace]</code> no <code>Ayize.toml</code> é ignorado, porque os workspaces ainda não existem</td></tr>
@@ -9157,6 +9263,7 @@ aceite, e <code>Accepted</code> que foi, mesmo que falte implementar uma parte. 
   <tr id="aep-67"><td>67</td><td>Correcções da toolchain: versões mínimas, <code>ayize test</code> sem <code>main()</code> e fim dos descritores <code>deploy</code>/<code>serve</code></td><td>Accepted</td></tr>
   <tr id="aep-68"><td>68</td><td>Gerir um projecto: <code>remove</code>, <code>clean</code>, <code>--offline</code>, <code>--locked</code>, workspaces e <code>ayize ci</code></td><td>Accepted</td></tr>
   <tr id="aep-73"><td>73</td><td>Testes: anotações com argumentos, asserções que mostram os valores e snapshots</td><td>Accepted</td></tr>
+  <tr id="aep-74"><td>74</td><td><code>decimal</code> e <code>Monetary</code>: contas exactas em base 10 e moedas ISO 4217</td><td>Accepted</td></tr>
 </table>
 </section>
 

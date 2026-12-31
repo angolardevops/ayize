@@ -22,6 +22,7 @@ mpi = ["ayize-stdlib/mpi"]
 [dependencies]
 ayize-lexer = { path = "../ayize-lexer" }
 ayize-parser = { path = "../ayize-parser" }
+ayize-decimal = { path = "../ayize-decimal" }
 ayize-stdlib = { path = "../ayize-stdlib" }
 ayize-ffi = { path = "../ayize-ffi" }
 # Event loop do reactor do `http.serve` (AEP-0040). Compilado no binário.

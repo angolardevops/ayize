@@ -950,9 +950,8 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
         Expr::Int(n) => n.to_string(),
         Expr::Big(n) => n.to_string(),
         Expr::Spelled(text, _) => text.clone(),
-        // `{:?}` dá a representação mais curta que faz round-trip e mantém SEMPRE o ponto
-        // decimal (3.0 → "3.0", não "3"), preservando o tipo float (pilar: sem perdas).
-        Expr::Float(x) => format!("{x:?}"),
+        // Como foi escrito: num `decimal`, `1.10` não é `1.1`, e há algarismos que um `f64` não guarda.
+        Expr::Float(x) => x.text.to_string(),
         Expr::Str(s) => format!("\"{}\"", escape(s)),
         Expr::Bytes(b) => format!("b\"{}\"", ayize_parser::ast::escape_bytes(b)),
         Expr::Interp(parts) => {
@@ -1284,6 +1283,13 @@ mod lossless_props {
         let out = format_program(src).expect("formata");
         assert_eq!(out, want);
         assert_eq!(format_program(&out).expect("formata"), out, "idempotente");
+    }
+
+    #[test]
+    fn um_decimal_escreve_se_como_estava() {
+        // Passar por `f64` tirava o zero de `1.10` e os algarismos a mais: num `decimal`, era outro número.
+        let src = "fn main() {\n    let a: decimal = 1.10\n    let b: decimal = 0.1234567890123456789012345678\n    print(a, b, 1_000.50, 2e-4)\n}\n";
+        assert_eq!(format_program(src).expect("formata"), src);
     }
 
     #[test]

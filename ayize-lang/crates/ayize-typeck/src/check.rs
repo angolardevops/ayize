@@ -1,6 +1,7 @@
 //! Verificação de tipos das expressões, sobre a AST do `ayize-parser`.
 
 use crate::infer::{Infer, TypeError};
+use ayize_decimal::Decimal;
 use crate::ty::{display_ty, NumKind, Ty};
 use ayize_parser::builtin_types::{STDLIB_OBJECTS, STDLIB_STRUCTS};
 use ayize_parser::num;
@@ -28,6 +29,7 @@ pub fn ty_of_annotation(t: &Type) -> Ty {
             "char" => Ty::Char,
             "map" | "dict" => Ty::Dict(Box::new(Ty::Str), Box::new(Ty::Dyn)),
             "any" | "tuple" | "function" => Ty::Dyn,
+            num::DECIMAL => Ty::Decimal,
             _ => NumKind::from_name(n).map_or_else(|| Ty::Named(n.clone()), Ty::Num),
         },
         Type::Tensor(inner, shape) => {
@@ -190,7 +192,7 @@ pub fn erase_generics(t: &Ty, tps: &[String]) -> Ty {
 
 /// Um primitivo concreto (o que a ligação conservadora de `T` aceita fixar).
 fn concrete_prim(t: &Ty) -> bool {
-    matches!(t, Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Char | Ty::Num(_))
+    matches!(t, Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Char | Ty::Num(_) | Ty::Decimal)
 }
 
 /// Liga os parâmetros de tipo de `pat` (a anotação do parâmetro) ao tipo `found` do
@@ -569,7 +571,7 @@ pub fn propagable(t: &Ty, env: &TypeEnv) -> bool {
 /// Um tipo que o runtime distingue de todos os outros tipos sólidos.
 fn solid(t: &Ty, env: &TypeEnv) -> bool {
     match t {
-        Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Char | Ty::Num(_) => true,
+        Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Char | Ty::Num(_) | Ty::Decimal => true,
         Ty::List(_) | Ty::Set(_) | Ty::Dict(..) | Ty::Tuple(_) | Ty::Func(..) | Ty::Result(..) => true,
         Ty::Named(n) => n == "bytes" || env.is_nominal(t) || env.is_native(n),
         _ => false,
@@ -632,13 +634,23 @@ fn numeric_widen(a: &Ty, b: &Ty) -> Option<Ty> {
     }
 }
 
-/// `true` se `t` é, ou guarda, um número de tamanho fixo.
+/// `true` se `t` é, ou guarda, um número de tamanho fixo ou um `decimal`.
 fn has_num(t: &Ty) -> bool {
     match t {
-        Ty::Num(_) => true,
+        Ty::Num(_) | Ty::Decimal => true,
         Ty::List(t) | Ty::Set(t) | Ty::Optional(t) | Ty::Chan(t) | Ty::Dict(_, t) => has_num(t),
         Ty::Tuple(ts) => ts.iter().any(has_num),
         Ty::Func(ps, r) => ps.iter().any(has_num) || has_num(r),
+        _ => false,
+    }
+}
+
+/// `true` se `t` é, ou guarda, um `decimal`: o runtime verifica-o mesmo dentro de um `Result`.
+pub fn has_decimal(t: &Ty) -> bool {
+    match t {
+        Ty::Decimal => true,
+        Ty::List(t) | Ty::Set(t) | Ty::Optional(t) | Ty::Dict(_, t) => has_decimal(t),
+        Ty::Tuple(ts) => ts.iter().any(has_decimal),
         _ => false,
     }
 }
@@ -650,6 +662,44 @@ fn is_integer(t: &Ty) -> bool {
 /// O limite que um literal inteiro passou.
 fn out_of_range(n: i128, k: NumKind) -> TypeError {
     TypeError::Coded { code: "E0521", msg: k.does_not_fit(n) }
+}
+
+/// Um literal, ou uma conta só com literais, onde se quer um `decimal`: tem de caber sem arredondar.
+fn decimal_literal(e: &Expr) -> Result<(), TypeError> {
+    match e {
+        Expr::Float(x) => match Decimal::parse_literal(&x.text) {
+            Ok(_) => Ok(()),
+            Err(_) => Err(TypeError::Coded { code: "E0640", msg: ayize_decimal::literal_too_long(&x.text) }),
+        },
+        Expr::Unary { op: UnOp::Neg, expr } => decimal_literal(expr),
+        Expr::Binary { op, left, right } if !num::is_bitwise(op) && *op != BinOp::Pow => {
+            decimal_literal(left)?;
+            decimal_literal(right)
+        }
+        Expr::Binary { op, .. } => Err(TypeError::Annotated { msg: no_decimal_op(op) }),
+        Expr::Unary { .. } => Err(TypeError::Annotated { msg: "invalid operation: `~` on decimal".into() }),
+        _ => Ok(()),
+    }
+}
+
+fn is_float(t: &Ty) -> bool {
+    matches!(t, Ty::Float | Ty::Num(NumKind::F32))
+}
+
+/// Um `decimal` com um `float`.
+fn not_exact(sym: &str, l: &Ty, r: &Ty) -> TypeError {
+    TypeError::Annotated {
+        msg: format!(
+            "invalid operation `{sym}` between {} and {}: the result would not be exact (write the number as a literal, or convert it: `x.to_decimal(dp: 2)`)",
+            display_ty(l),
+            display_ty(r)
+        ),
+    }
+}
+
+fn no_decimal_op(op: &BinOp) -> String {
+    let hint = if *op == BinOp::Pow { ": use `x.pow(n, dp: 10)`, which says where to round" } else { "" };
+    format!("invalid operation `{}` on a decimal{hint}", op_symbol(op))
 }
 
 /// Um contentor ou função: sem operadores aritméticos nem de ordem no runtime.
@@ -709,7 +759,7 @@ impl Infer {
     /// `list<int>`.
     pub fn fits(&mut self, expected: &Ty, value: &Expr, env: &TypeEnv) -> Result<(), TypeError> {
         match (expected, value) {
-            (Ty::Num(_), v) if num::untyped(v) => {
+            (Ty::Num(_) | Ty::Decimal, v) if num::untyped(v) => {
                 self.check_expr(v, env)?;
                 self.literal_fits(expected, v)
             }
@@ -744,6 +794,9 @@ impl Infer {
     /// Um literal sem tipo toma o de `want`, e tem de caber nele. Um literal inteiro não é um `f32`, nem um
     /// decimal um inteiro.
     fn literal_fits(&mut self, want: &Ty, e: &Expr) -> Result<(), TypeError> {
+        if *want == Ty::Decimal {
+            return decimal_literal(e);
+        }
         let fit = |n: i128| match want {
             Ty::Num(NumKind::F32) => Err(TypeError::Mismatch { expected: want.clone(), found: Ty::Int }),
             Ty::Num(k) if k.fits(n) => Ok(()),
@@ -766,6 +819,40 @@ impl Infer {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Uma conta em que entra um `decimal`. Aceita outro `decimal`, um inteiro de qualquer tipo, e um literal; com um
+    /// `float` o resultado já não seria exacto. `None` se nenhum dos lados o é.
+    fn decimal_op(&mut self, op: &BinOp, (lt, left): (&Ty, &Expr), (rt, right): (&Ty, &Expr), env: &TypeEnv) -> Result<Option<Ty>, TypeError> {
+        let equality = matches!(op, BinOp::Eq | BinOp::Ne);
+        let order = matches!(op, BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge);
+        let bitwise = num::is_bitwise(op);
+        if *lt != Ty::Decimal && *rt != Ty::Decimal || !(equality || order || bitwise || num::keeps_type(op)) {
+            return Ok(None);
+        }
+        if bitwise || *op == BinOp::Pow {
+            return Err(TypeError::Annotated { msg: no_decimal_op(op) });
+        }
+        let (other, e) = if *lt == Ty::Decimal { (rt, right) } else { (lt, left) };
+        if num::untyped(e) {
+            decimal_literal(e)?;
+        } else if is_float(other) {
+            let sym = match op {
+                BinOp::Eq => "==",
+                BinOp::Ne => "!=",
+                op => op_symbol(op),
+            };
+            return Err(not_exact(sym, lt, rt));
+        } else if solid(other, env) && *other != Ty::Decimal && !is_integer(other) {
+            // Comparar com outra coisa é `false`, como em qualquer tipo.
+            if equality {
+                return Ok(None);
+            }
+            return Err(TypeError::Annotated {
+                msg: format!("invalid operation `{}` between {} and {}", op_symbol(op), display_ty(lt), display_ty(rt)),
+            });
+        }
+        Ok(Some(if equality || order { Ty::Bool } else { Ty::Decimal }))
     }
 
     /// Uma conta em que entra um número de tamanho fixo. `None` se nenhum dos lados o é.
@@ -823,7 +910,8 @@ impl Infer {
         let number = matches!(found, Ty::Int | Ty::Float | Ty::Num(_));
         let text = matches!(found, Ty::Str | Ty::Char) && *to == Ty::Num(NumKind::U32);
         if solid(&found, env) && !number && !text {
-            return Err(TypeError::Annotated { msg: format!("`{name}` expects a number, found {}", display_ty(&found)) });
+            let hint = if found == Ty::Decimal { ": use `x.to_int()?` or `x.to_float()`" } else { "" };
+            return Err(TypeError::Annotated { msg: format!("`{name}` expects a number, found {}{hint}", display_ty(&found)) });
         }
         // `u8(300)` falha sempre.
         if how.is_empty() && is_integer(to) && found == Ty::Int && num::untyped(e) {
@@ -910,6 +998,7 @@ impl Infer {
             let t = self.zonk(&t);
             let got = match &t {
                 Ty::Num(k) => format!("{}: convert it with `int(x)`", k.name()),
+                Ty::Decimal => "decimal: convert it with `x.to_int()?`".into(),
                 t if conflict(&Ty::Int, t, env) => display_ty(t),
                 _ => continue,
             };
@@ -918,7 +1007,7 @@ impl Infer {
         match &b {
             Ty::List(_) | Ty::Str => Ok(b),
             Ty::Named(n) if n == "bytes" => Ok(b),
-            Ty::Int | Ty::Float | Ty::Bool | Ty::Char | Ty::Num(_) | Ty::Set(_) | Ty::Dict(..) | Ty::Tuple(_) => {
+            Ty::Int | Ty::Float | Ty::Bool | Ty::Char | Ty::Num(_) | Ty::Decimal | Ty::Set(_) | Ty::Dict(..) | Ty::Tuple(_) => {
                 Err(TypeError::Coded {
                     code: "E0503",
                     msg: format!("{} cannot be sliced: `[a..b]` is for list, string and bytes", display_ty(&b)),
@@ -951,6 +1040,7 @@ impl Infer {
                 self.fits(t, v, env)?;
                 Ok(b)
             }
+            (t, "to_decimal", []) if is_integer(t) => Ok(Ty::Decimal),
             _ => Ok(Ty::Dyn),
         }
     }
@@ -1073,12 +1163,12 @@ impl Infer {
             }
             Expr::Range { start, end, .. } => {
                 for bound in [start, end] {
-                    if let Ty::Num(k) = self.check_expr(bound, env)? {
-                        return Err(TypeError::Coded {
-                            code: "E0531",
-                            msg: format!("the bounds of a range are int, got {}: convert it with `int(x)`", k.name()),
-                        });
-                    }
+                    let got = match self.check_expr(bound, env)? {
+                        Ty::Num(k) => format!("{}: convert it with `int(x)`", k.name()),
+                        Ty::Decimal => "decimal: convert it with `x.to_int()?`".into(),
+                        _ => continue,
+                    };
+                    return Err(TypeError::Coded { code: "E0531", msg: format!("the bounds of a range are int, got {got}") });
                 }
                 Ok(Ty::List(Box::new(Ty::Int)))
             }
@@ -1118,7 +1208,7 @@ impl Infer {
                         let r = self.resolve(&t);
                         match r {
                             Ty::Named(n) if env.is_native(&n) => Ok(Ty::Dyn),
-                            Ty::Int | Ty::Float | Ty::Dyn | Ty::Var(_) | Ty::Tensor(..) => Ok(r),
+                            Ty::Int | Ty::Float | Ty::Decimal | Ty::Dyn | Ty::Var(_) | Ty::Tensor(..) => Ok(r),
                             Ty::Num(k) if k.range().0 != 0 || !k.is_int() => Ok(r),
                             Ty::Num(k) => Err(TypeError::Annotated {
                                 msg: format!("invalid operation: `-` on {}, which has no negative values", k.name()),
@@ -1164,6 +1254,9 @@ impl Infer {
                 let own_operators = |t: &Ty| matches!(t, Ty::Named(n) if env.is_native(n));
                 if (own_operators(&lt) || own_operators(&rt)) && !matches!(op, BinOp::And | BinOp::Or | BinOp::In) {
                     return Ok(Ty::Dyn);
+                }
+                if let Some(t) = self.decimal_op(op, (&lt, left), (&rt, right), env)? {
+                    return Ok(t);
                 }
                 if let Some(t) = self.num_op(op, (&lt, left), (&rt, right), env)? {
                     return Ok(t);
@@ -1323,7 +1416,21 @@ impl Infer {
                     BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => Ok(Ty::Dyn),
                     BinOp::Pipe => Ok(Ty::Dyn), // já se viu acima
                     // `a in b` — pertença; devolve sempre bool (o contentor fica gradual).
-                    BinOp::In => Ok(Ty::Bool),
+                    BinOp::In => {
+                        // Um `decimal` e um `float` nunca são iguais: seria sempre falso.
+                        let elem = match self.zonk(&rt) {
+                            Ty::List(t) | Ty::Set(t) => *t,
+                            _ => Ty::Dyn,
+                        };
+                        let typed = match right.as_ref() {
+                            Expr::List(xs) | Expr::SetLit(xs) => xs.iter().any(|x| !num::untyped(x)),
+                            _ => true,
+                        };
+                        if lt == Ty::Decimal && is_float(&elem) && typed || is_float(&lt) && elem == Ty::Decimal && !num::untyped(left) {
+                            return Err(not_exact("in", &lt, &elem));
+                        }
+                        Ok(Ty::Bool)
+                    }
                 }
             }
 

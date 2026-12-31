@@ -167,6 +167,9 @@ pub(crate) fn binop(op: &BinOp, a: &Value, b: &Value) -> EvalResult<Value> {
 
 /// `min`, `max`, `sum` e `mean` de uma lista cujo primeiro elemento é um `k`. Os outros têm de o ser também.
 pub(crate) fn aggregate(xs: &[Value], k: NumKind, op: &str) -> EvalResult<Value> {
+    if k.is_int() && xs.iter().any(|v| matches!(v, Value::Decimal(_))) {
+        return crate::decimal::aggregate(xs, op);
+    }
     if let Some(v) = xs.iter().find(|v| !matches!(v, Value::Num(j, _) if *j == k)) {
         return Err(rt(Code::E0546, format!("`{op}` needs numbers of one type: found {} in a list of {}", type_name(v), k.name())));
     }
@@ -387,6 +390,7 @@ impl To {
             err(Code::E0531, format!("{} expects a number, got {} {}{hint}", self.name(), type_name(v), display(v)))
         };
         match v {
+            Value::Decimal(_) => Err(wrong(": use `x.to_int()?`")),
             Value::Str(s) => {
                 let mut cs = s.chars();
                 match (self, cs.next(), cs.next()) {
@@ -424,7 +428,10 @@ impl To {
                 )
             });
         }
-        let x = as_f64(v).ok_or_else(|| err(Code::E0531, format!("{} expects a number, got {}", self.name(), type_name(v))))?;
+        let x = as_f64(v).ok_or_else(|| {
+            let hint = if matches!(v, Value::Decimal(_)) { ": use `x.to_float()`" } else { "" };
+            err(Code::E0531, format!("{} expects a number, got {}{hint}", self.name(), type_name(v)))
+        })?;
         if self == To::Float {
             return Ok(Value::Float(x));
         }

@@ -707,7 +707,7 @@ fn zero_divisor_lint(op: &BinOp, left: &Expr, right: &Expr) -> Option<&'static s
         BinOp::Div if matches!(right, Expr::Int(0)) => match unsigned(left) {
             Expr::Float(_) => None,
             Expr::Int(_) => Some("division by zero (always fails at runtime)"),
-            _ => Some("division by zero (fails at runtime if the dividend is an integer)"),
+            _ => Some("division by zero (fails at runtime unless the dividend is a float)"),
         },
         _ => None,
     }
@@ -729,7 +729,7 @@ fn is_plain_literal(e: &Expr) -> bool {
 /// `true` se a expressão é o literal `0` (int) ou `0.0` (float). Só literais
 /// directos contam — não tentamos avaliar constantes (conservador, sem ruído).
 fn is_literal_zero(e: &Expr) -> bool {
-    matches!(e, Expr::Int(0)) || matches!(e, Expr::Float(f) if *f == 0.0)
+    matches!(e, Expr::Int(0)) || matches!(e, Expr::Float(f) if f.value == 0.0)
 }
 
 // --- W0011 condição constante --------------------------------------------

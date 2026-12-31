@@ -50,6 +50,7 @@ ayize-lang/
 │   │   └── modules.rs    ponte stdlib→Value (~7 kloc — MAIOR ficheiro)
 │   ├── ayize-stdlib/     stdlib de IA e utilitários (~45 módulos)
 │   │   └── autograd.rs   reverse-mode autograd (gradient-checked)
+│   ├── ayize-decimal/    o número de base 10: contas exactas e arredondamento (AEP-0074)
 │   ├── ayize-hal/        trait Device + CpuDevice + wgpu + CUDA
 │   ├── ayize-target/     os alvos: triple, CPU base, funcionalidades em falta (AEP-0034)
 │   ├── ayize-ffi/        chamadas a bibliotecas C: autorização, dlopen, ABI (AEP-0037)

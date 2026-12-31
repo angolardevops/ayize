@@ -88,14 +88,27 @@ pub fn canonical(n: &str) -> &str {
     }
 }
 
-/// `true` se `t` fala de um número de tamanho fixo (`u8`, `list<u8>`, `?u8`). O elemento de um
-/// `tensor<f32>` é um dtype, e não conta.
+/// O número de base 10 (AEP-0074). Não é um [`NumKind`] porque não cabe em 64 bits.
+pub const DECIMAL: &str = "decimal";
+
+/// `true` se `t` fala de um número a que um literal se adapta: um de tamanho fixo (`u8`, `list<u8>`, `?u8`) ou um
+/// `decimal`. O elemento de um `tensor<f32>` é um dtype, e não conta.
 pub fn in_type(t: &Type) -> bool {
+    names(t, &|n| n == DECIMAL || NumKind::from_name(canonical(n)).is_some())
+}
+
+/// `true` se `t` fala de um `decimal`.
+pub fn has_decimal(t: &Type) -> bool {
+    names(t, &|n| n == DECIMAL)
+}
+
+/// Se algum nome em `t` satisfaz `p`.
+fn names(t: &Type, p: &dyn Fn(&str) -> bool) -> bool {
     match t {
-        Type::Named(n) => NumKind::from_name(canonical(n)).is_some(),
-        Type::Applied(_, ts) | Type::Tuple(ts) => ts.iter().any(in_type),
-        Type::Chan(t) | Type::List(t) | Type::Set(t) | Type::Optional(t) => in_type(t),
-        Type::Func(ps, r) => ps.iter().any(in_type) || r.as_deref().is_some_and(in_type),
+        Type::Named(n) => p(n),
+        Type::Applied(_, ts) | Type::Tuple(ts) => ts.iter().any(|t| names(t, p)),
+        Type::Chan(t) | Type::List(t) | Type::Set(t) | Type::Optional(t) => names(t, p),
+        Type::Func(ps, r) => ps.iter().any(|t| names(t, p)) || r.as_deref().is_some_and(|t| names(t, p)),
         Type::Tensor(..) | Type::Dyn => false,
     }
 }

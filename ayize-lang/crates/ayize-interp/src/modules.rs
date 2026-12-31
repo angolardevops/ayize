@@ -2417,6 +2417,12 @@ fn value_to_json_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<Json, S
             }
         }
         Value::Str(s) => return Ok(Json::Str((**s).clone())),
+        Value::Decimal(_) => {
+            return Err(crate::codes::err(
+                Code::E0535,
+                "a decimal cannot be serialized to JSON (many readers would turn it into a float; send it as a string: str(x))",
+            ))
+        }
         Value::Bytes(_) => {
             return Err(crate::codes::err(
                 Code::E0535,
@@ -4391,6 +4397,22 @@ fn value_to_cell(v: &Value) -> Cell {
     }
 }
 
+/// O [`value_to_cell`] de um valor que vem do programa. Um `decimal` ainda não cabe num `Frame` (AEP-0074, F5), e
+/// passar a nulo seria perder dinheiro em silêncio.
+fn cell_arg(v: Option<&Value>, what: &str) -> Result<Cell, String> {
+    match v {
+        Some(Value::Decimal(_)) => Err(crate::codes::err(
+            Code::E0531,
+            format!("{what}: a Frame cannot hold a decimal yet: use `x.to_float()`, or `str(x)` to keep every digit"),
+        )),
+        v => Ok(value_to_cell(v.unwrap_or(&Value::Nil))),
+    }
+}
+
+fn cell_args(xs: &[Value], what: &str) -> Result<Vec<Cell>, String> {
+    xs.iter().map(|v| cell_arg(Some(v), what)).collect()
+}
+
 fn cells_list(col: &[Cell]) -> Value {
     Value::List(Rc::new(std::cell::RefCell::new(col.iter().map(cell_to_value).collect())))
 }
@@ -4500,11 +4522,11 @@ fn data_from_rows(args: &[Value]) -> Result<Value, String> {
             .borrow()
             .iter()
             .map(|row| match row {
-                Value::Map(m) => Ok(m
+                Value::Map(m) => m
                     .borrow()
                     .iter()
-                    .map(|(k, v)| (k.clone(), value_to_cell(v)))
-                    .collect::<Vec<_>>()),
+                    .map(|(k, v)| Ok((k.clone(), cell_arg(Some(v), "data.from_rows")?)))
+                    .collect::<Result<Vec<_>, String>>(),
                 _ => Err(crate::codes::err(Code::E0531, "from_rows expects a list of maps (one map per row)")),
             })
             .collect::<Result<Vec<_>, String>>()?,
@@ -4522,7 +4544,7 @@ fn data_from_cols(args: &[Value]) -> Result<Value, String> {
             .iter()
             .map(|(name, v)| match v {
                 Value::List(xs) => {
-                    Ok((name.clone(), xs.borrow().iter().map(value_to_cell).collect::<Vec<_>>()))
+                    Ok((name.clone(), cell_args(&xs.borrow(), "data.from_cols")?))
                 }
                 _ => Err(crate::codes::err(Code::E0531, "from_cols expects a map of name -> list")),
             })
@@ -4542,7 +4564,7 @@ fn data_frame(_args: &[Value]) -> Result<Value, String> {
 fn data_column(args: &[Value]) -> Result<Value, String> {
     match args.first() {
         Some(Value::List(xs)) => {
-            let col: Vec<Cell> = frame::coerce_column(xs.borrow().iter().map(value_to_cell).collect());
+            let col: Vec<Cell> = frame::coerce_column(cell_args(&xs.borrow(), "data.column")?);
             Ok(column_obj(col, None))
         }
         _ => Err(crate::codes::err(Code::E0533, "column expects a list of values")),
@@ -5060,7 +5082,7 @@ fn frame_method_inner(f: &Frame, method: &str, args: &[Value]) -> Result<Value, 
             let desc = matches!(args.get(1), Some(Value::Bool(true)));
             f.sort(&by, desc).map(frame_val)
         }
-        "fillna" => Ok(frame_val(f.fillna(value_to_cell(args.first().unwrap_or(&Value::Nil))))),
+        "fillna" => Ok(frame_val(f.fillna(cell_arg(args.first(), "fillna")?))),
         "dropna" => Ok(frame_val(f.dropna())),
         "write_parquet" => {
             let path = arg_str(args, 0, "write_parquet")?;
@@ -5087,7 +5109,7 @@ fn frame_method_inner(f: &Frame, method: &str, args: &[Value]) -> Result<Value, 
                     column_cells(data).ok_or_else(|| crate::codes::err(Code::E0531, "bad Column"))?.clone(),
                     column_dtype(data), // preserva a intenção do cast/frame.col
                 ),
-                Some(Value::List(xs)) => (xs.borrow().iter().map(value_to_cell).collect(), None),
+                Some(Value::List(xs)) => (cell_args(&xs.borrow(), "with_column")?, None),
                 _ => return Err(crate::codes::err(Code::E0533, "with_column expects (name, Column|list)")),
             };
             f.with_column_typed(&name, col, dtype_hint).map(frame_val)
@@ -5221,7 +5243,7 @@ fn lazy_method_inner(l: &frame::Lazy, method: &str, args: &[Value]) -> Result<Va
         "filter" => Ok(lz(LazyOp::Filter {
             col: arg_str(args, 0, "filter")?,
             op: arg_str(args, 1, "filter")?,
-            val: value_to_cell(args.get(2).unwrap_or(&Value::Nil)),
+            val: cell_arg(args.get(2), "filter")?,
         })),
         "group_by" => Ok(lz(LazyOp::GroupBy(keys_from(args.first())?, aggs_from(args.get(1))?))),
         "sort" => Ok(lz(LazyOp::Sort(
@@ -5230,7 +5252,7 @@ fn lazy_method_inner(l: &frame::Lazy, method: &str, args: &[Value]) -> Result<Va
         ))),
         "head" => Ok(lz(LazyOp::Head(head_count(args)?))),
         "dropna" => Ok(lz(LazyOp::Dropna)),
-        "fillna" => Ok(lz(LazyOp::Fillna(value_to_cell(args.first().unwrap_or(&Value::Nil))))),
+        "fillna" => Ok(lz(LazyOp::Fillna(cell_arg(args.first(), "fillna")?))),
         "rename" => {
             Ok(lz(LazyOp::Rename(arg_str(args, 0, "rename")?, arg_str(args, 1, "rename")?)))
         }
@@ -5242,7 +5264,7 @@ fn lazy_method_inner(l: &frame::Lazy, method: &str, args: &[Value]) -> Result<Va
             let op = arg_str(args, 2, "with_column")?;
             let right = match args.get(3) {
                 Some(Value::Str(s)) => WcArg::Col((**s).clone()),
-                other => WcArg::Scalar(value_to_cell(other.unwrap_or(&Value::Nil))),
+                other => WcArg::Scalar(cell_arg(other, "with_column")?),
             };
             Ok(lz(LazyOp::WithColumn { name, left, op, right }))
         }
@@ -5363,7 +5385,7 @@ fn column_method_inner(c: &[Cell], method: &str, args: &[Value]) -> Result<Value
                 Ok(column(frame::col_ewise(c, other, f)))
             }
             other => {
-                let s = value_to_cell(other.unwrap_or(&Value::Nil)).as_f64();
+                let s = cell_arg(other, "column arithmetic")?.as_f64();
                 let out = c
                     .iter()
                     .map(|cell| match (cell.as_f64(), s) {

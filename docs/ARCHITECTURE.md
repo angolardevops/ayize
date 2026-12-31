@@ -41,6 +41,7 @@ ayize-cli     → o binário `ayize` (run/fmt/repl/test) + formatter (fmt.rs)
 ayize-driver  → orquestração de execução de programas
 ayize-runtime → paralelismo de CPU (work-stealing)
 ayize-hal     → camada de abstração de hardware (CPU-only hoje; GPU é design)
+ayize-decimal → o número de base 10: contas exactas e arredondamento (AEP-0074)
 ayize-ffi     → chamadas a bibliotecas C: autorização e convenção de chamada (AEP-0037)
 ayize-target  → os alvos: triple, CPU base, funcionalidades de cada um, pasta pessoal (AEP-0034)
 ayize-compiler→ IR mínimo de demonstração (sem backend LLVM — ver ROADMAP)

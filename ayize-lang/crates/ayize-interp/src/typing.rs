@@ -44,6 +44,8 @@ pub(crate) enum Check {
     Float,
     /// Um número de tamanho fixo. Não há alargamento: `u8` não serve um `u32`.
     Num(NumKind),
+    /// `decimal` (AEP-0074). Também sem alargamento: um `int` converte-se com `to_decimal()`.
+    Decimal,
     Str,
     Bytes,
     /// `char`: uma string de exactamente 1 carácter.
@@ -64,6 +66,8 @@ pub(crate) enum Check {
     MapOf(Box<Check>),
     Fn,
     Result,
+    /// Um `Result<T, E>` em que o `T` tem um `decimal`. Os outros verificam-se como `Result`.
+    ResultOf(Box<Check>),
     Chan,
     /// `tensor<T>[…]`: um `Tensor` ou um `Var` (a forma/dtype é verificada estaticamente
     /// pelo typeck; em runtime verifica-se o KIND do objecto).
@@ -90,6 +94,7 @@ impl Check {
             Check::Int => "int".into(),
             Check::Float => "float".into(),
             Check::Num(k) => k.name().into(),
+            Check::Decimal => "decimal".into(),
             Check::Str => "string".into(),
             Check::Bytes => "bytes".into(),
             Check::Char => "char".into(),
@@ -107,6 +112,7 @@ impl Check {
             Check::MapOf(c) => format!("map<string, {}>", c.describe()),
             Check::Fn => "function".into(),
             Check::Result => "Result".into(),
+            Check::ResultOf(c) => format!("Result<{}, _>", c.describe()),
             Check::Chan => "chan".into(),
             Check::Tensor => "tensor".into(),
             Check::Object(k) => k.to_string(),
@@ -127,11 +133,11 @@ impl Check {
         }
     }
 
-    /// Se é, ou guarda, um número de tamanho fixo: só então um literal tem de se adaptar.
+    /// Se é, ou guarda, um número de tamanho fixo ou um `decimal`: só então um literal tem de se adaptar.
     pub(crate) fn has_num(&self) -> bool {
         match self {
-            Check::Num(_) => true,
-            Check::ListOf(c) | Check::SetOf(c) | Check::MapOf(c) | Check::Optional(c) => c.has_num(),
+            Check::Num(_) | Check::Decimal => true,
+            Check::ListOf(c) | Check::SetOf(c) | Check::MapOf(c) | Check::Optional(c) | Check::ResultOf(c) => c.has_num(),
             Check::TupleOf(cs) => cs.iter().any(Check::has_num),
             _ => false,
         }
@@ -143,6 +149,7 @@ impl Check {
             Check::Int => matches!(v, Value::Int(_)),
             Check::Float => matches!(v, Value::Float(_) | Value::Int(_)),
             Check::Num(k) => matches!(v, Value::Num(j, _) if j == k),
+            Check::Decimal => matches!(v, Value::Decimal(_)),
             Check::Str => matches!(v, Value::Str(_)),
             Check::Bytes => matches!(v, Value::Bytes(_)),
             Check::Char => matches!(v, Value::Str(s) if s.chars().count() == 1),
@@ -177,6 +184,7 @@ impl Check {
                     | Value::EnumCtor { .. }
             ) || crate::num::callable(v).is_some(),
             Check::Result => matches!(v, Value::Result(..)),
+            Check::ResultOf(c) => matches!(v, Value::Result(ok, v) if !ok || c.accepts(v)),
             Check::Chan => match v {
                 Value::Channel(_) => true,
                 Value::Object { type_name, .. } => type_name.as_str() == "Queue",
@@ -232,6 +240,7 @@ pub(crate) fn explain_mismatch(c: &Check, v: &Value) -> String {
         other => other,
     };
     match (inner_c, v) {
+        (Check::ResultOf(inner), Value::Result(true, x)) => format!("an `Ok` with {}", explain_mismatch(inner, x)),
         (Check::ListOf(inner), Value::List(xs)) => {
             let xs = xs.borrow();
             first_bad(xs.iter().enumerate(), inner, "list").unwrap_or_else(|| describe_value(v))
@@ -361,6 +370,10 @@ impl NameCtx {
             Type::Tuple(ts) => Check::TupleOf(ts.iter().map(|t| self.resolve(t)).collect()),
             // Uma closure não guarda os seus tipos: a assinatura é verificada pelo typeck.
             Type::Func(..) => Check::Fn,
+            // `return Ok(0.10)` tem de dar um `decimal`, e não um `float` em silêncio.
+            Type::Applied(n, args) if n == "Result" && args.first().is_some_and(ayize_parser::num::has_decimal) => {
+                Check::ResultOf(Box::new(self.resolve(&args[0])))
+            }
             // Genéricos apagados: `Caixa<int>` verifica-se como `Caixa`.
             Type::Applied(n, _) => self.resolve(&Type::Named(n.clone())),
             Type::Named(n) => match n.as_str() {
@@ -379,6 +392,7 @@ impl NameCtx {
                 other => match self.names.get(other) {
                     Some(c) => c.clone(),
                     None if other == "bytes" => Check::Bytes,
+                    None if other == ayize_parser::num::DECIMAL => Check::Decimal,
                     None if STDLIB_OBJECTS.contains(&other) => Check::Object(Rc::from(other)),
                     None if STDLIB_STRUCTS.contains(&other) => Check::Struct(Rc::from(other)),
                     None => NumKind::from_name(other).map_or(Check::Any, Check::Num),

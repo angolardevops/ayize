@@ -112,6 +112,7 @@ define_codes! {
     (E0620, "the process ended in the middle of a test (`os.exit`, a crash, or a memory limit)"),
     (E0621, "a test left spawned tasks blocked or still running"),
     (E0622, "a test took longer than the `--timeout` of `ayize test`"),
+    (E0640, "a decimal result does not fit in 28 digits without rounding"),
     (E0590, "regex: unexpected character"),
     (E0591, "regex: unbalanced `(`"),
     (E0592, "regex: trailing `\\`"),

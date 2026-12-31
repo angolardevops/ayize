@@ -1,0 +1,48 @@
+-- literais e escala
+1.10 -1.10 2 0.1234567890123456789012345678 1001.60
+true true true true true
+-- contas
+0.3 true false
+2.10 1.00 3.30 1.2100 0.10 -0.20
+2.5 3.00 0.3666666666666666666666666667
+-- parâmetros, campos e listas
+40.28 5.64
+[0.1, 0.2, 0.3, 1] 1.6 0.4 0.1 1 [1, 0.3, 0.2, 0.1]
+true 2 true true
+[0.014, 0.028, 0.042, 0.14] [0.2, 0.3, 1]
+[0.02, 0.05, 0.08, 0.25] 1.6
+0.110 0.11000000000000001
+-- arredondar
+half_even 2 -2
+half_up 3 -3
+half_down 2 -2
+up 3 -3
+down 2 -2
+ceil 3 -2
+floor 2 -3
+1.1 1.1000 0.3667 2.593742 1
+1.10 -1 0
+-- converter
+Ok(12.50) Ok(7) Err(cannot parse `1,5` as decimal) Err(`0.12345678901234567890123456789` does not fit in a decimal without rounding (up to 28 digits))
+Ok(0.10000000000000000555) Ok(2.67) 200
+1.6 Err(1.10 is not an integer: round it first (`x.round(dp: 0)` or `x.trunc()`)) Ok(1)
+Ok(0.00) Ok(3.20) Err(cannot parse `x` as decimal)
+1.10 1.10 decimal
+-- igualdade noutros valores
+2 true true
+one
+1.10
+-- erros
+[E0501] division by zero: 1.10 / 0
+[E0501] modulo by zero: 1.10 % 0
+[E0640] 0.1234567890123456789012345678 * 0.1234567890123456789012345678 does not fit in a decimal without rounding (up to 28 digits; use `.mul`, `.div` or `.round` with `dp:` to choose where to round)
+[E0510] invalid operation `*` between decimal and float: the result would not be exact (write the number as a literal, or convert it: `x.to_decimal(dp: 2)`)
+[E0510] invalid operation `*` between decimal and string
+[E0510] `contains` looks for a float among decimal values: they are never equal (convert one side: `x.to_decimal(dp: 2)`)
+[E0534] `round`: `dp` is the number of decimal places, from 0 to 28, got 29
+[E0534] `round`: unknown rounding mode "bankers" (use one of: half_even, half_up, half_down, up, down, ceil, floor)
+[E0512] `pow`: negative exponent (-1): compute the positive power and divide 1 by it
+[E0546] `sum` needs numbers of one type: found float in a list of decimal
+[E0531] data.from_cols: a Frame cannot hold a decimal yet: use `x.to_float()`, or `str(x)` to keep every digit
+[E0531] data.from_rows: a Frame cannot hold a decimal yet: use `x.to_float()`, or `str(x)` to keep every digit
+[E0531] data.column: a Frame cannot hold a decimal yet: use `x.to_float()`, or `str(x)` to keep every digit

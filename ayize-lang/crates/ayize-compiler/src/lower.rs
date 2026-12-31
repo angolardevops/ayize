@@ -57,6 +57,8 @@ pub fn lower_expr(e: &Expr, f: &mut IrFunction) -> Option<ValueId> {
 fn resolve_ty(struct_idx: &HashMap<String, u32>, t: Option<&Type>) -> Option<Ty> {
     match t {
         None => None,
+        // O `decimal` (AEP-0074) só corre no interpretador: aqui os literais já seriam `float`.
+        Some(t) if ayize_parser::num::has_decimal(t) => Some(Ty::Unsupported),
         // `Result<int, string>` / `Caixa<int>`: como o nome sozinho (o `Result` é sempre
         // `Dynamic`; um struct genérico já tem os campos envenenados).
         Some(Type::Applied(n, _)) => resolve_ty(struct_idx, Some(&Type::Named(n.clone()))),
@@ -1312,7 +1314,10 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
             }
             true
         }
-        Stmt::Let { name, value, .. } => {
+        Stmt::Let { name, ty, value, .. } => {
+            if ty.as_ref().is_some_and(ayize_parser::num::has_decimal) {
+                ctx.poison();
+            }
             // O interpretador NÃO coage o valor à anotação de tipo (`let x: float = 7`
             // guarda Int(7); só a aritmética int×float promove). Por isso o tipo do
             // local é o tipo INFERIDO do valor, não a anotação.
@@ -2589,7 +2594,7 @@ fn coerce(ctx: &mut Ctx, v: MVal, want: &Ty) -> MVal {
 fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
     match e {
         Expr::Int(n) => ctx.b.emit(MInst::ConstInt(*n), Ty::I64),
-        Expr::Float(x) => ctx.b.emit(MInst::ConstFloat(*x), Ty::F64),
+        Expr::Float(x) => ctx.b.emit(MInst::ConstFloat(x.value), Ty::F64),
         Expr::Bool(b) => ctx.b.emit(MInst::ConstBool(*b), Ty::Bool),
         Expr::Ident(name, _) => match ctx.lookup(name) {
             Some((l, ty)) => {

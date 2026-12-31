@@ -189,6 +189,8 @@ enum SetKey {
     Bytes(crate::bytes::Bytes),
     /// Bits do float, com `-0.0` normalizado para `0.0` (`-0.0 == 0.0` em IEEE).
     Float(u64),
+    /// Só os que têm parte decimal, sem zeros à direita: `5.00` é o inteiro 5.
+    Decimal(i128, u32),
     Tuple(Vec<SetKey>),
     Enum(Rc<String>, Rc<String>, Vec<SetKey>),
     Channel(usize),
@@ -199,6 +201,10 @@ fn set_key(v: &Value) -> Option<SetKey> {
         Value::Int(i) => SetKey::Int((*i).into()),
         Value::Num(k, _) if k.is_int() => SetKey::Int(crate::num::as_int(v)?),
         Value::Num(..) => return set_key(&Value::Float(crate::num::as_f64(v)?)),
+        Value::Decimal(d) => match d.key() {
+            (n, 0) => SetKey::Int(n),
+            (m, scale) => SetKey::Decimal(m, scale),
+        },
         Value::Bool(b) => SetKey::Bool(*b),
         Value::Nil => SetKey::Nil,
         Value::Str(s) => SetKey::Str(s.clone()),
@@ -357,6 +363,8 @@ pub enum Value {
     Float(f64),
     /// Um número de tamanho fixo (`u8`, `i32`, `f32`…): os bits lêem-se com `crate::num`.
     Num(NumKind, u64),
+    /// Um número de base 10 (AEP-0074). Atrás de um `Rc` para o `Value` não crescer.
+    Decimal(Rc<ayize_decimal::Decimal>),
     Bool(bool),
     Str(Rc<String>),
     /// Bytes imutáveis, com fatias sem cópia (LE-021). Literal `b"..."`.
@@ -506,6 +514,8 @@ pub(crate) fn methods_of(v: &Value) -> Option<&str> {
         Value::Tuple(_) => "tuple",
         Value::Bytes(_) => "bytes",
         Value::Result(..) => "Result",
+        Value::Decimal(_) => "decimal",
+        Value::Float(_) | Value::Num(NumKind::F32, _) => "float",
         Value::Object { type_name, .. } => type_name,
         _ => return None,
     })
@@ -518,6 +528,7 @@ pub fn type_name(v: &Value) -> &'static str {
         Value::Int(_) => "integer",
         Value::Float(_) => "float",
         Value::Num(k, _) => k.name(),
+        Value::Decimal(_) => "decimal",
         Value::Bool(_) => "boolean",
         Value::Str(_) => "string",
         Value::Bytes(_) => "bytes",
@@ -590,6 +601,7 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
             }
         }
         Value::Num(k, bits) => crate::num::text(*k, *bits),
+        Value::Decimal(d) => d.to_string(),
         Value::Bool(b) => b.to_string(),
         Value::Str(s) => s.to_string(),
         Value::Bytes(b) => b.to_string(),
@@ -733,6 +745,9 @@ impl PartialEq for Value {
             (Int(a), Int(b)) => a == b,
             (Float(a), Float(b)) => a == b,
             (Num(..), Int(_) | Float(_) | Num(..)) | (Int(_) | Float(_), Num(..)) => crate::num::same(self, other),
+            (Decimal(_), Decimal(_) | Int(_) | Num(..)) | (Int(_) | Num(..), Decimal(_)) => {
+                crate::decimal::cmp(self, other) == Some(std::cmp::Ordering::Equal)
+            }
             (Bool(a), Bool(b)) => a == b,
             (Str(a), Str(b)) => a == b,
             (Bytes(a), Bytes(b)) => a == b,
@@ -793,6 +808,7 @@ impl std::fmt::Debug for Value {
             Int(n) => write!(f, "Int({n})"),
             Float(x) => write!(f, "Float({x})"),
             Num(k, bits) => write!(f, "{}({})", k.name(), crate::num::text(*k, *bits)),
+            Decimal(d) => write!(f, "Decimal({d})"),
             Bool(b) => write!(f, "Bool({b})"),
             Str(s) => write!(f, "Str({s:?})"),
             Bytes(b) => write!(f, "Bytes({b})"),
