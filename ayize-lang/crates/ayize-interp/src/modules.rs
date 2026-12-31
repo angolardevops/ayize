@@ -1060,7 +1060,7 @@ pub(crate) fn extract_kwargs(args: &[Value]) -> (&[Value], std::collections::Has
 /// Valida que os named args recebidos estão TODOS em `allowed` — o par nativo do
 /// E0581 das closures: sem isto, um typo num kwarg OPCIONAL (`sede:` por `seed:`)
 /// era aceite em silêncio e a função corria com o default.
-fn kw_check(
+pub(crate) fn kw_check(
     kw: &std::collections::HashMap<String, Value>,
     allowed: &[&str],
     what: &str,
@@ -8869,6 +8869,12 @@ struct AyizeExpectation {
     negated: bool,
 }
 
+/// `to contain "a"`: o que um `not()` negou.
+fn negated(method: &str, args: &[Value]) -> String {
+    let args: Vec<String> = args.iter().map(crate::assertions::shown).collect();
+    format!("{} {}", method.replace('_', " "), args.join(" and ")).trim_end().to_string()
+}
+
 fn expect_method(exp: &AyizeExpectation, method: &str, args: &[Value]) -> Result<Value, String> {
     let v = &exp.value;
     let neg = exp.negated;
@@ -8876,11 +8882,26 @@ fn expect_method(exp: &AyizeExpectation, method: &str, args: &[Value]) -> Result
         crate::testrun::expect_compared(exp.id);
     }
 
+    use crate::assertions::{self, shown};
+    use crate::value::type_name;
+    let arg = |i: usize| args.get(i).unwrap_or(&Value::Nil);
+    let wrong = |msg: String| Err(crate::codes::err(Code::E0531, format!("{method}: {msg}")));
+    let number = |v: &Value, what: &str| {
+        crate::num::as_f64(v)
+            .ok_or_else(|| crate::codes::err(Code::E0531, format!("{method}: {what} must be a number, got {}", type_name(v))))
+    };
+    let length = |v: &Value| match crate::ayize_len(std::slice::from_ref(v)) {
+        Ok(Value::Int(n)) => Some(n as usize),
+        _ => None,
+    };
+
+    // Com `not()`, falha por o que se negou ser verdade.
     macro_rules! assert_eq_like {
         ($cond:expr, $msg:expr) => {{
             let passed = $cond;
             let passed = if neg { !passed } else { passed };
             if passed { Ok(Value::Bool(true)) }
+            else if neg { Err(crate::codes::err(Code::E0550, format!("expected {} not {}", shown(v), negated(method, args)))) }
             else { Err(crate::codes::err(Code::E0550, $msg)) }
         }};
     }
@@ -8891,44 +8912,48 @@ fn expect_method(exp: &AyizeExpectation, method: &str, args: &[Value]) -> Result
         }
         "to_equal" | "to_be" => {
             let expected = args.first().cloned().unwrap_or(Value::Nil);
-            assert_eq_like!(v == &expected,
-                format!("expected {} {} {}", crate::value::display(v), if neg {"!="} else {"=="}, crate::value::display(&expected)))
+            match (assertions::same(v, &expected)?, neg) {
+                (true, false) | (false, true) => Ok(Value::Bool(true)),
+                (false, false) => Err(assertions::not_equal(v, &expected, None, Some("expected the values to be equal"))),
+                (true, true) => Err(assertions::both_equal(v, &expected, None, Some("expected the values to differ"))),
+            }
         }
         "to_be_truthy" => {
             let truthy = matches!(v, Value::Bool(true)) || !matches!(v, Value::Bool(false) | Value::Nil);
-            assert_eq_like!(truthy, format!("expected {} to be truthy", crate::value::display(v)))
+            assert_eq_like!(truthy, format!("expected {} to be truthy", shown(v)))
         }
         "to_be_falsy" => {
             let falsy = matches!(v, Value::Bool(false) | Value::Nil);
-            assert_eq_like!(falsy, format!("expected {} to be falsy", crate::value::display(v)))
+            assert_eq_like!(falsy, format!("expected {} to be falsy", shown(v)))
         }
         "to_be_nil" => {
-            assert_eq_like!(matches!(v, Value::Nil), format!("expected nil, got {}", crate::value::display(v)))
+            assert_eq_like!(matches!(v, Value::Nil), format!("expected nil, got {}", shown(v)))
         }
         "to_be_greater_than" => {
-            let n = args.first().and_then(crate::num::as_f64).unwrap_or(0.0);
-            let Some(actual) = crate::num::as_f64(v) else { return Err(crate::codes::err(Code::E0531, "to_be_greater_than: expected a number")) };
-            assert_eq_like!(actual > n, format!("{} is not > {n}", actual))
+            let (actual, n) = (number(v, "the value")?, number(arg(0), "the limit")?);
+            assert_eq_like!(actual > n, format!("{} is not > {}", shown(v), shown(arg(0))))
         }
         "to_be_less_than" => {
-            let n = args.first().and_then(crate::num::as_f64).unwrap_or(0.0);
-            let Some(actual) = crate::num::as_f64(v) else { return Err(crate::codes::err(Code::E0531, "to_be_less_than: expected a number")) };
-            assert_eq_like!(actual < n, format!("{} is not < {n}", actual))
+            let (actual, n) = (number(v, "the value")?, number(arg(0), "the limit")?);
+            assert_eq_like!(actual < n, format!("{} is not < {}", shown(v), shown(arg(0))))
         }
         "to_be_between" => {
-            let lo = args.first().and_then(crate::num::as_f64).unwrap_or(f64::MIN);
-            let hi = args.get(1).and_then(crate::num::as_f64).unwrap_or(f64::MAX);
-            let Some(actual) = crate::num::as_f64(v) else { return Err(crate::codes::err(Code::E0531, "to_be_between: expected a number")) };
-            assert_eq_like!(actual >= lo && actual <= hi, format!("{actual} is not between {lo} and {hi}"))
+            let (actual, lo, hi) = (number(v, "the value")?, number(arg(0), "the lower limit")?, number(arg(1), "the upper limit")?);
+            assert_eq_like!(actual >= lo && actual <= hi, format!("{} is not between {} and {}", shown(v), shown(arg(0)), shown(arg(1))))
         }
         "to_contain" => {
-            let needle = args.first().cloned().unwrap_or(Value::Nil);
-            let contains = match (v, &needle) {
+            // Sem resposta possível é um erro, e não `false`: o `not()` fazia dele um sucesso.
+            let contains = match (v, arg(0)) {
                 (Value::Str(s), Value::Str(n)) => s.contains(n.as_ref()),
-                (Value::List(xs), _) => xs.borrow().iter().any(|x| x == &needle),
-                _ => false,
+                (Value::Map(m), Value::Str(k)) => m.borrow().contains_key(k),
+                (Value::List(xs), needle) => xs.borrow().iter().any(|x| x == needle),
+                (Value::Set(xs), needle) => xs.borrow().contains(needle),
+                (Value::Tuple(xs), needle) => xs.contains(needle),
+                (Value::Str(_), n) => return wrong(format!("a string can only contain a string, got {}", type_name(n))),
+                (Value::Map(_), n) => return wrong(format!("the keys of a map are strings, got {}", type_name(n))),
+                _ => return wrong(format!("expected a string, list, set, tuple or map, got {}", type_name(v))),
             };
-            assert_eq_like!(contains, format!("{} does not contain {}", crate::value::display(v), crate::value::display(&needle)))
+            assert_eq_like!(contains, format!("{} does not contain {}", shown(v), shown(arg(0))))
         }
         "to_start_with" => {
             let prefix = match args.first() { Some(Value::Str(s)) => s.as_ref().clone(), _ => return Err(crate::codes::err(Code::E0531, "to_start_with: expected a string")) };
@@ -8941,43 +8966,43 @@ fn expect_method(exp: &AyizeExpectation, method: &str, args: &[Value]) -> Result
             assert_eq_like!(s.ends_with(&suffix), format!("{:?} does not end with {:?}", s, suffix))
         }
         "to_have_length" => {
-            let expected_len = match args.first() { Some(Value::Int(n)) => *n as usize, _ => return Err(crate::codes::err(Code::E0531, "to_have_length: expected an int")) };
-            let actual_len = match v {
-                Value::List(xs) => xs.borrow().len(),
-                Value::Str(s) => s.chars().count(),
-                Value::Map(m) => m.borrow().len(),
-                _ => return Err(crate::codes::err(Code::E0531, "to_have_length: value has no length")),
+            let want = match arg(0) {
+                Value::Int(n) if *n >= 0 => *n as usize,
+                Value::Int(n) => return wrong(format!("the length cannot be negative, got {n}")),
+                other => return wrong(format!("the length must be an int, got {}", type_name(other))),
             };
-            assert_eq_like!(actual_len == expected_len, format!("length {} != {expected_len}", actual_len))
+            let Some(len) = length(v) else { return wrong(format!("a value of type {} has no length", type_name(v))) };
+            assert_eq_like!(len == want, format!("the length of {} is {len}, not {want}", shown(v)))
         }
         "to_be_empty" => {
-            let empty = match v {
-                Value::List(xs) => xs.borrow().is_empty(),
-                Value::Str(s) => s.is_empty(),
-                Value::Map(m) => m.borrow().is_empty(),
-                Value::Nil => true,
-                _ => false,
-            };
-            assert_eq_like!(empty, format!("{} is not empty", crate::value::display(v)))
+            let Some(len) = length(v) else { return wrong(format!("a value of type {} has no length", type_name(v))) };
+            assert_eq_like!(len == 0, format!("{} is not empty", shown(v)))
         }
         "to_be_one_of" => {
             let list = match args.first() { Some(Value::List(xs)) => xs.borrow().clone(), _ => return Err(crate::codes::err(Code::E0531, "to_be_one_of: expected a list")) };
-            let found = list.iter().any(|x| x == v);
-            assert_eq_like!(found, format!("{} is not one of [{}]", crate::value::display(v), list.iter().map(crate::value::display).collect::<Vec<_>>().join(", ")))
+            let mut found = false;
+            for x in &list {
+                found = found || assertions::same(v, x)?;
+            }
+            assert_eq_like!(found, format!("{} is not one of {}", shown(v), shown(arg(0))))
         }
         "to_match" => {
-            // Simple substring match (full regex would need a dep)
-            let pattern = match args.first() { Some(Value::Str(s)) => s.as_ref().clone(), _ => return Err(crate::codes::err(Code::E0531, "to_match: expected a string pattern")) };
-            let s = match v { Value::Str(s) => s.as_ref().clone(), _ => return Err(crate::codes::err(Code::E0531, "to_match: value is not a string")) };
-            assert_eq_like!(s.contains(&pattern), format!("{:?} does not match {:?}", s, pattern))
+            let (Value::Str(s), Value::Str(pattern)) = (v, arg(0)) else {
+                return wrong(format!("expected a string and a pattern, got {} and {}", type_name(v), type_name(arg(0))));
+            };
+            let re = match ayize_stdlib::regex::Regex::new(pattern) {
+                Ok(re) => re,
+                Err(e) => return wrong(format!("invalid pattern {}: {e}", shown(arg(0)))),
+            };
+            assert_eq_like!(re.is_match(s)?, format!("{} does not match {}", shown(v), shown(arg(0))))
         }
         "to_be_ok" => {
             let ok = matches!(v, Value::Result(true, _));
-            assert_eq_like!(ok, format!("{} is not Ok", crate::value::display(v)))
+            assert_eq_like!(ok, format!("{} is not Ok", shown(v)))
         }
         "to_be_err" => {
             let err = matches!(v, Value::Result(false, _));
-            assert_eq_like!(err, format!("{} is not Err", crate::value::display(v)))
+            assert_eq_like!(err, format!("{} is not Err", shown(v)))
         }
         other => Err(crate::codes::err(Code::E0542, format!("Expectation has no method `{other}` — try to_equal/to_be/to_contain/to_be_greater_than/to_be_truthy/etc.")))
     }

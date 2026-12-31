@@ -39,7 +39,7 @@ impl TestState {
         let path = path_of(name);
         let tags = task_ctx::with(|t| t.test_tags.borrow().clone());
         if session.begin(&path, &tags, inside_a_test()) {
-            session.record(TestResult { path, passed: true, error: None, duration_ms: 0, kind, fuzz_cases: None, note: None });
+            session.record(TestResult { path, passed: true, error: None, duration_ms: 0, kind, fuzz_cases: None, note: None, values: None });
         }
     }
 }
@@ -57,6 +57,9 @@ pub(crate) struct TestCase {
     tasks: Mutex<Vec<(usize, String)>>,
     /// As falhas dessas tarefas; `None` depois de o resultado estar dado.
     failures: Mutex<Option<Vec<String>>>,
+    /// A última comparação que falhou: a mensagem e os dois valores. O teste pode ter apanhado essa falha
+    /// (`task.guard`), e por isso só conta se for a mensagem do resultado.
+    compared: Mutex<Option<(String, String, String)>>,
 }
 
 /// Uma falha com a forma que as outras têm no relatório: `[E0xxx] …`.
@@ -79,6 +82,17 @@ impl TestCase {
         let Some(list) = f.as_mut() else { return false };
         list.push(failure(Code::E0583, &format!("spawned `{name}` failed: {msg}")));
         true
+    }
+
+    /// Uma asserção falhou com `error` (`E0550: …`), a comparar `a` com `b`.
+    pub(crate) fn compared(&self, error: &str, a: String, b: String) {
+        let text = error.split_once(": ").map_or(error, |(_, t)| t);
+        *locked(&self.compared) = Some((text.to_string(), a, b));
+    }
+
+    fn values(&self, error: Option<&String>) -> Option<(String, String)> {
+        let (text, a, b) = locked(&self.compared).take()?;
+        error.is_some_and(|e| e.contains(&text)).then_some((a, b))
     }
 
     fn task_ids(&self) -> Vec<usize> {
@@ -188,7 +202,9 @@ pub(crate) fn run_case(name: String, kind: &'static str, tags: Vec<String>, body
     } else {
         let note = locked(&case.note).take().filter(|_| passed);
         let duration_ms = start.elapsed().as_millis() as u64;
-        session.record(TestResult { path, passed, error: result.err(), duration_ms, kind, fuzz_cases, note });
+        let error = result.err();
+        let values = case.values(error.as_ref());
+        session.record(TestResult { path, passed, error, duration_ms, kind, fuzz_cases, note, values });
     }
     // Uma tarefa que não pára, ou um escalonador abortado por um deadlock, estragava os testes
     // seguintes: esses correm num processo novo. Com `--fail-fast`, quem lançou este decide se há seguintes.
@@ -208,7 +224,7 @@ pub(crate) fn exiting(code: i32) {
     match current_case() {
         Some(case) => {
             let path = case.path.clone();
-            session.record(TestResult { path, passed: false, error: Some(msg), duration_ms: 0, kind: case.kind, fuzz_cases: None, note: None });
+            session.record(TestResult { path, passed: false, error: Some(msg), duration_ms: 0, kind: case.kind, fuzz_cases: None, note: None, values: None });
             session.emit(&TestEvent::Restart);
         }
         None => session.emit(&TestEvent::Error(msg)),

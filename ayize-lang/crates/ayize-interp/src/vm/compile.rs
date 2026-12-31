@@ -1198,6 +1198,11 @@ impl Gen {
                 if tail { I::TailMethod { n, d, a, k } } else { I::Method { n, d, a, k } }
             }
             Expr::Ident(name, _) if self.home(*name).is_none() => {
+                if let ("assert", Some((CallArg::Positional(cond), rest))) = (name.as_str(), args.split_first()) {
+                    if !matches!(cond, Expr::Bool(_)) {
+                        return self.assertion(*name, cond, rest, d);
+                    }
+                }
                 let a = self.next;
                 let types = self.arg_types(callee, args, 0);
                 let n = self.args(args, &types)?;
@@ -1214,6 +1219,46 @@ impl Gen {
             }
         };
         self.emit(i).map(drop)
+    }
+
+    /// Um lado da comparação de um `assert`. Com `keep`, uma variável copia-se para um temporário.
+    fn side(&mut self, op: &BinOp, e: &Expr, other: &Expr, later: &[&Expr], keep: bool) -> R<u16> {
+        if !(keep && matches!(e, Expr::Ident(..))) {
+            return self.operand(op, e, other, later);
+        }
+        let t = self.temp()?;
+        self.into(e, t)?;
+        self.soil(t);
+        Ok(t)
+    }
+
+    /// `assert(cond, …)`. Numa comparação, os dois lados ficam em registos até ao fim, para a falha os mostrar.
+    /// Calculam-se uma vez, da esquerda para a direita, e os outros argumentos depois.
+    fn assertion(&mut self, name: Name, cond: &Expr, rest: &[CallArg], d: u16) -> R<()> {
+        let (a, sides) = match cond {
+            Expr::Binary { op, left, right } if comparison(op) => {
+                let later: Vec<&Expr> = rest.iter().map(CallArg::expr).collect();
+                // Uma mensagem calculada pode ser a última a ler uma variável dos lados, e tirar-lhe o valor.
+                let keep = later.iter().any(|e| !matches!(e, Expr::Str(_)));
+                let l = self.side(op, left, right, &[&[&**right], &later[..]].concat(), keep)?;
+                let r = self.side(op, right, left, &later, keep)?;
+                let a = self.temp()?;
+                self.mark(Some(left), right);
+                self.emit(I::Bin { op: Bop::of(op), d: a, a: l, b: r })?;
+                (a, Some((Bop::of(op), l, r)))
+            }
+            cond => {
+                let a = self.temp()?;
+                self.into(cond, a)?;
+                (a, None)
+            }
+        };
+        let n = self.args(rest, &[])?.checked_add(1).ok_or(TOO_BIG)?;
+        self.mark_args(rest, 1);
+        let text = ayize_parser::show::expr(cond).into();
+        let name = self.name(name)?;
+        self.c.asserts.push(super::Condition { name, text, sides });
+        self.emit(I::Assert { n, d, a, k: idx(self.c.asserts.len() - 1)? }).map(drop)
     }
 
     /// Os argumentos da próxima chamada que são literais: se a função pedir outro tipo de número, tomam-no.

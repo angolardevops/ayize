@@ -136,6 +136,8 @@ pub(crate) enum I {
     /// Chama o nome `k` com `n` argumentos.
     CallName { n: u8, d: u16, a: u16, k: u16 },
     Call { n: u8, d: u16, a: u16, f: u16 },
+    /// `assert(cond, …)`: como `CallName`, mas a falha da função embutida mostra a condição `k`.
+    Assert { n: u8, d: u16, a: u16, k: u16 },
     /// As mesmas chamadas em posição de cauda (AEP-0059): a função chamada toma o lugar desta. Se for nativa,
     /// o resultado fica em `d`, e segue-se o `Ret` de sempre.
     TailName { n: u8, d: u16, a: u16, k: u16 },
@@ -244,6 +246,7 @@ pub(crate) struct Code {
     checks: Vec<(u16, u16)>,
     sites: Vec<Site>,
     selects: Vec<Select>,
+    asserts: Vec<Condition>,
     fails: Vec<(Err_, std::borrow::Cow<'static, str>)>,
     /// As operações com um literal: `(instrução, 1 = o da esquerda, 2 = o da direita)`. Se o outro operando for
     /// um `u8`, o literal também o é. Só se procura aqui quando a conta não é entre dois `int` ou dois `float`.
@@ -290,6 +293,15 @@ pub(crate) enum Ai {
     /// Com o método que o tipo declarado do modelo manda chamar.
     Infer(Option<ayize_parser::model::Verb>),
     Embed,
+}
+
+/// A condição de um `assert`.
+struct Condition {
+    /// O índice de `assert` em `Code::names`: o programa pode ter uma função com esse nome.
+    name: u16,
+    text: Box<str>,
+    /// Numa comparação: o operador, e os registos dos dois lados.
+    sides: Option<(Bop, u16, u16)>,
 }
 
 /// Um sítio do programa onde se cria uma closure. O código é o mesmo para todas as que lá nascem.
@@ -1539,6 +1551,31 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                     return Err(eval::ident_not_defined(&g.name));
                 };
                 call!(f, usize::from(a), usize::from(n), d);
+            }
+            I::Assert { n, d, a, k } => {
+                let cond = &c.asserts[usize::from(k)];
+                let g = &c.names[usize::from(cond.name)];
+                let Some(f) = g.get(env) else {
+                    place!();
+                    return Err(eval::ident_not_defined(&g.name));
+                };
+                let (a, n) = (usize::from(a), usize::from(n));
+                let failed = matches!(r[a], Value::Bool(false)) && matches!(&f, Value::NativeFn(p) if crate::is_assert(*p));
+                if failed {
+                    place!();
+                    let mut args = take_all(&mut r[a..a + n]);
+                    if crate::named::has_names(&args) {
+                        args = crate::named::function(&f, args).map_err(eval::native_err)?;
+                    }
+                    if args.len() <= 2 {
+                        let sides = cond.sides.map(|(op, x, y)| (op.get(), &r!(x), &r!(y)));
+                        let e = crate::assertions::condition_failed(&cond.text, sides, args.get(1));
+                        return Err(eval::native_err(e));
+                    }
+                    r!(d) = eval::call(f, args)?; // argumentos a mais
+                } else {
+                    call!(f, a, n, d);
+                }
             }
             I::Call { n, d, a, f } => {
                 let f = r!(f).clone();

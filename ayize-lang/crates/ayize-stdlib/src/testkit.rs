@@ -22,6 +22,8 @@ pub struct TestResult {
     pub fuzz_cases: Option<u64>,
     /// O que um teste que passou mediu, para o relatório.
     pub note: Option<String>,
+    /// Os dois valores da comparação que falhou: o obtido e o esperado, como a mensagem os mostra.
+    pub values: Option<(String, String)>,
 }
 
 /// O caminho de um teste no relatório, numa linha: é nisto que o `--filter` procura.
@@ -171,6 +173,7 @@ impl TestSession {
                 kind: t.kind,
                 fuzz_cases: None,
                 note: None,
+                values: None,
             }));
             self.emit(&TestEvent::Restart);
             std::process::exit(0);
@@ -322,6 +325,8 @@ impl TestEvent {
                     // Um teste que passou não tem erro: o lugar é da nota.
                     r.error.as_ref().or(r.note.as_ref()).cloned().unwrap_or_default(),
                 ];
+                let (has, a, b) = r.values.as_ref().map_or(("", "", ""), |(a, b)| ("values", a, b));
+                f.extend([has.to_string(), a.to_string(), b.to_string()]);
                 f.extend(r.path.iter().cloned());
                 f
             }
@@ -339,7 +344,7 @@ impl TestEvent {
             "error" => Some(TestEvent::Error(f.get(1)?.clone())),
             "restart" => Some(TestEvent::Restart),
             "end" => Some(TestEvent::End),
-            "result" if f.len() > 6 => {
+            "result" if f.len() > 9 => {
                 let kind = ["unit", "fuzz", "e2e", "model", "skip", "todo"].into_iter().find(|k| *k == f[1])?;
                 let passed = f[2] == "ok";
                 Some(TestEvent::Result(TestResult {
@@ -349,7 +354,8 @@ impl TestEvent {
                     duration_ms: f[3].parse().ok()?,
                     kind,
                     fuzz_cases: f[4].parse().ok(),
-                    path: f.split_off(6),
+                    values: (f[6] == "values").then(|| (f[7].clone(), f[8].clone())),
+                    path: f.split_off(9),
                 }))
             }
             _ => None,
@@ -512,7 +518,7 @@ mod tests {
     #[test]
     fn os_eventos_voltam_iguais_com_qualquer_texto() {
         let path = vec!["a\tb".to_string(), "c\\n\nd".to_string(), String::new()];
-        let failed = TestResult { path: path.clone(), passed: false, error: Some("x\r\n\ty\\".into()), duration_ms: 7, kind: "fuzz", fuzz_cases: Some(3), note: None };
+        let failed = TestResult { path: path.clone(), passed: false, error: Some("x\r\n\ty\\".into()), duration_ms: 7, kind: "fuzz", fuzz_cases: Some(3), note: None, values: None };
         let passed = TestResult { path: path.clone(), passed: true, error: None, duration_ms: 0, kind: "model", fuzz_cases: None, note: Some("a\tb".into()) };
         for e in [
             TestEvent::Start(path.clone()), TestEvent::Passed(path), TestEvent::Error("e\n".into()),

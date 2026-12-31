@@ -2663,7 +2663,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="9"></pre>
 </section>
 
-<section class="page" id="testing" data-src="39e68b54d703d085">
+<section class="page" id="testing" data-src="">
 <p class="eyebrow">Tools</p>
 <h1>Testing</h1>
 <p class="lead">A <code>test_*</code> function with an <code>assert</code> is already a test.</p>
@@ -2671,14 +2671,46 @@ task B:             reads 10                writes 11</code></pre>
 <p>Functions named <code>test_*</code> with an <code>assert</code> run through <code>ayize test</code>:</p>
 <pre data-n="1"></pre>
 <pre data-n="2"></pre>
-<p>A test that ends with an <code>Err</code>, because a <code>?</code> propagated it or through <code>return Err(...)</code>, fails with <code>uncaught Err(...)</code>: the assertions after the <code>?</code> never ran. The same goes for the callbacks of <code>test.it</code>, <code>e2e.it</code>, <code>test.describe</code>, <code>test.before_each</code>, <code>test.after_each</code> and <code>fuzz.run</code>, for the top-level statements of the test file and for the <code>bench_*</code> functions of <code>ayize bench</code>. To test that a function returns an error, store the result without <code>?</code>:</p>
+<p>A test that ends with an <code>Err</code>, because a <code>?</code> propagated it or through <code>return Err(...)</code>, fails with <code>uncaught Err(...)</code>: the assertions after the <code>?</code> never ran. The same goes for the callbacks of <code>test.it</code>, <code>e2e.it</code>, <code>test.describe</code>, <code>test.before_each</code>, <code>test.after_each</code> and <code>fuzz.run</code>, for the top-level statements of the test file and for the <code>bench_*</code> functions of <code>ayize bench</code>. To test that a function returns an error, use <code>assert_err</code>:</p>
 <pre data-n="3"></pre>
 <pre data-n="4"></pre>
+<h2 id="test-assercoes">Assertions</h2>
+<p>When the condition of an <code>assert</code> is a comparison, the failure shows both sides:</p>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<p>Assertions are always available, without an <code>import</code>, and fail with <code>E0550</code>:</p>
+<table>
+<tr><th>Assertion</th><th>Passes if</th></tr>
+<tr><td><code>assert(cond, message?)</code></td><td><code>cond</code> is <code>true</code></td></tr>
+<tr><td><code>assert_eq(actual, expected, message?)</code></td><td><code>actual == expected</code></td></tr>
+<tr><td><code>assert_ne(actual, unexpected, message?)</code></td><td><code>actual != unexpected</code></td></tr>
+<tr><td><code>assert_err(result, contains?)</code></td><td><code>result</code> is an <code>Err</code> and the text of the error has <code>contains</code>. It returns the error</td></tr>
+<tr><td><code>assert_close(actual, expected, rel: 1e-9, abs: 0.0, message: "…")</code></td><td>the numbers are close: <code>|a - b| &lt;= max(rel * max(|a|, |b|), abs)</code></td></tr>
+</table>
+<p>Equality is the one of <code>==</code>: <code>assert_eq(1, 1.0)</code> passes. In lists, maps and structs, the failure says where the first difference is; in texts with several lines, it shows the lines that change.</p>
+<pre data-n="7"></pre>
+<pre data-n="8"></pre>
+<p><code>assert_close</code> takes two numbers, two lists of numbers or two <code>Tensor</code> values with the same shape. Comparing with <code>0.0</code> needs <code>abs</code>, because no relative tolerance is enough. NaN is never close to anything.</p>
+<pre data-n="9"></pre>
+<pre data-n="10"></pre>
+<p>With <code>import test</code>, <code>test.expect(x)</code> compares with one of these methods, and <code>test.expect(x).not()</code> negates the next one:</p>
+<table>
+<tr><th>Method</th><th>Passes if <code>x</code></th></tr>
+<tr><td><code>to_equal(y)</code>, <code>to_be(y)</code></td><td>equals <code>y</code>, with <code>==</code></td></tr>
+<tr><td><code>to_be_greater_than(n)</code>, <code>to_be_less_than(n)</code>, <code>to_be_between(low, high)</code></td><td>is within the limit; <code>to_be_between</code> includes both ends</td></tr>
+<tr><td><code>to_contain(y)</code></td><td>has the element <code>y</code> (list, set or tuple), the key <code>y</code> (map) or the text <code>y</code></td></tr>
+<tr><td><code>to_match(pattern)</code></td><td>has a part that matches the regular expression, in the syntax of <a href="#regex"><code>regex</code></a></td></tr>
+<tr><td><code>to_start_with(y)</code>, <code>to_end_with(y)</code></td><td>is a text that starts, or ends, that way</td></tr>
+<tr><td><code>to_have_length(n)</code>, <code>to_be_empty()</code></td><td>has <code>n</code> elements, or none</td></tr>
+<tr><td><code>to_be_one_of(list)</code></td><td>equals one of the elements of the list</td></tr>
+<tr><td><code>to_be_ok()</code>, <code>to_be_err()</code>, <code>to_be_nil()</code>, <code>to_be_truthy()</code>, <code>to_be_falsy()</code></td><td>is that</td></tr>
+</table>
+<p>A question without an answer is an <code>E0531</code> error, even with <code>not()</code>: a limit that is not a number, <code>to_contain</code> or <code>to_be_empty</code> on a value without elements, an invalid pattern.</p>
 <h2 id="test-ficheiros">Which files run</h2>
 <p>In a project, <code>ayize test</code> runs the tests of every file in <code>src/</code> and <code>tests/</code>. A file in <code>tests/</code> imports the modules of <code>src/</code> by name. The <code>fn main()</code> never runs.</p>
 <p>In a file that imports <code>test</code>, <code>e2e</code> or <code>fuzz</code>, the top-level statements register the suites:</p>
-<pre data-n="5"></pre>
-<pre data-n="6"></pre>
+<pre data-n="11"></pre>
+<pre data-n="12"></pre>
 <p>Finding no tests at all is an error, with exit code 1. <code>ayize test --allow-empty</code> accepts it.</p>
 <h2 id="test-escolher">Choosing which tests run</h2>
 <table>
@@ -2689,13 +2721,13 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>--model</code></td><td>only the checks of the <a href="#test-modelos"><code>@model</code></a> cases</td></tr>
 </table>
 <p>You give a tag with <code>tags:</code> in <code>test.it</code>, <code>e2e.it</code>, <code>fuzz.run</code> or <code>test.describe</code>, and tests inherit the ones of their <code>describe</code>:</p>
-<pre data-n="7"></pre>
-<pre data-n="8"></pre>
+<pre data-n="13"></pre>
+<pre data-n="14"></pre>
 <p>With <code>--tag slow</code> only the second one runs. <code>--filter</code> and <code>--tag</code> can be repeated, and matching one of the values is enough; with both, the test has to match both. If no test matches, it is an error. The parts of <code>--shard</code> do not overlap, and together they are all the tests.</p>
 <h2 id="test-paralelo">Several files at the same time</h2>
 <p>Files run in parallel, as many as there are cores, or <code>--jobs N</code>. Inside each one, tests run one by one, and the report always follows the order of the files. If a test uses something that another file also uses, such as a port, mark it with <code>@serial</code>: its file runs alone.</p>
-<pre data-n="9"></pre>
-<pre data-n="10"></pre>
+<pre data-n="15"></pre>
+<pre data-n="16"></pre>
 <h2 id="test-limites">Limits, retries and <code>--watch</code></h2>
 <table>
 <tr><th>Option</th><th>What it does</th></tr>
@@ -2707,22 +2739,22 @@ task B:             reads 10                writes 11</code></pre>
 <p>Top-level statements are not repeated: if they stopped halfway, some tests were never registered.</p>
 <h2 id="test-isolado">Each test is isolated</h2>
 <p>Each file runs in a process of its own. A test that calls <code>os.exit</code>, or during which the process dies, fails with <a href="#E0620"><code>E0620</code></a>, and the remaining ones run in a new process:</p>
-<pre data-n="11"></pre>
-<pre data-n="12"></pre>
+<pre data-n="17"></pre>
+<pre data-n="18"></pre>
 <p>In the new process, the top-level statements that had not finished run again, but a <code>test.it</code> that already has a result is not repeated.</p>
 <h2 id="test-vazio">Tests that check nothing</h2>
 <p>A <code>test.expect(x)</code> without a comparison, such as <code>.to_equal(…)</code>, checks nothing: the test fails with <code>E0550</code>, also when it is in a task that the test created. Two <code>fn test_x()</code> with the same name are the error <a href="#E0619"><code>E0619</code></a>, because only the last one ran.</p>
 <h2 id="test-tarefas">Tests with tasks</h2>
 <p>Tests can use concurrency. A <code>test.it</code> inside a <code>spawn</code> task counts in the same report, under the <code>test.describe</code> of whoever created the task. The report is the same in both scheduler modes (<code>AYIZE_SCHED</code>).</p>
 <p>A test only ends when the tasks it created end. If one of them fails and nobody reads the error with <code>wait()</code>, the test fails with <code>E0583</code>. If one stays blocked forever, or is still running 5 seconds after the body of the test, it fails with <a href="#E0621"><code>E0621</code></a>. What goes wrong in the top-level statements appears in the report as <code>top level</code>.</p>
-<pre data-n="13"></pre>
-<pre data-n="14"></pre>
+<pre data-n="19"></pre>
+<pre data-n="20"></pre>
 <h2 id="test-leaks">Memory leaks</h2>
 <p>With <code>ayize test --leaks</code>, a test that passes but leaves containers in reference cycles (unreachable; see <a href="#runtime"><code>runtime</code></a>) fails with <code>E0584</code>. A closure that uses the variable it is stored in also counts (<code>let mut f = nil</code> and then <code>f = fn(n) =&gt; … f(n - 1)</code>).</p>
 <h2 id="bench">Measuring time</h2>
 <p><code>ayize bench</code> measures the <code>bench_*</code> functions of a file. One that takes a parameter is measured at several sizes. If there is a <code>setup_*</code> with the same name, it prepares the value from the size, outside the measured time:</p>
-<pre data-n="15"></pre>
-<pre data-n="16"></pre>
+<pre data-n="21"></pre>
+<pre data-n="22"></pre>
 <p>Each benchmark shows the median per iteration, the 95&nbsp;% confidence interval, the spread (<code>cv</code>) and the allocations. The measurement is repeated in 10 new processes, because times inside a single process look more alike than they should. The number of iterations is chosen so that each process measures for about 100&nbsp;ms, in 20 batches, and the fastest one counts: interruptions by the machine can only add time.</p>
 <ul>
 <li><strong>The prepared value</strong> is the same in every iteration. A benchmark that changes it fails, because each iteration would measure something else. Work on a copy.</li>
@@ -2731,25 +2763,25 @@ task B:             reads 10                writes 11</code></pre>
 <li><strong>Tasks</strong> (<code>spawn</code> and channels) do not run in a benchmark yet (<code>E0570</code>).</li>
 </ul>
 <p>To find out whether a change made the code slower, save a measurement before it and compare afterwards:</p>
-<pre data-n="17"></pre>
+<pre data-n="23"></pre>
 <p>The second command exits with 1 if a benchmark gets more than 5&nbsp;% worse (change it with <code>--threshold</code>) and the two intervals do not overlap. The baseline is stored in <code>.ayize/bench/</code> and is only valid on the machine where it was measured. Measure on an idle machine: there is a warning if it is busy, or if the measurement is unstable.</p>
 
 <h3>Comparing with other languages</h3>
-<pre data-n="18"></pre>
+<pre data-n="24"></pre>
 <p><code>init</code> creates the <code>bench/</code> folder with an example in Ayize, Python, Rust and Go, and <code>compare</code> runs it. Replace the example with your own program: same algorithm and same output in every language. The report separates startup from run time, and only gives a verdict between pairs of the same kind: the interpreter with Python, and the native binary with Rust and Go.</p>
 
 <h3 id="bench-cmd">Comparing two commands</h3>
-<pre data-n="19"></pre>
+<pre data-n="25"></pre>
 <p>It runs each command 10 times, in alternating order, and compares the first one with the others in time, CPU and memory. It says <code>better</code> or <code>worse</code> only when the intervals do not overlap. Commands run without a shell; to use a <code>|</code> or a <code>&gt;</code>, write <code>"sh -c 'a | b'"</code>. A command that fails is an error, not a time.</p>
 
 <h3 id="bench-report">Showing a result</h3>
 <p>With <code>--out r.json</code>, any of these measurements saves the numbers, the machine, the commit and the command that reproduces them. <code>report</code> turns the file into a report:</p>
-<pre data-n="20"></pre>
+<pre data-n="26"></pre>
 <p>The format is <code>text</code>, <code>markdown</code> or <code>html</code>, a single page that opens without a network. Given two files, it compares them. If they were measured on different machines, that is an error: the difference would be the machines'. Before measuring, there is a warning if a laptop is running on battery or if the CPU frequency may vary.</p>
 <h2 id="test-modelos">Testing a model: <code>@model</code></h2>
 <p>A <code>@model</code> function describes a small case of a <a href="#ai-native-modelo-proprio">model of yours</a>, in a <code>ModelCase</code>. <code>ayize test</code> finds which contracts the model meets and runs the checks of each one:</p>
-<pre data-n="21"></pre>
-<pre data-n="22"></pre>
+<pre data-n="27"></pre>
+<pre data-n="28"></pre>
 <p><code>create</code> receives the <code>seed</code> and returns a new model, or a <code>Result</code>. <code>input</code> is a valid input. <code>data</code> and <code>config</code> are only needed if the model trains.</p>
 <table>
 <tr><th>Check</th><th>Contract</th><th>Passes when</th></tr>
@@ -4490,7 +4522,7 @@ corpus and not only its end.</p>
 <p>By default, only one <code>spawn</code> task runs at a time, and the order is always the same for the same program. The program ends when <code>main</code> ends, even with tasks left to finish. The details are in <a href="#conc">Concurrency</a>.</p>
 </section>
 
-<section class="page" id="keywords" data-src="66d194f89f25bffb">
+<section class="page" id="keywords" data-src="05e569ffb7e9f711">
 <p class="eyebrow">Reference</p>
 <h1>Reserved words, operators and builtins</h1>
 <p class="lead">Everything that the language reserves and everything that is always available without <code>import</code>.</p>
@@ -4608,7 +4640,7 @@ corpus and not only its end.</p>
   <tr><td><code>print(...)</code></td><td>prints to stdout</td></tr>
   <tr><td><code>len(x)</code> · <code>str(x)</code> · <code>from_bytes(b)</code></td><td>size / conversions (<code>bytes(s)</code> gives a list and a warning, <code>W0028</code>: use <code>s.to_bytes()</code>)</td></tr>
   <tr><td><code>Ok(v)</code> · <code>Err(e)</code> · <code>is_ok(r)</code> · <code>is_err(r)</code> · <code>unwrap_or(r, d)</code></td><td>Result</td></tr>
-  <tr><td><code>assert(cond, msg?)</code></td><td>fails if <code>cond</code> is false</td></tr>
+  <tr><td><code>assert(cond, message?)</code> · <code>assert_eq</code> · <code>assert_ne</code> · <code>assert_err</code> · <code>assert_close</code></td><td>fail with <code>E0550</code> (see <a href="#test-assercoes">Assertions</a>)</td></tr>
   <tr><td><code>chan(n?)</code> · <code>spawn</code> · <code>close(c)</code></td><td>concurrency</td></tr>
   <tr><td><code>reflect(T)</code></td><td>returns the <code>TypeInfo { name, fields, methods, properties }</code> of the type or value; the methods include the union of the <code>impl</code> blocks, and the properties (<code>@property</code>) come separately</td></tr>
 </table>

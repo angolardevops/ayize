@@ -505,8 +505,8 @@ fn main() {
 }
 ```
 
-Builtins de erro: `Ok`, `Err`, `is_ok`, `is_err`, `unwrap_or`, `assert`. Métodos de `Result`: `map(f)`,
-`and_then(f)`, `map_err(f)`, `is_ok()`, `is_err()`, `unwrap_or(d)`.
+Builtins de erro: `Ok`, `Err`, `is_ok`, `is_err`, `unwrap_or`, `assert`, `assert_eq`, `assert_ne`,
+`assert_err`, `assert_close`. Métodos de `Result`: `map(f)`, `and_then(f)`, `map_err(f)`, `is_ok()`, `is_err()`, `unwrap_or(d)`.
 
 ## Concorrência
 

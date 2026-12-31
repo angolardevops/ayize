@@ -8,6 +8,12 @@ module builtins
 @pure fn is_err(r: Result<dyn, dyn>) -> bool
 @pure fn unwrap_or<T, U>(r: Result<T, dyn>, default: U) -> T | U
 @pure fn assert(condition: bool, message?: string)
+@pure fn assert_eq(actual: dyn, expected: dyn, message?: string)
+@pure fn assert_ne(actual: dyn, unexpected: dyn, message?: string)
+// Devolve o erro.
+@pure fn assert_err<E>(result: Result<dyn, E>, contains?: string) -> E
+// Passa se `|a - b| <= max(rel * max(|a|, |b|), abs)`. Sem `rel`, é 1e-9; sem `abs`, é 0.0.
+@pure named fn assert_close(actual: dyn, expected: dyn, *, rel?: number, abs?: number, message?: string)
 @pure fn len(value: list<dyn> | string | bytes | tuple | map<string, dyn> | set<dyn>) -> int
 @pure fn str(value: dyn) -> string
 @pure fn bytes(text: string) -> list<int>
@@ -368,7 +374,7 @@ fn to_end_with(suffix: string) -> bool
 fn to_have_length(n: int) -> bool
 fn to_be_empty() -> bool
 fn to_be_one_of(options: list<dyn>) -> bool
-fn to_match(text: string) -> bool
+fn to_match(pattern: string) -> bool
 fn to_be_ok() -> bool
 fn to_be_err() -> bool
 

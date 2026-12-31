@@ -13,8 +13,8 @@ use std::sync::OnceLock;
 
 /// Os globais que têm assinatura. Os tipos numéricos (`u8(x)`) são do verificador, que os conhece à parte.
 const BUILTINS: &[&str] = &[
-    "print", "Ok", "Err", "is_ok", "is_err", "unwrap_or", "assert", "len", "str", "bytes", "from_bytes", "close",
-    "recv_ok", "reflect",
+    "print", "Ok", "Err", "is_ok", "is_err", "unwrap_or", "assert", "assert_eq", "assert_ne",
+    "assert_err", "assert_close", "len", "str", "bytes", "from_bytes", "close", "recv_ok", "reflect",
 ];
 
 /// Cada função nativa registada: `(módulo, nome, valor)`. Um módulo dentro de outro é `time.Duration`.

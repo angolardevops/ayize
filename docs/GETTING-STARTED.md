@@ -228,7 +228,7 @@ $ ayize run result.az
 true
 ```
 
-Builtins úteis: `Ok`, `Err`, `is_ok`, `is_err`, `unwrap_or(r, default)`, `assert`.
+Builtins úteis: `Ok`, `Err`, `is_ok`, `is_err`, `unwrap_or(r, default)`, `assert`, `assert_eq`.
 Para diagnóstico mais profundo, ver [DEBUGGING.md](DEBUGGING.md).
 
 ## Structs e métodos

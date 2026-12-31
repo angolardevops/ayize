@@ -18,6 +18,7 @@ pub mod model;
 pub mod name;
 pub mod num;
 pub mod pattern;
+pub mod show;
 pub mod stdlib;
 pub mod similar;
 pub mod train;

@@ -60,11 +60,11 @@ impl Block {
     }
 
     /// Se o valor do bloco, se o der, vem de uma chamada ou de outra expressão que podia lá estar só pelo
-    /// efeito. `print` e `assert` não contam: dão `nil`.
+    /// efeito. `print` e as asserções não contam: dão `nil` (menos `assert_err`).
     pub(crate) fn ends_in_call(&self) -> bool {
         match self.stmts.last().map(|s| &s.node) {
             Some(Stmt::Expr(Expr::Call { callee, .. })) => {
-                !matches!(callee.as_ref(), Expr::Ident(n, _) if matches!(n.as_str(), "print" | "assert"))
+                !matches!(callee.as_ref(), Expr::Ident(n, _) if matches!(n.as_str(), "print" | "assert" | "assert_eq" | "assert_ne" | "assert_close"))
             }
             Some(Stmt::Expr(e)) => matches!(
                 e,

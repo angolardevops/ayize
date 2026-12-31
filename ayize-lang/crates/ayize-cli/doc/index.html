@@ -5241,14 +5241,90 @@ fn test_double() {
 <code>e2e.it</code>, <code>test.describe</code>, <code>test.before_each</code>,
 <code>test.after_each</code> e <code>fuzz.run</code>, para as instruções de topo do ficheiro de
 testes e para as funções <code>bench_*</code> do <code>ayize bench</code>. Para testar que uma
-função devolve um erro, guarda o resultado sem <code>?</code>:</p>
+função devolve um erro, usa <code>assert_err</code>:</p>
 <pre data-doc="testa" data-nota="corre com ayize test"><code>fn test_invalid_input() {
-    let r = "abc".to_int()
-    assert(is_err(r), "abc is not an integer")
+    assert_err("abc".to_int(), contains: "abc")
 }</code></pre>
 <pre class="out bad"><code class="text">✓      test_invalid_input
 
 1 test(s): 1 passed</code></pre>
+<h2 id="test-assercoes">Asserções</h2>
+<p>Quando a condição de um <code>assert</code> é uma comparação, a falha mostra os dois lados:</p>
+<pre data-doc="reprova" data-nota="corre com ayize test"><code>fn double(n) { return n + 2 }
+
+fn test_double() {
+    assert(double(3) == 6, "double of 3")
+}</code></pre>
+<pre class="out"><code class="text">✗      test_double
+
+── Failures ──────────────────────────────────────────
+
+  FAIL test_double
+    [E0550] assertion failed: double of 3
+      double(3) == 6
+      left:  5
+      right: 6
+      traceback (most recent call last):
+        test_double (line 4)
+
+1 test(s): 0 passed, 1 failed</code></pre>
+<p>As asserções estão sempre disponíveis, sem <code>import</code>, e falham com <code>E0550</code>:</p>
+<table>
+  <tr><th>Asserção</th><th>Passa se</th></tr>
+  <tr><td><code>assert(cond, message?)</code></td><td><code>cond</code> for <code>true</code></td></tr>
+  <tr><td><code>assert_eq(actual, expected, message?)</code></td><td><code>actual == expected</code></td></tr>
+  <tr><td><code>assert_ne(actual, unexpected, message?)</code></td><td><code>actual != unexpected</code></td></tr>
+  <tr><td><code>assert_err(result, contains?)</code></td><td><code>result</code> for um <code>Err</code> e o texto do erro tiver <code>contains</code>. Devolve o erro</td></tr>
+  <tr><td><code>assert_close(actual, expected, rel: 1e-9, abs: 0.0, message: "…")</code></td><td>os números estiverem perto: <code>|a - b| &lt;= max(rel * max(|a|, |b|), abs)</code></td></tr>
+</table>
+<p>A igualdade é a do <code>==</code>: <code>assert_eq(1, 1.0)</code> passa. Em listas, mapas e structs, a falha diz
+onde está a primeira diferença; em textos com várias linhas, mostra as linhas que mudam.</p>
+<pre data-doc="reprova" data-nota="corre com ayize test"><code>struct Item { name, price }
+
+fn test_menu() {
+    let menu = [Item { name: "tea", price: 1 }, Item { name: "coffee", price: 2 }]
+    assert_eq(menu, [Item { name: "tea", price: 1 }, Item { name: "coffee", price: 3 }])
+}</code></pre>
+<pre class="out"><code class="text">✗      test_menu
+
+── Failures ──────────────────────────────────────────
+
+  FAIL test_menu
+    [E0550] assertion failed
+      actual:   [Item { name: "tea", price: 1 }, Item { name: "coffee", price: 2 }]
+      expected: [Item { name: "tea", price: 1 }, Item { name: "coffee", price: 3 }]
+      at [1].price: 2 != 3
+      traceback (most recent call last):
+        test_menu (line 5)
+
+1 test(s): 0 passed, 1 failed</code></pre>
+<p><code>assert_close</code> aceita dois números, duas listas de números ou dois <code>Tensor</code> com a mesma
+forma. Para comparar com <code>0.0</code> é preciso <code>abs</code>, porque nenhuma tolerância relativa serve. NaN
+nunca está perto de nada.</p>
+<pre data-doc="testa" data-nota="corre com ayize test"><code>fn test_error_and_floats() {
+    let e = assert_err("abc".to_int(), contains: "abc")
+    assert_ne(e, "")
+    assert_close(0.1 + 0.2, 0.3)
+    assert_close([1.0, 1e-12], [1.0, 0.0], abs: 1e-9)
+}</code></pre>
+<pre class="out"><code class="text">✓      test_error_and_floats
+
+1 test(s): 1 passed</code></pre>
+<p>Com <code>import test</code>, <code>test.expect(x)</code> compara com um destes métodos, e
+<code>test.expect(x).not()</code> nega o seguinte:</p>
+<table>
+  <tr><th>Método</th><th>Passa se <code>x</code></th></tr>
+  <tr><td><code>to_equal(y)</code>, <code>to_be(y)</code></td><td>for igual a <code>y</code>, com o <code>==</code></td></tr>
+  <tr><td><code>to_be_greater_than(n)</code>, <code>to_be_less_than(n)</code>, <code>to_be_between(low, high)</code></td><td>estiver dentro do limite; <code>to_be_between</code> inclui os dois extremos</td></tr>
+  <tr><td><code>to_contain(y)</code></td><td>tiver o elemento <code>y</code> (lista, conjunto ou tuplo), a chave <code>y</code> (mapa) ou o texto <code>y</code></td></tr>
+  <tr><td><code>to_match(pattern)</code></td><td>tiver uma parte que case com a expressão regular, na sintaxe de <a href="#regex"><code>regex</code></a></td></tr>
+  <tr><td><code>to_start_with(y)</code>, <code>to_end_with(y)</code></td><td>for um texto que começa, ou acaba, assim</td></tr>
+  <tr><td><code>to_have_length(n)</code>, <code>to_be_empty()</code></td><td>tiver <code>n</code> elementos, ou nenhum</td></tr>
+  <tr><td><code>to_be_one_of(list)</code></td><td>for igual a um dos elementos da lista</td></tr>
+  <tr><td><code>to_be_ok()</code>, <code>to_be_err()</code>, <code>to_be_nil()</code>, <code>to_be_truthy()</code>, <code>to_be_falsy()</code></td><td>for isso</td></tr>
+</table>
+<p>Uma pergunta sem resposta é um erro <code>E0531</code>, mesmo com <code>not()</code>: um limite que não é número,
+<code>to_contain</code> ou <code>to_be_empty</code> num valor sem elementos, um padrão inválido.</p>
 <h2 id="test-ficheiros">Que ficheiros correm</h2>
 <p>Num projecto, <code>ayize test</code> corre os testes de todos os ficheiros de <code>src/</code> e
 <code>tests/</code>. Um ficheiro de <code>tests/</code> importa os módulos de <code>src/</code> pelo nome. A
@@ -9658,7 +9734,7 @@ SyntaxError: expected `an identifier` here</code></pre>
   <tr><td><code>print(...)</code></td><td>imprime no stdout</td></tr>
   <tr><td><code>len(x)</code> · <code>str(x)</code> · <code>from_bytes(b)</code></td><td>tamanho / conversões (<code>bytes(s)</code> dá uma lista e avisa, <code>W0028</code>: usa <code>s.to_bytes()</code>)</td></tr>
   <tr><td><code>Ok(v)</code> · <code>Err(e)</code> · <code>is_ok(r)</code> · <code>is_err(r)</code> · <code>unwrap_or(r, d)</code></td><td>Result</td></tr>
-  <tr><td><code>assert(cond, msg?)</code></td><td>falha se <code>cond</code> for falso</td></tr>
+  <tr><td><code>assert(cond, message?)</code> · <code>assert_eq</code> · <code>assert_ne</code> · <code>assert_err</code> · <code>assert_close</code></td><td>falham com <code>E0550</code> (ver <a href="#test-assercoes">Asserções</a>)</td></tr>
   <tr><td><code>chan(n?)</code> · <code>spawn</code> · <code>close(c)</code></td><td>concorrência</td></tr>
   <tr><td><code>reflect(T)</code></td><td>devolve <code>TypeInfo { name, fields, methods, properties }</code> do tipo/valor — os métodos incluem a união dos blocos <code>impl</code>; as propriedades (<code>@property</code>) vêm à parte</td></tr>
 </table>

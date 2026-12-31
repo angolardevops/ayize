@@ -292,7 +292,7 @@ Um servidor lançado numa tarefa tem de ser parado pelo teste, por exemplo com `
 
 ## Quando uma asserção falha
 
-A função de teste é marcada `FAIL`, com a mensagem do `assert` e um traceback. O
+A função de teste é marcada `FAIL`, com a mensagem do `assert`, os dois lados da comparação e um traceback. O
 processo termina com **código de saída ≠ 0** (para a CI reprovar o build).
 
 ```ayize
@@ -316,14 +316,55 @@ $ ayize test failing.az
 
   FAIL test_add_wrong
     [E0550] assertion failed: intentionally wrong
+      add(2, 2) == 5
+      left:  4
+      right: 5
       traceback (most recent call last):
         test_add_wrong (line 8)
 
 2 test(s) in 0 ms: 1 passed, 1 failed
 ```
 
-> A mensagem do `assert` deve dizer **o que** era esperado — é o que aparece no
-> relatório de falha. Prefere `"sum of empty list is 0"` a `"assertion"`.
+> A mensagem do `assert` diz **o que** se está a verificar: os valores já aparecem. Prefere
+> `"sum of empty list is 0"` a `"assertion"`.
+
+## Asserções
+
+São globais, como o `assert`, e falham com `E0550`. Uma função do programa com o mesmo nome substitui a embutida.
+
+| Asserção | Passa se |
+|---|---|
+| `assert(cond, message?)` | `cond` for `true` |
+| `assert_eq(actual, expected, message?)` | `actual == expected` |
+| `assert_ne(actual, unexpected, message?)` | `actual != unexpected` |
+| `assert_err(result, contains?)` | `result` for um `Err` e o texto do erro tiver `contains`. Devolve o erro |
+| `assert_close(actual, expected, rel: 1e-9, abs: 0.0, message: "…")` | os números estiverem perto (a regra do `math.isclose` do Python) |
+
+```ayize
+struct Item { name, price }
+
+fn test_price() {
+    assert_eq([Item { name: "tea", price: 1 }], [Item { name: "tea", price: 2 }])
+}
+```
+
+```console
+  FAIL test_price
+    [E0550] assertion failed
+      actual:   [Item { name: "tea", price: 1 }]
+      expected: [Item { name: "tea", price: 2 }]
+      at [0].price: 1 != 2
+```
+
+- A igualdade é a do `==`: `assert_eq(1, 1.0)` passa, e dentro de uma lista `1` e `1.0` são diferentes.
+- Dois `Tensor`, `Frame` ou funções nunca são iguais com `==`, e a falha di-lo. Os números de dois `Tensor`
+  comparam-se com `assert_close`.
+- Em textos com várias linhas, a falha mostra as linhas que saem (`-`, do esperado) e as que entram (`+`).
+- Um valor com mais de 2 000 caracteres é cortado.
+- `assert_close` com `0.0` precisa de `abs`. NaN nunca está perto de nada.
+
+Os métodos de `test.expect` estão em `ayize serve doc`, na página «Testes». Uma pergunta sem resposta, como
+`test.expect(5).to_be_greater_than("dez")` ou `test.expect(5).not().to_contain(1)`, é um erro `E0531`.
 
 ## O que reprova por não verificar nada
 

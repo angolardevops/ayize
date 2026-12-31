@@ -9,6 +9,7 @@ pub(crate) mod num;
 #[cfg(debug_assertions)]
 pub(crate) mod sigcheck;
 mod arity;
+mod assertions;
 pub mod bytes;
 pub mod conc;
 pub(crate) mod ds;
@@ -114,8 +115,23 @@ fn ayize_unwrap_or(args: &[Value]) -> Result<Value, String> {
 pub(crate) type NativeFnPtr = fn(&[Value]) -> Result<Value, String>;
 
 pub(crate) fn is_token_bound_builtin(f: NativeFnPtr) -> bool {
-    let bound: [NativeFnPtr; 5] = [ayize_len, ayize_unwrap_or, ayize_assert, ayize_close, ayize_recv_ok];
+    let bound: [NativeFnPtr; 9] = [
+        ayize_len,
+        ayize_unwrap_or,
+        assertions::assert,
+        assertions::assert_eq,
+        assertions::assert_ne,
+        assertions::assert_err,
+        assertions::assert_close,
+        ayize_close,
+        ayize_recv_ok,
+    ];
     bound.iter().any(|b| std::ptr::fn_addr_eq(*b, f))
+}
+
+/// Se `f` é o `assert` embutido.
+pub(crate) fn is_assert(f: NativeFnPtr) -> bool {
+    std::ptr::fn_addr_eq(f, assertions::assert as NativeFnPtr)
 }
 
 /// Os builtins (`print`, `Ok`, `len`, …): o último escopo de todos os `lookup`.
@@ -134,7 +150,11 @@ pub(crate) fn builtin(name: &str) -> Option<Value> {
         "is_ok" => Value::Native(ayize_is_ok),
         "is_err" => Value::Native(ayize_is_err),
         "unwrap_or" => Value::NativeFn(ayize_unwrap_or),
-        "assert" => Value::NativeFn(ayize_assert), // falha o teste/programa se falso
+        "assert" => Value::NativeFn(assertions::assert), // falha o teste/programa se falso
+        "assert_eq" => Value::NativeFn(assertions::assert_eq),
+        "assert_ne" => Value::NativeFn(assertions::assert_ne),
+        "assert_err" => Value::NativeFn(assertions::assert_err),
+        "assert_close" => Value::NativeFn(assertions::assert_close),
         "len" => Value::NativeFn(ayize_len), // tamanho de lista/string/tuplo/mapa
         "str" => Value::NativeFn(ayize_str), // qualquer valor → a sua string de display
         "bytes" => Value::NativeFn(ayize_bytes), // string → lista de bytes UTF-8
@@ -370,24 +390,6 @@ fn ayize_len(args: &[Value]) -> Result<Value, String> {
             value::type_name(other)
         )),
         None => Err(err(Code::E0545, "len is missing an argument")),
-    }
-}
-
-/// `assert(cond, [msg])` — falha (erro `E0550`) se `cond` não for `true`. A base
-/// dos testes em `.az` (`ayize test`).
-fn ayize_assert(args: &[Value]) -> Result<Value, String> {
-    match args.first() {
-        Some(Value::Bool(true)) => Ok(Value::Nil),
-        Some(Value::Bool(false)) => {
-            let msg = match args.get(1) {
-                Some(Value::Str(s)) => format!(": {s}"),
-                _ => String::new(),
-            };
-            Err(format!("{}: assertion failed{msg}", Code::E0550.as_str()))
-        }
-        other => Err(format!("{}: assert expects a boolean, got {}", Code::E0550.as_str(),
-            other.map(value::type_name).unwrap_or("nothing")
-        )),
     }
 }
 
@@ -1498,6 +1500,7 @@ fn run_tests_in(path: &Path, session: std::sync::Arc<ayize_stdlib::testkit::Test
         kind: "unit",
         fuzz_cases: None,
         note: None,
+        values: None,
     };
     let base_buf = base.to_path_buf();
     let run = conc::run_with_test_session(
