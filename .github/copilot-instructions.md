@@ -65,6 +65,10 @@ let n = s.to_int()?   // propaga Err; nunca ignora
 ## Invariantes
 
 1. `cargo test -p ayize-cli -- conformance` — verde, sem regressões
-2. `cargo test -p ayize-stdlib -- gradient` — verde (math correcta)
+2. `cargo test -p ayize-stdlib -- gradcheck` — verde, com mais de 0 testes (`-- gradient` corre zero)
 3. Mudança de API → exemplo executável em `doc/index.html` na mesma PR
 4. Binário self-contained: zero dependências externas para o utilizador
+5. Assinaturas da stdlib em `ayize-parser/src/stdlib/*.azi`, com `@pure` ou `@impure`
+6. Nunca `cargo fmt`: o repositório não o segue
+
+O plano em vigor é `docs/PLANO.md`.

@@ -48,7 +48,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [34](AEP-0034.md) | Toolchain distribuível e multiplataforma: `build --target`, `toolchain`, `build --native` numa máquina limpa, `doctor` | Standards Track | Accepted (F1, F2, Fases 0 a 3) |
 | [35](AEP-0035.md) | I/O de dados em escala: `data.scan_*` em lotes, `data.sink_*`, `s3://` | Standards Track | Draft |
 | [36](AEP-0036.md) | Shuffle do Frame distribuído: `shuffle`, `group_by`/`join` distribuídos, `gather` | Standards Track | Draft |
-| [37](AEP-0037.md) | FFI para C com capacidade explícita | Standards Track | Accepted (F1 a F4: escalares, `str`, `bytes` e ponteiros, no interpretador, JIT e AOT) |
+| [37](AEP-0037.md) | FFI para C com capacidade explícita | Standards Track | Final |
 | [38](AEP-0038.md) | Editions efectivas e a promessa de compatibilidade | Standards Track | Draft |
 | [39](AEP-0039.md) | Tipos estáticos onde a informação existe: propagação local, exaustividade, payloads | Standards Track | Draft |
 | [40](AEP-0040.md) | `http.serve` multi-núcleo: `opts.workers`, handlers isolados sobre um reactor | Standards Track | Draft |
@@ -66,7 +66,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [52](AEP-0052.md) | Operação em cloud: logs JSON, OTLP e `traceparent`, criptografia, credenciais, cgroups | Standards Track | Draft |
 | [53](AEP-0053.md) | Ajuste fino no `train`: `from:`, `method:`, `data:`, `epochs` e `steps` | Standards Track | Accepted |
 | [54](AEP-0054.md) | Tipos de função: closures anotadas e verificadas, tipos que chegam aos lambdas | Standards Track | Accepted |
-| [55](AEP-0055.md) | Padrões: tuplo, struct, lista com resto, alternativa, `nil` e guardas | Standards Track | Accepted |
+| [55](AEP-0055.md) | Padrões: tuplo, struct, lista com resto, alternativa, `nil` e guardas | Standards Track | Final |
 | [56](AEP-0056.md) | Funções: `fn` local, métodos como valores, `=>` com nome e o valor de um corpo | Standards Track | Accepted |
 | [57](AEP-0057.md) | Dados sem mutação: `P { ..p }`, `xs + ys`, `with`/`without`, reutilização in-place | Standards Track | Accepted |
 | [58](AEP-0058.md) | Pureza verificada: `@pure` por função e `@file:pure` por ficheiro | Standards Track | Accepted |
@@ -78,10 +78,10 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [64](AEP-0064.md) | Rede e criptografia, fase 3: TLS pós-quântico no `net`, opções de socket e codificações | Standards Track | Accepted |
 | [65](AEP-0065.md) | Rede e criptografia, fase 4: módulo `packet`, sockets raw e TUN/TAP | Standards Track | Accepted |
 | [66](AEP-0066.md) | `sql` como especificação: contratos, pool, transacções e conformidade, com os drivers em pacotes | Standards Track | Accepted |
-| [67](AEP-0067.md) | Correcções da toolchain: versões mínimas (MVS), `ayize test` sem `main()`, fim dos descritores `deploy`/`serve` | Standards Track | Accepted |
-| [68](AEP-0068.md) | Gerir um projecto: `remove`, `clean`, `--offline`, `--locked`, workspaces, `ayize ci`, JSON | Standards Track | Accepted |
-| [69](AEP-0069.md) | Contrato de modelo: `Trainable`, `Predictor`, `Generator`, `Embedder`, `Persistent`, `ayize test --model` | Standards Track | Accepted |
-| [72](AEP-0072.md) | Operadores entre colunas, `df["coluna"]` e `Lazy` com o mesmo código | Standards Track | Accepted |
+| [67](AEP-0067.md) | Correcções da toolchain: versões mínimas (MVS), `ayize test` sem `main()`, fim dos descritores `deploy`/`serve` | Standards Track | Final |
+| [68](AEP-0068.md) | Gerir um projecto: `remove`, `clean`, `--offline`, `--locked`, workspaces, `ayize ci`, JSON | Standards Track | Final |
+| [69](AEP-0069.md) | Contrato de modelo: `Trainable`, `Predictor`, `Generator`, `Embedder`, `Persistent`, `ayize test --model` | Standards Track | Final |
+| [72](AEP-0072.md) | Operadores entre colunas, `df["coluna"]` e `Lazy` com o mesmo código | Standards Track | Final |
 | [73](AEP-0073.md) | Testes: anotações com argumentos (`@cases`, `@fails`, `@timeout`…), asserções que mostram os valores, snapshots | Standards Track | Accepted |
 | [74](AEP-0074.md) | `decimal` e `Monetary`: contas exactas e dinheiro em qualquer moeda | Standards Track | Accepted |
 | [75](AEP-0075.md) | Tipos entre módulos: `modulo.Tipo` em anotações, literais e padrões, identidade por ficheiro, `check` para lá do `import` | Standards Track | Accepted |
@@ -96,10 +96,61 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 > especificação, a implementação de referência e os testes têm de existir antes de o
 > AEP passar a `Final`.
 
+## O que está fechado e o que falta (2026-12-31)
+
+Revisto contra o código e o histórico da `develop`. A ordem do trabalho está no [PLANO](../PLANO.md).
+
+**Fechados nesta revisão (`Accepted` → `Final`):** 37, 55, 67, 68, 69 e 72. Todas as fases estão no código, com
+testes e a especificação escrita.
+
+**Código completo, falta a especificação:** 53, 54, 56 a 60 e 62. As fases estão todas entregues e testadas, mas o
+[SPEC.md](../SPEC.md) e o [MODULES.md](../MODULES.md) ainda não as descrevem por inteiro (`@pure`, `P { ..p }`,
+chamadas em cauda, `pow_mod`…). O AEP-1 exige-o para `Final`.
+
+**Entregues, mas ainda em `Draft`.** O código está na `main`; falta o comité aceitar o documento:
+
+| AEP | Entregue | Fora do âmbito, ou por fazer |
+|---:|---|---|
+| 30 — concorrência estruturada | F1 a F3 | — |
+| 33 — observabilidade | F1 a F4 | — |
+| 35 — I/O de dados em escala | F1 a F4 | — |
+| 41 — `bytes` | F1 a F4 | — |
+| 45 — `nn` completo | F1 a F3 | — |
+| 40 — `http.serve` com `opts.workers` | o reactor | paragem limpa, TLS e 24 h de *fuzzing* antes de ser o modo por omissão |
+
+**Em curso, com fases por fazer:**
+
+| AEP | Feito | Falta |
+|---:|---|---|
+| 19 a 25 — backend nativo, GPU, dados distribuídos | ver a tabela seguinte | ver a tabela seguinte |
+| 29 — green threads | F0 a F3 | nada no plano; `Final` depois de uma versão publicada com `green` por omissão |
+| 31 — `spawn` em vários núcleos | F0, F1 | F2 (filas locais, só se as medições o pedirem), F3 (núcleos por omissão) |
+| 32 — memória previsível | F1 a F4 | F5: colector no runtime nativo |
+| 34 — toolchain multiplataforma | fases 0 a 3 | publicar: chave de assinatura, `toolchain-keys.txt`, versão |
+| 36 — shuffle do `Frame` | F1, F2 por TCP | F3: MPI |
+| 38 — editions | F1, F2 | F3: a primeira regra por edição; F4: rever o `COMPATIBILITY.md` |
+| 42 — `task.guard` | F1, F2 | F3: JIT e AOT |
+| 43 — tipagem estática | F1 a F3 | **F4: escrita no ramo `feat/tipagem-estatica-f4`, por refazer sobre a `develop`**; F5, F6 |
+| 46 — ciclo de treino | F1, F2 | F3 (confirmar o que o 69 já deu), F4 |
+| 47 — tensores do dia-a-dia | F1 | F2, F3 |
+| 48 — ergonomia | F1 a F3 | F4 a F6 |
+| 49 — stdlib de sistemas | F1a | F1b, F2 a F4 |
+| 50 — serviços HTTP | F1, F2 | F3, F4 |
+| 61 — rede e cripto, fase 0 | tudo menos o DNS, que passou para o 64 | `Final` com o 64 F2 |
+| 63 — criptografia | todas as PRs | revisão externa: até lá a API é experimental |
+| 66 — `sql` como especificação | fases 1 e 2 | 3 (`sql`), 5 (conformidade), 4 (pacotes) |
+| 73 — testes | PR 1 | PRs 2 a 5 |
+| 74 — `decimal` e `Monetary` | F1 | F2 a F5 |
+| 75 — tipos entre módulos | F1, F2 | F3 (depois do 43 F4), F4 |
+| 76 — gráficos e notebook | F1 | F2 a F5 |
+
+**Por começar:** 51, 52 (a parte de `crypto` veio pelo 63), 64 e 65. O 44 é o roteiro que liga os AEPs 45 a 52. O 39
+foi substituído pelo 43. Os números 70 (pacote de modelo) e 71 (servir e fazer deploy) estão reservados, sem documento.
+
 ## Estado de implementação por AEP — roteiro de backend / numérico / dados (19–25)
 
 Os AEPs 19–25 estão em `Draft` mas têm **entregas parciais já lançadas e testadas**. Esta tabela é a
-fonte canónica do *entregue vs falta* por AEP (cada item entregue tem PR + testes; ver os AEPs para
+fonte do *entregue vs falta* por AEP (cada item entregue tem PR + testes; ver os AEPs para
 detalhe). Versões: ver [CHANGELOG.md](../../CHANGELOG.md).
 
 | AEP | Entregue (✓ testado) | Falta (roteiro) |

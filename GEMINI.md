@@ -22,7 +22,7 @@ Binário: `~/.ayize/bin/ayize` · Docs: `ayize serve doc` (linguagem) / `ayize s
 ## Invariantes que NUNCA quebram
 
 - `cargo test -p ayize-cli -- conformance` passa sem regressões
-- `cargo test -p ayize-stdlib -- gradient` passa (autograd correcto)
+- `cargo test -p ayize-stdlib -- gradcheck` passa, com mais de 0 testes (`-- gradient` corre zero)
 - Toda mudança de API → exemplo executável em `doc/index.html` na mesma PR
 - Zero dependências externas para o utilizador final
 
@@ -63,6 +63,12 @@ cargo build --release -p ayize-cli              # build release
 ayize serve doc                                 # docs da linguagem
 ayize serve dev --az                            # internals com .az side-by-side
 ```
+
+## Plano e ramos
+
+- O plano em vigor é `docs/PLANO.md`; o estado de cada AEP está em `docs/aep/README.md`
+- O trabalho junta-se na `develop`; a `main` segue-a. `push` só com ordem do mantenedor
+- Nunca `cargo fmt`: o repositório não o segue
 
 ## Estilo
 

@@ -1,5 +1,7 @@
 # Roadmap de implementação
 
+> **Histórico.** Desde 2026-12-31, o plano em vigor é o [PLANO](../PLANO.md).
+
 > **Estado:** proposta para aprovação (Fase 0 concluída). **Data:** 2026-12-21.
 > **Base:** [auditoria](AYIZE_CURRENT_STATE_AUDIT.md), [GAP analysis](AYIZE_RUST_GO_GAP_ANALYSIS.md),
 > [ADRs LE-001…018](adr/README.md).

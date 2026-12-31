@@ -52,17 +52,23 @@ let p = infer clf on [1, 2, 2]   // → r.loss, r.accuracy, r.epochs
 let n = s.to_int()?
 ```
 
+## Plano e ramos
+
+- Plano em vigor: `docs/PLANO.md`. Estado dos AEPs: `docs/aep/README.md`
+- O trabalho junta-se na `develop`; `push` só com ordem do mantenedor
+- Nunca `cargo fmt`
+
 ## HTML (doc/index.html, doc/dev.html)
 
 - Exemplos NUNCA comentados (era bug #10 do panel review — fechado)
-- Keywords v0.3 no regex JS: `struct|impl|model|graph|dataset|checkpoint|reflect`
+- Keywords v0.3 no regex JS: `struct|impl|model|graph|dataset|checkpoint`
 - Mudança de API → actualizar exemplo + secção correspondente na mesma sessão
 
 ## Comandos de verificação
 
 ```bash
 cargo test -p ayize-cli -- conformance   # conformance end-to-end
-cargo test -p ayize-stdlib -- gradient  # gradient checking
+cargo test -p ayize-stdlib -- gradcheck # gradientes: têm de correr mais de 0 testes
 cargo build --release -p ayize-cli      # build do binário
 ayize serve doc                         # ver docs no browser
 ayize serve dev --az                    # internals Rust com .az side-by-side

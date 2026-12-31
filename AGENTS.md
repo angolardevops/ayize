@@ -79,7 +79,7 @@ ayize-lang/
 2. **Determinismo** — seed explícita, round-robin no scheduler, ordem de inserção nos mapas.
 3. **Conformance suite** — `cargo test -p ayize-cli -- conformance` tem de passar sem regressões.
 4. **Gradient checking** — `cargo test -p ayize-stdlib -- gradcheck` tem de passar (math correcta).
-   O filtro é `gradcheck`, não `gradient`: os testes chamam-se `gradcheck_*` (24 a 2026-10-14)
+   O filtro é `gradcheck`, não `gradient`: os testes chamam-se `gradcheck_*` (31 a 2026-12-31)
    e `-- gradient` casa com **zero** testes, saindo `ok. 0 passed` — um falso-verde. Confirma
    sempre que o número de testes passados é > 0.
 5. **Doc honesta** — o que a doc diz deve ser o que o código faz. Overclaiming é um BLOCKER (Raschka).
@@ -98,13 +98,15 @@ cargo test -p ayize-cli -- conformance  # baseline
 # 3. Adicionar/actualizar o .out em conformance/ se o comportamento muda
 # 4. Actualizar doc/index.html se a superfície da linguagem muda
 cargo test --workspace                  # verde
+cargo clippy --workspace --all-targets -- -D warnings   # como na CI
 ```
 → usar a skill `/ayize-fix`
 
 ### Adicionar um módulo stdlib
 ```bash
 # 1. Criar crates/ayize-stdlib/src/<modulo>.rs
-# 2. Registar em crates/ayize-interp/src/modules.rs (padrão make_<modulo>)
+# 2. Registar em crates/ayize-interp/src/modules.rs (padrão make_<modulo>), com a assinatura em
+#    crates/ayize-parser/src/stdlib/*.azi (@pure ou @impure)
 # 3. Adicionar entrada em doc/index.html (secção stdlib)
 # 4. Criar conformance/<n>-<modulo>.az + .out
 cargo test --workspace
@@ -149,6 +151,9 @@ git diff main...HEAD  # ver o diff
 ---
 
 ## Registo de agentes
+
+Os agentes e as skills estão em `.claude/`, que fica na máquina e não vai para o repositório (`.gitignore`). Noutra máquina,
+seguem-se as receitas acima.
 
 | Agente | Tipo | Quando usar |
 |---|---|---|
@@ -214,11 +219,20 @@ git diff main...HEAD  # ver o diff
 
 ---
 
-## Contexto de versão
+## Contexto de versão (2026-12-31)
 
-- **Linguagem:** v0.3  
-- **Binário:** 0.54.0  
-- **VSIX:** 0.2.13  
-- **AEPs activos:** 19 (AOT), 20 (GPU produção), 21 (transporte), 22 (rt-std), 23 (Frame dist.), 24 (GPU n-d), 25 (completude AOT)  
-- **Keywords v0.3:** `struct`, `impl`, `model`, `graph`, `dataset`, `checkpoint`, `@annotations`  
-- **Dead keywords removidos:** `extern`, `pipeline`, `with`, `is`, `dict`; `reflect` des-reservado (é builtin: `reflect(T)` → `TypeInfo`)
+- **Linguagem:** v0.3 · **Binário:** 0.54.0 (a 0.55.0 está por publicar) · **VSIX:** 0.2.13
+- **Plano em vigor:** [`docs/PLANO.md`](docs/PLANO.md). É o único. Lê-o antes de começar trabalho novo.
+- **Estado dos AEPs:** [`docs/aep/README.md`](docs/aep/README.md); **decisões:** [`docs/adr/`](docs/adr/README.md) e
+  [`docs/language-engineering/adr/`](docs/language-engineering/adr/README.md)
+- **A seguir:** a F4 da tipagem estática (AEP-0043), que está no ramo `feat/tipagem-estatica-f4` e falta refazer sobre a `develop`
+- **Keywords v0.3:** `struct`, `impl`, `model`, `@annotations`. `graph`, `dataset` e `checkpoint` ainda se lêem, com aviso
+- **Sem utilizadores ainda:** uma quebra entra já, sem edição de transição (AEP-0043), e escreve-se no `CHANGELOG` com **Muda:**
+
+## Ramos e integração
+
+- O trabalho junta-se na `develop`. A `main` segue-a por *fast-forward*.
+- `push`, *merge* no GitHub, *tags* e publicar só com ordem expressa do mantenedor.
+- Cada fase nova de um AEP espera por aprovação.
+- **Nunca corras `cargo fmt`:** o repositório não o segue, e reformata cerca de 250 ficheiros.
+- Mensagens de commit em português, no formato `feat(área): …`; uma quebra leva `!`.

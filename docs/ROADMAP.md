@@ -1,5 +1,7 @@
 # Roteiro — backend compilado (LLVM) e GPU
 
+> A ordem do trabalho, com o que está em curso e o que falta, está no [PLANO](PLANO.md).
+
 Este documento é honesto sobre o **estado actual** e sobre o **trabalho real** que
 falta. Mantém a moldura **núcleo vs. produção** da [`ARCHITECTURE.md`](ARCHITECTURE.md)
 §10: implementado e testado é o **algoritmo/subset**; o *runtime de produção* (binário

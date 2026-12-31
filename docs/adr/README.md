@@ -22,6 +22,26 @@ Contexto que motiva este conjunto: [avaliação de prontidão de 2026-12](../PRO
 
 ## Índice
 
+**Estado** é a decisão, que é do comité. **No código** é o que existe na `develop` a 2026-12-31. O que fazer a seguir
+está no [PLANO](../PLANO.md).
+
+### Fechado
+
+| ADR | Título | Estado | No código | AEPs |
+|----:|---|---|---|---|
+| [0012](0012-paradigma-funcional.md) | Paradigma funcional na Ayize | Aceite | os sete blocos entregues; falta medir o desempenho (fase 3) e a parte da especificação | 54 a 60 (+ 43, 48) |
+
+### Em curso
+
+| ADR | Título | Estado | No código | Portão | AEPs |
+|----:|---|---|---|---|---|
+| [0010](0010-energia-medida.md) | Energia e desempenho como métricas medidas | Proposto | `ayize bench train` e a [linha de base](../BENCHMARKS.md) num Mac; faltam máquinas Linux e CUDA | G0 | — |
+| [0011](0011-reducao-da-superficie.md) | Redução da superfície da linguagem | Proposto · fusão do `finetune` aceite (2026-12-25) | o `finetune` fundiu-se no `train`, e `infer` ambíguo é erro; `graph`, `dataset` e `checkpoint` ainda se lêem, com aviso | — | 27, 28, 53, 69 |
+
+### Por decidir
+
+Nenhum destes começou. Precisam da decisão do comité antes de haver código.
+
 | ADR | Título | Estado | Portão | AEPs |
 |----:|---|---|---|---|
 | [0001](0001-ambito-e-declaracao.md) | Âmbito e declaração da Ayize | Proposto | — | — |
@@ -33,9 +53,9 @@ Contexto que motiva este conjunto: [avaliação de prontidão de 2026-12](../PRO
 | [0007](0007-npu.md) | NPU: alvo de inferência por export, não de treino | Proposto | G4 | 10 |
 | [0008](0008-execucao-heterogenea.md) | Execução heterogénea: colocação estática + offload | Proposto | G5 | — |
 | [0009](0009-escala-multi-no.md) | Escala multi-nó: NCCL, FSDP/ZeRO-3, sequência de paralelismos | Proposto | G6 | 21, 23 |
-| [0010](0010-energia-medida.md) | Energia e desempenho como métricas medidas | Proposto · em implementação ([linha de base](../BENCHMARKS.md)) | G0 | — |
-| [0011](0011-reducao-da-superficie.md) | Redução da superfície da linguagem | Proposto · fusão do `finetune` aceite (2026-12-25) | — | 27, 28, 53 |
-| [0012](0012-paradigma-funcional.md) | Paradigma funcional na Ayize | Aceite | — | 54 a 60 (+ 43, 48) |
+
+As decisões sobre a linguagem (tipos, memória, concorrência, ferramentas) estão nos
+[ADR LE-001 a LE-024](../language-engineering/adr/README.md).
 
 ## Ordem de execução
 
