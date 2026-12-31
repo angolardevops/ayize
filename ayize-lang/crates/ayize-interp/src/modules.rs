@@ -22,7 +22,7 @@ pub const MODULE_NAMES: &[&str] = &[
     "bpe", "bytes", "chat", "checkpoint", "collections", "complex", "context", "crypto", "csv",
     "data", "dataset", "deque", "dist", "dlpack", "encoding", "error", "ffi", "flags", "fs", "func",
     "gguf", "gpt", "hash", "heap", "http", "image", "io", "iter", "json", "kvcache", "linalg", "llama",
-    "log", "math", "metrics", "net", "nn", "objstore", "onnx", "opt", "os", "parallel", "path", "quant",
+    "log", "math", "metrics", "net", "nn", "objstore", "onnx", "opt", "os", "parallel", "path", "plot", "quant",
     "queue", "rag", "random", "regex", "retry", "runtime", "sample", "schedule", "sci", "spm", "sql",
     "stats", "text", "time", "tokenizer", "toml", "trace", "uuid", "vec", "vllm", "yaml", "zero",
     "agent", "task",

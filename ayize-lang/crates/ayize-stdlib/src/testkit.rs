@@ -519,7 +519,7 @@ mod tests {
     fn os_eventos_voltam_iguais_com_qualquer_texto() {
         let path = vec!["a\tb".to_string(), "c\\n\nd".to_string(), String::new()];
         let failed = TestResult { path: path.clone(), passed: false, error: Some("x\r\n\ty\\".into()), duration_ms: 7, kind: "fuzz", fuzz_cases: Some(3), note: None, values: None };
-        let passed = TestResult { path: path.clone(), passed: true, error: None, duration_ms: 0, kind: "model", fuzz_cases: None, note: Some("a\tb".into()) };
+        let passed = TestResult { path: path.clone(), passed: true, error: None, duration_ms: 0, kind: "model", fuzz_cases: None, note: Some("a\tb".into()), values: None };
         for e in [
             TestEvent::Start(path.clone()), TestEvent::Passed(path), TestEvent::Error("e\n".into()),
             TestEvent::NotSelected { other_shard: true }, TestEvent::NotSelected { other_shard: false },

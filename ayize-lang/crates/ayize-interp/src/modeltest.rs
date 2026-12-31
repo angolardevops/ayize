@@ -535,6 +535,7 @@ pub(crate) fn run_suite(name: &str, f: Option<Value>) {
                     kind: "model",
                     fuzz_cases: None,
                     note: None,
+                    values: None,
                 });
                 return;
             }
