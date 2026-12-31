@@ -1,0 +1,3 @@
+import formas
+struct Q { c: formas.Cor  n: int }
+fn main() { let q = Q { c: formas.Tom(3), n: 2 }  print(q.n)  print(q.c) }

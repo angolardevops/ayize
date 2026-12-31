@@ -1,0 +1,2 @@
+import formas
+fn main() { let p = formas.P { x: 7 }  print(p.x) }

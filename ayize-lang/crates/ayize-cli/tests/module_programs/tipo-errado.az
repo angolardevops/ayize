@@ -1,0 +1,4 @@
+import formas
+type P { x: int }
+fn f(p: formas.P) -> int { return p.x }
+fn main() { print("antes")  print(f(P { x: 1 })) }

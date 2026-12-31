@@ -1,0 +1,4 @@
+type C { _n: int
+  fn mais(self) { self._n = self._n + 1 }
+  fn ver(self) -> int { return self._n } }
+fn main() { let mut c = C { _n: 1 }  c.mais()  c._n = c._n * 5  print(c._n)  print(c.ver()) }

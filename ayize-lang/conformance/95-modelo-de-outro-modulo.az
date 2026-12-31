@@ -1,0 +1,40 @@
+// AEP-0069 e AEP-0075: um modelo de outro módulo cumpre os contratos embutidos, ao lado dos contratos `lib.C`.
+import modelos
+import task
+
+struct Gato {
+    nome: string
+}
+
+impl modelos.Fala for Gato {
+    fn fala(self) -> string => self.nome
+}
+
+fn usa(m: Predictor, x: int) -> dyn => infer m on x
+
+fn preve<T: Predictor>(m: T, x: int) -> dyn => m.predict(x)
+
+fn vector<T: Embedder>(m: T, x: int) -> dyn => embed m on x
+
+fn ouve<T: modelos.Fala>(x: T) -> string => x.fala()
+
+fn main() {
+    let m: modelos.Dobro = modelos.dobro()
+    print(infer m on 6, usa(m, 4), preve(m, 5))
+    print(vector(m, 3))
+
+    // Como operando, o `infer` leva parênteses.
+    if (infer m on 1) == 2 {
+        print(ouve(Gato { nome: "Tico" }))
+    }
+
+    // Um tipo do mesmo módulo sem `predict` não é um `Predictor`.
+    match task.guard(fn() => usa(modelos.Mudo { nome: "m" }, 1)) {
+        Ok(v) => {
+            print("passou", v)
+        }
+        Err(e) => {
+            print("${e}".split("\n")[0])
+        }
+    }
+}

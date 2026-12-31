@@ -1,0 +1,3 @@
+enum Cor { Verde  Tom(int) }
+fn v(c: dyn) { match c { Verde => { print(0) }, Tom(n) => { print(n) } } }
+fn main() { v(Tom(8))  v(Verde) }

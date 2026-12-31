@@ -1,0 +1,3 @@
+import formas
+fn f(p: formas.P) -> int { return p.x }
+fn main() { print(f(formas.novo(3))) }

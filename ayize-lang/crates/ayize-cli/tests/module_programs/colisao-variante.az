@@ -1,0 +1,4 @@
+import formas
+enum Cor { Outra  Tom(int) }
+fn qual(c: dyn) { match c { Tom(n) => { print("local", n) }, formas.Tom(n) => { print("modulo", n) }, _ => { print("nada") } } }
+fn main() { qual(Tom(1))  qual(formas.Tom(2))  qual(formas.Verde)  qual(Outra) }

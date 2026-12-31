@@ -1,0 +1,8 @@
+// AEP-0069 e AEP-0075: um contrato embutido não é do módulo, e escreve-se sem prefixo.
+import pecas
+
+fn f<T: pecas.Predictor>(m: T) -> dyn => m.predict(1)
+
+fn main() {
+    print(f)
+}

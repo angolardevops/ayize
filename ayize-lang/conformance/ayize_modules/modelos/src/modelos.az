@@ -1,0 +1,19 @@
+// Modelos escritos em Ayize, para usar de outro ficheiro: cumprem os contratos embutidos sem os nomear.
+struct Dobro {
+    _k: int
+}
+
+impl Dobro {
+    fn predict(self, input: int) -> int => input * self._k
+    fn embed(self, input: int) -> list<int> => [input, self._k]
+}
+
+struct Mudo {
+    nome: string
+}
+
+contract Fala {
+    fn fala(self) -> string
+}
+
+fn dobro() -> Dobro => Dobro { _k: 2 }
