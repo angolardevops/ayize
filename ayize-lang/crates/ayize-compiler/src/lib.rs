@@ -5,6 +5,7 @@
 //! O build base não depende do LLVM (a IR é sempre compilável/testável); a feature
 //! `llvm` liga o backend compilado de verdade.
 
+mod escape;
 pub mod eval_mir;
 pub mod ir;
 pub mod liveness;

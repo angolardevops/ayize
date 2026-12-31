@@ -1,0 +1,44 @@
+// O struct da volta anterior ainda em uso: um, dois, por uma função que o devolve, e sem limite.
+struct P { x: int, y: int }
+struct Q { x: int, y: int }
+struct R { x: int }
+struct S { x: int }
+fn same(q: Q) -> Q { return q }
+
+fn main() {
+  let mut old = P { x: -1, y: 0 }
+  let mut s = 0
+  for i in 0..5 {
+    let p = P { x: i, y: i * 2 }
+    s = s * 10 + p.x - old.x
+    old = p
+  }
+  print(s)
+  print(old.x)
+
+  let mut prev = Q { x: -1, y: 0 }
+  for i in 0..5 {
+    let q = Q { x: i, y: i }
+    print(q.x * 10 + prev.x)
+    prev = same(q)
+  }
+
+  let mut last = R { x: 0 }
+  let mut n = 0
+  while n < 4 {
+    let r = R { x: n + 1 }
+    print(r.x * 10 + last.x)
+    if n % 2 == 0 { last = r }
+    n = n + 1
+  }
+
+  let mut s1 = S { x: 1 }
+  let mut s2 = S { x: 2 }
+  for i in 0..6 {
+    let t = S { x: s1.x + s2.x }
+    s1.x = s1.x + i
+    print(t.x * 100 + s1.x * 10 + s2.x)
+    s1 = s2
+    s2 = t
+  }
+}

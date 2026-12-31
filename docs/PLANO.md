@@ -46,8 +46,8 @@ Só o mantenedor pode fazer os passos marcados com **M**.
 Entrou na `develop` a 2026-12-31, com o `ayize check` a crescer com o tamanho do ficheiro e a correcção dos structs
 devolvidos no código compilado. O AEP-0075 F3 e o AEP-0043 F5 já não esperam por ela.
 
-**Por fechar, no código compilado:** os structs que uma função devolve vivem no heap, e criá-los num ciclo ficou muito
-mais lento; um struct posto numa lista é copiado em vez de partilhado; criar structs num ciclo longo pode esgotar a pilha.
+**Por fechar, no código compilado:** os structs que uma função cria e devolve vivem no heap, e criá-los num ciclo ficou
+muito mais lento. A partilha de structs e a pilha gasta em ciclos longos ficaram corrigidas.
 
 ## 2. Faixas em paralelo
 

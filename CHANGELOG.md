@@ -30,6 +30,15 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
   struct só com campos `int`, `float` e `bool`, como em `p = passo(p, 1)`. O struct ficava na pilha da função que
   acabava. Um struct que alguma função cria e devolve passa a viver no heap; os outros ficam na pilha, como antes.
 
+### Fixed — structs partilhados e structs em ciclos, no código compilado
+
+- Com `ayize run --jit` e `ayize build --native`, um struct só com campos `int`, `float` e `bool` era copiado ao
+  entrar numa lista, num mapa, numa closure ou numa função sem tipos: `let xs = [a]  a.x = 9` não mudava `xs[0].x`.
+  Um struct que o programa muta e partilha assim passa a viver no heap.
+- Criar um desses structs em cada volta de um ciclo longo esgotava a pilha: o JIT abortava e o binário dava `E0522`.
+  Cada `P { … }` passa a usar sempre os mesmos lugares da pilha: um, ou até quatro se o ciclo ainda usar os structs
+  das voltas anteriores, como em `old = p`. Sem um limite para esses, o tipo vai para o heap.
+
 ### Language — structs entre tarefas (AEP-0066, F2)
 
 - Um `struct`, um `enum`, um `set` e um `Result` atravessam um canal, os argumentos de um `spawn` e o resultado de
