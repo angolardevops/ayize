@@ -12,12 +12,31 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
-/// Uma pasta só deste processo: duas corridas da suíte ao mesmo tempo não partilham ficheiros.
-fn run_dir(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("ayize_aot_{name}_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+/// Uma pasta temporária só deste teste, apagada no fim: com nomes fixos, duas suítes ao mesmo tempo apagavam os
+/// ficheiros uma da outra.
+struct OwnDir(std::path::PathBuf);
+
+impl OwnDir {
+    fn new() -> Self {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("ayize_aot_{}_{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        OwnDir(dir)
+    }
+}
+
+impl std::ops::Deref for OwnDir {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for OwnDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// Corre um programa que começa por escrever uma linha e tem de acabar até `limit` depois dela. Conta a partir da
@@ -78,7 +97,7 @@ fn native_binary_matches_interpreter() {
         return;
     }
     let bin = env!("CARGO_BIN_EXE_ayize");
-    let dir = run_dir("cases");
+    let dir = OwnDir::new();
 
     // Um programa por tipo escalar de retorno de `main` (int/float/bool).
     let cases: &[&str] = &[
@@ -298,8 +317,8 @@ fn native_binary_matches_interpreter() {
     for (i, src) in cases.iter().enumerate() {
         let src_path = dir.join(format!("ayize_aot_{i}.az"));
         let bin_path = dir.join(format!("ayize_aot_{i}.bin"));
-        // Os ficheiros que os programas escrevem também ficam na pasta desta corrida.
-        let src = src.replace("/tmp/ayz_aot_", &format!("{}/", dir.display()));
+        // os programas que escrevem ficheiros também os escrevem na pasta do teste.
+        let src = src.replace("/tmp/ayz_", &format!("{}/ayz_", dir.display()));
         std::fs::write(&src_path, src).unwrap();
 
         let build = Command::new(bin)
@@ -329,9 +348,9 @@ fn native_binary_matches_interpreter() {
             "case {i}: native binary output diverges from the interpreter"
         );
 
+        let _ = std::fs::remove_file(&src_path);
         let _ = std::fs::remove_file(&bin_path);
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Um `main` com `?` compila; se acaba num `Err`, o executável falha como o `ayize run`.
@@ -383,7 +402,7 @@ fn native_string_loop_stress_no_crash_bounded_rss() {
         return;
     }
     let bin = env!("CARGO_BIN_EXE_ayize");
-    let dir = std::env::temp_dir();
+    let dir = OwnDir::new();
     let src_path = dir.join("ayize_aot_stress.az");
     let bin_path = dir.join("ayize_aot_stress.bin");
     // 100k iterações: reatribui `s` (concat) sem imprimir (saída pequena); a memória fica
@@ -460,7 +479,7 @@ fn native_temporaries_across_blocks_bounded_rss() {
         return;
     }
     let bin = env!("CARGO_BIN_EXE_ayize");
-    let dir = std::env::temp_dir();
+    let dir = OwnDir::new();
     let src_path = dir.join("ayize_aot_xblk_stress.az");
     let bin_path = dir.join("ayize_aot_xblk_stress.bin");
     let src = r#"enum E { A(string), B }
@@ -511,7 +530,7 @@ fn native_build_rejects_out_of_subset() {
         return;
     }
     let bin = env!("CARGO_BIN_EXE_ayize");
-    let dir = std::env::temp_dir();
+    let dir = OwnDir::new();
     // Programa GENUINAMENTE fora do subset → MIR contém `Unsupported` → build error, SEM binário.
     // (Strings/listas/Result/enums/CLOSURES JÁ compilam — `Dynamic`, não `Unsupported`.) Usamos uma
     // lista VAZIA de `dyn` (`Unsupported`), que continua fora do subset.
@@ -558,7 +577,7 @@ fn native_build_rejects_fixed_size_numbers() {
         eprintln!("feature `jit` desligada — a saltar");
         return;
     }
-    let dir = std::env::temp_dir();
+    let dir = OwnDir::new();
     let src_path = dir.join(format!("ayize_aot_u8_{}.az", std::process::id()));
     let bin_path = src_path.with_extension("bin");
     std::fs::write(&src_path, "fn main() {\n    let b: u8 = 200\n    let c: u8 = 100\n    print(b + c)\n}\n").unwrap();
@@ -584,7 +603,7 @@ fn native_build_rejects_new_patterns_and_method_values() {
         eprintln!("feature `jit` desligada — a saltar");
         return;
     }
-    let dir = std::env::temp_dir();
+    let dir = OwnDir::new();
     let programs = [
         "fn main() { match 3 { n if n > 2 => print(1), _ => print(2) } }",
         "fn main() { match 3 { 1 | 3 => print(1), _ => print(2) } }",
@@ -624,7 +643,7 @@ fn native_build_http_serve_with_named_handler() {
         return;
     }
     let bin = env!("CARGO_BIN_EXE_ayize");
-    let dir = std::env::temp_dir();
+    let dir = OwnDir::new();
     let src_path = dir.join("ayize_aot_http_named.az");
     let bin_path = dir.join("ayize_aot_http_named.bin");
     let _ = std::fs::remove_file(&bin_path);
@@ -656,7 +675,7 @@ fn native_core_binary_is_small_and_stripped() {
         return;
     }
     let bin = env!("CARGO_BIN_EXE_ayize");
-    let dir = std::env::temp_dir();
+    let dir = OwnDir::new();
     let src_path = dir.join("ayize_aot_size.az");
     let bin_path = dir.join("ayize_aot_size.bin");
     let _ = std::fs::remove_file(&bin_path);
@@ -695,7 +714,7 @@ fn native_build_rejects_non_allowlisted_stdlib_call() {
         return;
     }
     let bin = env!("CARGO_BIN_EXE_ayize");
-    let dir = std::env::temp_dir();
+    let dir = OwnDir::new();
     let src_path = dir.join("ayize_aot_stdlib.az");
     let bin_path = dir.join("ayize_aot_stdlib.bin");
     let _ = std::fs::remove_file(&bin_path);
@@ -733,7 +752,7 @@ fn native_dynamic_list_builds_and_runs() {
         return;
     }
     let bin = env!("CARGO_BIN_EXE_ayize");
-    let dir = std::env::temp_dir();
+    let dir = OwnDir::new();
     let src_path = dir.join("ayize_aot_dynlist.az");
     let bin_path = dir.join("ayize_aot_dynlist.bin");
     let _ = std::fs::remove_file(&bin_path);
@@ -775,7 +794,7 @@ fn native_list_oob_aborts_like_interpreter() {
         return;
     }
     let bin = env!("CARGO_BIN_EXE_ayize");
-    let dir = std::env::temp_dir();
+    let dir = OwnDir::new();
     let src_path = dir.join("ayize_aot_oob.az");
     let bin_path = dir.join("ayize_aot_oob.bin");
     let src = "fn main() -> int { let xs = [1, 2]  return xs[5] }\n";
@@ -823,7 +842,7 @@ fn native_stops_at_the_error_point() {
         return;
     }
     let bin = env!("CARGO_BIN_EXE_ayize");
-    let dir = run_dir("stop");
+    let dir = OwnDir::new();
     let cases = [
         (
             "idx",
@@ -933,9 +952,9 @@ fn native_stops_at_the_error_point() {
         assert_eq!(out, "antes\n", "{name}: nothing may run after the error");
         // o MESMO código E05xx que o interpretador reporta (antes: mensagem genérica sem código).
         assert!(err.contains("runtime error") && err.contains(code), "{name}: must report {code}, got: {err}");
+        let _ = std::fs::remove_file(&src_path);
         let _ = std::fs::remove_file(&bin_path);
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// LE-006 (B3): recursão sem fim no binário nativo dá `[E0522]` e exit 1, como o interpretador,
@@ -948,7 +967,7 @@ fn native_deep_recursion_is_e0522_not_sigsegv() {
         return;
     }
     let bin = env!("CARGO_BIN_EXE_ayize");
-    let dir = std::env::temp_dir();
+    let dir = OwnDir::new();
     let cases = [
         ("ayize_aot_rec_inf", "fn f(n: int) -> int { return 1 + f(n + 1) }\nfn main() { print(f(0)) }\n", None),
         (

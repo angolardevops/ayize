@@ -499,7 +499,9 @@ fn jit_matches_interpreter() {
         return;
     }
     let bin = env!("CARGO_BIN_EXE_ayize");
-    let dir = std::env::temp_dir();
+    // só desta execução: com nomes fixos, duas suítes ao mesmo tempo apagavam os ficheiros uma da outra.
+    let dir = std::env::temp_dir().join(format!("ayize_jit_eq_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
     let mut failures = Vec::new();
     for (i, case) in CORPUS.iter().enumerate() {
         let path = dir.join(format!("ayize_jit_eq_{i}.az"));
@@ -521,6 +523,7 @@ fn jit_matches_interpreter() {
         }
         let _ = std::fs::remove_file(&path);
     }
+    let _ = std::fs::remove_dir_all(&dir);
     assert!(
         failures.is_empty(),
         "JIT diverge do interpretador (ou regrediu cobertura):\n{}",
