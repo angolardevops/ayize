@@ -2,7 +2,8 @@
 //! opacos com destrutor. Sem `unsafe`: aqui só se guardam endereços; quem os usa é o C.
 
 use crate::{Error, Func, Ty};
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// Memória da Ayize que o C pode ler e escrever. É um tipo à parte do `bytes` porque esse é imutável e
 /// partilhado: um C que lá escrevesse mudava valores que o programa julga constantes.
@@ -70,9 +71,15 @@ impl Buffer {
 }
 
 /// Um ponteiro do C, opaco: guarda-se e devolve-se, não se desreferencia. Nunca é nulo.
-pub struct Ptr {
+///
+/// Clonar dá outra referência ao mesmo ponteiro, com o mesmo estado: o destrutor corre uma vez, quando a última
+/// desaparece. É assim que ele pode mudar de tarefa (AEP-0066) sem ser libertado por quem o entregou.
+#[derive(Clone)]
+pub struct Ptr(Arc<Inner>);
+
+struct Inner {
     addr: usize,
-    state: RefCell<State>,
+    state: Mutex<State>,
 }
 
 enum State {
@@ -83,22 +90,34 @@ enum State {
     Freed,
 }
 
+impl PartialEq for Ptr {
+    fn eq(&self, other: &Ptr) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for Ptr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Ptr({:#x})", self.0.addr)
+    }
+}
+
 impl Ptr {
     pub(crate) fn new(addr: usize) -> Ptr {
-        Ptr { addr, state: RefCell::new(State::Borrowed) }
+        Ptr(Arc::new(Inner { addr, state: Mutex::new(State::Borrowed) }))
     }
 
     pub(crate) fn addr(&self) -> Result<u64, Error> {
-        match *self.state.borrow() {
+        match *self.0.state() {
             State::Freed => Err(Error::Range("the pointer was already freed".to_string())),
-            _ => Ok(self.addr as u64),
+            _ => Ok(self.0.addr as u64),
         }
     }
 
     /// Liga o destrutor a ESTE valor, em vez de criar outro: todas as cópias que o programa tem do
     /// ponteiro partilham o estado, e nenhuma fica a apontar para memória libertada.
     pub fn own(&self, free: Func) -> Result<(), Error> {
-        let mut st = self.state.borrow_mut();
+        let mut st = self.0.state();
         match *st {
             State::Borrowed => *st = State::Owned(free),
             State::Owned(_) => return Err(Error::Range("the pointer already has a destructor".to_string())),
@@ -109,7 +128,17 @@ impl Ptr {
 
     /// Liberta já. Repetir não faz nada.
     pub fn close(&self) -> Result<(), Error> {
-        let mut st = self.state.borrow_mut();
+        self.0.close()
+    }
+}
+
+impl Inner {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn close(&self) -> Result<(), Error> {
+        let mut st = self.state();
         if let State::Borrowed = *st {
             return Err(Error::Range("the pointer has no destructor (attach one with `lib.handle`)".to_string()));
         }
@@ -123,11 +152,12 @@ impl Ptr {
     }
 }
 
-impl Drop for Ptr {
+impl Drop for Inner {
     fn drop(&mut self) {
         // Pode esperar pelo trinco da biblioteca com o token do escalonador na mão. Não é um impasse:
         // quem tem o trinco está dentro do C, e larga-o antes de pedir o token.
-        if let State::Owned(_) = self.state.get_mut() {
+        let owned = matches!(*self.state(), State::Owned(_));
+        if owned {
             let _ = self.close();
         }
     }

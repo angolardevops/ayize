@@ -1689,7 +1689,7 @@ Traceback (most recent call last):
   File "<case>", line 34, in body
     let t = spawn typed(s: "a", n: 1)
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-[E0571] a value of type kwargs cannot cross a channel (only int/float/bool/string/bytes/nil/list/tuple/map/channel/queue/socket/context/secret key)
+[E0571] a value of type kwargs cannot cross a channel (only data, structs, channels, queues, sockets, contexts and secret keys)
 exit 1
 
 === case ===

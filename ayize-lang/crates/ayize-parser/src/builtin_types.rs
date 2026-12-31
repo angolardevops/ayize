@@ -19,6 +19,7 @@ pub const DTYPES: &[&str] = &[
 pub const STDLIB_OBJECTS: &[&str] = &[
     "Adam", "AdamW", "Agent", "AgentTool", "Args", "Bpe", "BytesBuilder", "BytesReader", "CharTokenizer", "ChatSession", "Classifier",
     "Column", "Complex", "Context", "Dataset", "Deque", "DlCapsule", "Duration", "Error", "Expectation",
+    "FfiBuffer", "FfiLib", "FfiPtr",
     "Frame", "Gen", "Gpt", "Heap", "HfBpe", "Image", "Instant", "Iter", "KemPublic", "KemSecret", "KnowledgeBase",
     "KvAttention", "Lazy", "LazyColumn", "LazyRolling", "Llama", "Loader", "Matrix", "MpiTransport", "MyConn", "PgConn",
     "Plot", "ProcessHandle", "Prompt", "Q4Tensor", "QTensor", "Queue", "RagChat", "Regex", "Rng", "Rolling", "Scope",

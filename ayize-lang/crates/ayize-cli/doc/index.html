@@ -4488,6 +4488,38 @@ fn main() {
 </ul>
 <p>O valor vai de 1 a 1024 e funciona com os dois valores de <code>AYIZE_SCHED</code>. O depurador usa sempre 1,
 para que parar num breakpoint pare o programa todo.</p>
+<h2 id="atravessar">O que atravessa para outra tarefa</h2>
+<p>Num canal, nos argumentos de um <code>spawn</code> e no resultado de um <code>t.wait()</code>, os dados vão por
+<strong>cópia</strong>: números, textos, listas, mapas, conjuntos, enums e structs. Mudar a cópia não muda o original.
+Canais, filas, sockets, contextos e chaves secretas são partilhados. Funções não atravessam (<code>E0571</code>).</p>
+<p>Um <code>struct</code> com um socket ou um ponteiro do C lá dentro <strong>muda de dono</strong>: quem o envia deixa
+de o poder usar, seja por que nome for. Duas tarefas com a mesma ligação misturavam as mensagens uma da outra.</p>
+<pre data-doc="falha"><code>import net
+
+struct Link { sock: TcpStream, sent: int }
+
+fn work(c: Link, back: chan&lt;Link&gt;) {
+    c.sent += 1
+    back &lt;- c                       // gives it back
+}
+
+fn main() {
+    let server = net.listen("127.0.0.1:0")?
+    let c = Link { sock: net.dial(server.local_addr()?)?, sent: 0 }
+    let back = chan(1)
+    spawn work(c, back)
+    let returned = &lt;- back
+    print(returned.sent)
+    print(c.sent)                   // no longer belongs to this task
+}</code></pre>
+<pre class="out bad"><code class="text">1
+Traceback (most recent call last):
+  File "example.az", line 17, in main
+        print(c.sent)                   // no longer belongs to this task
+        ^^^^^^^^^^^^^
+[E0571] this `Link` was moved to another task, because `Link.sock` is a resource: only the task that received it can use it</code></pre>
+<p>Um envio que não chega a acontecer (canal fechado, ou outro caso do <code>select</code>) não tira nada a quem
+envia. Com isto, um conjunto de ligações é um canal: pedir é receber, devolver é enviar.</p>
 <h2 id="spawn-go">Threads isoladas: <code>spawn go</code></h2>
 <p>Para <strong>paralelismo real</strong> (vários núcleos ao mesmo tempo, estilo Go), usa
 <code>spawn go f()</code> — corre <code>f</code> numa OS-thread real (M:N), isolada por snapshot, e
@@ -4504,8 +4536,8 @@ fn main() {
     print(a.wait() + b.wait())      // =&gt; 2178309  (832040 + 1346269)
 }</code></pre>
 <p class="note">O <code>chan</code> é cooperativo e, por omissão, determinista (uma tarefa de cada vez, reprodutível);
-a <code>queue</code> de <code>spawn go</code> é paralelismo real M:N. Só dados (não closures/structs)
-atravessam um canal — caso contrário é erro E0571. Uma tarefa <code>spawn go</code> corre sobre uma
+a <code>queue</code> de <code>spawn go</code> é paralelismo real M:N. <a href="#atravessar">Só dados e structs</a>
+atravessam um canal; uma função é erro E0571. Uma tarefa <code>spawn go</code> corre sobre uma
 cópia dos valores que usa: um <code>chan</code>, uma <code>Task</code> ou um <code>struct</code> não atravessam
 para ela, e o erro <code>E0531</code> diz qual (ex.: <code>go: the task uses `c`, which is a channel</code>)
 e aponta a alternativa — a <code>queue</code> para comunicar, <code>t.wait()</code> para passar o resultado
@@ -8716,8 +8748,9 @@ fn main() {
     print(b.bytes().to_str()?)                       // ayize
 }</code></pre>
 <p>Se o C guardar o endereço de um buffer ou de um texto para depois da chamada, tens de manter o buffer vivo; um
-<code>bytes</code> ou um texto não servem, porque a cópia desaparece no fim da chamada. Buffers e ponteiros não
-atravessam canais (<code>E0571</code>) nem o <code>parallel</code> (<code>E0531</code>). Um programa que acaba com
+<code>bytes</code> ou um texto não servem, porque a cópia desaparece no fim da chamada. Um buffer não
+atravessa canais (<code>E0571</code>), e um ponteiro só dentro de um <code>struct</code>, que
+<a href="#atravessar">muda de dono</a>. Nenhum passa ao <code>parallel</code> (<code>E0531</code>). Um programa que acaba com
 <code>os.exit</code> não corre os destrutores.</p>
 <p><strong>Uma chamada de cada vez por biblioteca.</strong> As chamadas correm fora do escalonador, para não
 pararem as outras tarefas, e por isso podiam coincidir; muitas bibliotecas C não o suportam. Se a tua suporta,
@@ -10954,7 +10987,7 @@ selecção dos mais comuns:</p>
   <tr id="E0561"><td><code>E0561</code></td><td>contrato desconhecido num <code>impl C for T</code>, num <code>type T : C</code> ou no bound de um genérico (<code>fn f&lt;T: C&gt;</code>)</td></tr>
   <tr id="E0565"><td><code>E0565</code></td><td><code>close</code> de um canal já fechado</td></tr>
   <tr id="E0566"><td><code>E0566</code></td><td>valor não corresponde ao tipo anotado da variável (<code>let x: T</code>, runtime)</td></tr>
-  <tr id="E0571"><td><code>E0571</code></td><td>enviar um valor não-dados (closure/struct) por um canal</td></tr>
+  <tr id="E0571"><td><code>E0571</code></td><td>enviar por um canal um valor que não atravessa tarefas (uma função, um buffer), ou usar um <code>struct</code> com um recurso depois de o <a href="#atravessar">enviar</a></td></tr>
   <tr id="E0576"><td><code>E0576</code></td><td>deadlock detetado (todas as tarefas bloqueadas)</td></tr>
   <tr id="E0579"><td><code>E0579</code></td><td>construtor de enum com o número de campos errado (em runtime e, quando a variante é conhecida, já no <code>check</code>)</td></tr>
   <tr id="E0583"><td><code>E0583</code></td><td>uma ou mais tarefas <code>spawn</code> falharam (erro não tratado ou erro interno)</td></tr>
@@ -11299,6 +11332,7 @@ aceite, e <code>Accepted</code> que foi, mesmo que falte implementar uma parte. 
   <tr id="aep-63"><td>63</td><td>Rede e criptografia, fase 2: criptografia por tarefas, com pós-quântica</td><td>Accepted</td></tr>
   <tr id="aep-64"><td>64</td><td>Rede e criptografia, fase 3: TLS pós-quântico, opções de socket e codificações</td><td>Accepted</td></tr>
   <tr id="aep-65"><td>65</td><td>Rede e criptografia, fase 4: módulo <code>packet</code>, sockets raw e TUN/TAP</td><td>Accepted</td></tr>
+  <tr id="aep-66"><td>66</td><td><code>sql</code> como especificação: contratos, pool, transacções e conformidade, sem nomear bases de dados</td><td>Accepted</td></tr>
   <tr id="aep-67"><td>67</td><td>Correcções da toolchain: versões mínimas, <code>ayize test</code> sem <code>main()</code> e fim dos descritores <code>deploy</code>/<code>serve</code></td><td>Accepted</td></tr>
   <tr id="aep-68"><td>68</td><td>Gerir um projecto: <code>remove</code>, <code>clean</code>, <code>--offline</code>, <code>--locked</code>, workspaces e <code>ayize ci</code></td><td>Accepted</td></tr>
   <tr id="aep-69"><td>69</td><td>Contrato de modelo: um modelo escrito em Ayize usa-se como um builtin, e <code>ayize test --model</code></td><td>Accepted</td></tr>

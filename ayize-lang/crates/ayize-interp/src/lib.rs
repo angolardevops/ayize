@@ -12,6 +12,7 @@ mod arity;
 mod assertions;
 pub mod bytes;
 pub mod conc;
+mod crossing;
 pub(crate) mod ds;
 mod crypto;
 pub(crate) mod decimal;

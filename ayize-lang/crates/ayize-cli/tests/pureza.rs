@@ -116,7 +116,7 @@ fn a_cadeia_de_chamadas() {
     recusa("map", "fn g(x: int) -> int { print(x) x }\n@pure\nfn f(xs: [int]) -> [int] => xs.map(g)", &["f → g → print"]);
     recusa("sem_marca", "fn g(x: int) -> int => x\n@pure\nfn f(x: int) -> int => g(x)", &["nothing in `g` is impure: write `@pure`"]);
     // Duas funções que se chamam: a procura acaba.
-    recusa("ciclo", "fn a(x: int) -> int => b(x)\nfn b(x: int) -> int => a(x)\n@pure\nfn f(x: int) -> int => a(x)", &["nothing in `a`"]);
+    recusa("ciclo_de_chamadas", "fn a(x: int) -> int => b(x)\nfn b(x: int) -> int => a(x)\n@pure\nfn f(x: int) -> int => a(x)", &["nothing in `a`"]);
     recusa(
         "propriedade",
         "struct P { x: int }\nimpl P {\n    @property\n    fn d(self) -> int { print(1) self.x }\n}\n@pure\nfn f(p: P) -> int => p.d",

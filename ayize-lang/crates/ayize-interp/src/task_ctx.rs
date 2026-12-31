@@ -80,6 +80,8 @@ pub(crate) struct TaskCtx {
     /// alguém os pede (ver `typing::type_info`). O env é fraco: o registo não pode
     /// segurar o env de uma tarefa (ou da `main` de uma corrida) depois do `teardown`.
     pub(crate) lazy_types: RefCell<Vec<LazyTypes>>,
+    /// Os sockets e ponteiros que mudaram de tarefa e a que esta ainda tem uma referência (ver `crossing`).
+    pub(crate) moved: RefCell<Vec<crate::crossing::MovedResource>>,
     /// Pilha de módulos em carregamento (qualifica os nomes dos tipos).
     pub(crate) module: RefCell<Vec<String>>,
     /// Os `test.describe` activos nesta tarefa (o caminho de um `it`). Uma tarefa
@@ -125,6 +127,7 @@ impl TaskCtx {
             types: RefCell::new(fixed_map()),
             enums: RefCell::new(fixed_map()),
             lazy_types: RefCell::new(Vec::new()),
+            moved: RefCell::new(Vec::new()),
             module: RefCell::new(Vec::new()),
             test_path: RefCell::new(Vec::new()),
             test_tags: RefCell::new(Vec::new()),

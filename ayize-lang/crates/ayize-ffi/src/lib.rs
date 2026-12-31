@@ -154,6 +154,18 @@ pub struct Lib {
     lock: Option<Arc<Mutex<()>>>,
 }
 
+impl PartialEq for Lib {
+    fn eq(&self, other: &Lib) -> bool {
+        self.handle == other.handle
+    }
+}
+
+impl std::fmt::Debug for Lib {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Lib({})", self.name)
+    }
+}
+
 /// Os trincos por biblioteca, pelo handle do sistema: abrir a mesma biblioteca duas vezes (com outro
 /// nome, ou noutra tarefa) dá o mesmo handle, e por isso o mesmo trinco.
 fn lock_for(handle: usize) -> Arc<Mutex<()>> {

@@ -42,7 +42,7 @@ execução.
 | `E0514` | tipo infinito / recursivo não resolúvel | quebra a recursão de tipos |
 | `E0530` | valor anotado como não chamável é chamado | confirma que é uma função |
 | `E0560` | o tipo não satisfaz um contrato: falta um método | implementa o método em falta |
-| `E0561` | contrato desconhecido referido num `type`, num `impl C for T` ou no bound de um genérico (`fn f<T: C>`) | corrige o nome do contrato; um bound tem de ser um `contract` do mesmo módulo |
+| `E0561` | contrato desconhecido referido num `type`, num `impl C for T` ou no bound de um genérico (`fn f<T: C>`) | corrige o nome do contrato; um bound tem de ser um `contract` do módulo, ou `modulo.Contrato` de um importado |
 | `E0613` | parâmetro de tipo inválido: sombreia um tipo embutido (`fn f<int>`) ou `impl S<…>` não repete os parâmetros do `struct S` | usa nomes como `T`/`K`/`V`; repete os parâmetros do struct pela mesma ordem |
 | `E0617` | tipo desconhecido numa anotação (`x: Foo`, `x: Int`), ou um `map` cuja chave não é `string` | corrige o nome (a dica sugere-o), declara o tipo, ou usa `dyn` |
 | `E0624` | um padrão que pode não casar num `let`, parâmetro, `for` ou compreensão (`let [a, b] = xs`). Uma lista pode sempre falhar (AEP-0055) | usa `match`, com um braço para os outros casos |
@@ -381,7 +381,7 @@ Concorrência (ver [CONCURRENCY.md](CONCURRENCY.md)):
 | Código | Causa | Remediação |
 |---|---|---|
 | `E0570` | uma op de concorrência precisa de um programa a correr; também dentro de um handler de `http.serve` com `opts.workers`, que corre isolado fora do escalonador | usa `ayize run` (não o REPL); num handler com `workers`, partilha estado por uma `queue` em vez de canais |
-| `E0571` | valor não atravessa um canal (não transferível) | envia só dados (não closures/structs) |
+| `E0571` | o valor não atravessa um canal (uma função, um buffer), ou é um `struct` com um recurso que já mudou de tarefa | envia dados ou structs; usa o valor na tarefa que o recebeu |
 | `E0558` | a função dada a `parallel.go`/`parallel.map` altera uma variável capturada; a mudança perdia-se, porque corre sobre uma cópia | devolve o resultado, ou envia-o por uma `queue` |
 | `E0572` | envio num canal já fechado | não envies depois de `close` |
 | `E0565` | `close` chamado duas vezes no mesmo canal | fecha-o num só sítio: quem envia |

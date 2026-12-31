@@ -5,6 +5,13 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Language — structs entre tarefas (AEP-0066, F2)
+
+- Um `struct`, um `enum`, um `set` e um `Result` atravessam um canal, os argumentos de um `spawn` e o resultado de
+  `t.wait()`, por cópia.
+- Um `struct` com um socket ou um ponteiro do C dentro muda de dono: usá-lo depois de o enviar dá `E0571`, que diz
+  o campo. Um envio que não acontece não tira nada a quem envia.
+
 ### Language — tipos de outros módulos (AEP-0075, F2)
 
 - `lib.P` escreve-se em anotações, literais, padrões, `impl lib.Fala for Q` e limites de genéricos, e as variantes de

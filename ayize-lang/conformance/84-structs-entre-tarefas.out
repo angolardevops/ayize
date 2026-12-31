@@ -1,0 +1,19 @@
+6 7 Ponto { vizinhos: [Ponto { vizinhos: [], x: 5 }], x: 2 }
+repetido Outro(email) set{a, b}
+ouvido: da main
+ouvido: da tarefa
+1 [da main, da tarefa]
+Conn <moved to another task>
+[E0571] this `Conn` was moved to another task, because `Conn.sock` is a resource: only the task that received it can use it
+[E0571] this `Conn` was moved to another task, because `Conn.sock` is a resource: only the task that received it can use it
+[E0571] this `Conn` was moved to another task, because `Conn.sock` is a resource: only the task that received it can use it
+[E0571] this value was moved to another task, in `Conn.sock`: only the task that received it can use it
+[E0571] this `Conn` was moved to another task, because `Conn.sock` is a resource: only the task that received it can use it
+[E0571] the same `Conn` is sent twice (in `Par.b`): it holds a resource, and a resource has one owner
+[E0571] the same `Conn` is sent twice (in `[1]`): it holds a resource, and a resource has one owner
+[E0571] a value of type function cannot cross a channel (in `ComFuncao.f`) (only data, structs, channels, queues, sockets, contexts and secret keys)
+[E0572] send on a closed channel
+ninguém à espera
+1
+9
+Err(E0571: the result of `abre` holds a resource and was already received by another `wait`)
