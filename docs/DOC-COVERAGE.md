@@ -62,6 +62,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 | `os` | 5/8 | **por documentar:** `os.vars`<br>**sem exemplo executado:** `os.set_env`, `os.signal` |
 | `parallel` | 1/2 | **sem exemplo executado:** `parallel.go` |
 | `path` | 4/6 | **sem exemplo executado:** `path.basename`, `path.parent` |
+| `plot` | 6/6 |  |
 | `quant` | 3/6 | **sem exemplo executado:** `quant.dequantize_q4`, `quant.q4matmul`, `quant.qmatmul` |
 | `queue` | 1/1 |  |
 | `rag` | 3/3 |  |

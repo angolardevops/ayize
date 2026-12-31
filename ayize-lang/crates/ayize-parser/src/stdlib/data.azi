@@ -327,3 +327,19 @@ type Dataset
 @pure named fn split(frac: float, shuffle?: bool, seed?: int) -> (Dataset, Dataset)
 @pure fn to_frame() -> Frame
 @pure fn batch(n: int) -> Dataset
+
+// Gráficos de uma tabela (AEP-0076). Só a tabela vai por posição.
+module plot
+@pure named fn line(table: Frame, *, x: string, y: string, by?: string, title?: string, x_label?: string, y_label?: string, x_unit?: string, y_unit?: string) -> Plot
+@pure named fn bar(table: Frame, *, x: string, y: string, by?: string, title?: string, x_label?: string, y_label?: string, x_unit?: string, y_unit?: string) -> Plot
+@pure named fn scatter(table: Frame, *, x: string, y: string, by?: string, title?: string, x_label?: string, y_label?: string, x_unit?: string, y_unit?: string) -> Plot
+@pure named fn hist(table: Frame, *, x: string, bins?: int, title?: string, x_label?: string, y_label?: string, x_unit?: string, y_unit?: string) -> Plot
+@pure named fn box(table: Frame, *, y: string, x?: string, title?: string, x_label?: string, y_label?: string, x_unit?: string, y_unit?: string) -> Plot
+// A primeira coluna dá os nomes das linhas; as outras são as células.
+@pure named fn heatmap(table: Frame, *, title?: string, x_label?: string, y_label?: string, x_unit?: string, y_unit?: string) -> Plot
+
+type Plot
+// `.svg` ou `.html`, pela extensão.
+@impure fn save(path: string)
+@pure fn to_svg() -> string
+@pure fn to_html() -> string

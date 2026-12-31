@@ -34,7 +34,7 @@ interpretador está em `crates/ayize-interp/src/modules.rs`.
 | Ficheiros / dados | [`io`](#io) · [`fs`](#fs) · [`path`](#path) · [`os`](#os) · [`flags`](#flags) · [`csv`](#csv) · [`json`](#json) · [`toml`](#toml) · [`yaml`](#yaml) · [`encoding`](#encoding) · [`log`](#log) |
 | Erros & controlo | [`error`](#error) · [`context`](#context) |
 | Rede | [`net`](#net) · [`http`](#http) |
-| Tensores / dados analíticos | [`linalg`](#linalg) · [`data`](#data) · [`dataset`](#dataset) · [`image`](#image) |
+| Tensores / dados analíticos | [`linalg`](#linalg) · [`data`](#data) · [`dataset`](#dataset) · [`plot`](#plot) · [`image`](#image) |
 | LLMs / treino | [`nn`](#nn) · [`gpt`](#gpt) · [`tokenizer`](#tokenizer) · [`quant`](#quant) · [`kvcache`](#kvcache) |
 | Formatos / interop de modelos | [`gguf`](#gguf) · [`onnx`](#onnx) · [`dlpack`](#dlpack) |
 | Escala / distribuído | [`dist`](#dist) · [`zero`](#zero) · [`vllm`](#vllm) |
@@ -968,6 +968,26 @@ fn main() {
 
 Fonte: as funções `ds_*` em
 [`crates/ayize-interp/src/modules.rs`](../ayize-lang/crates/ayize-interp/src/modules.rs).
+
+### `plot`
+Gráficos de um `Frame` (AEP-0076). Só a tabela vai por posição; `title`, `x_label`, `y_label`, `x_unit` e
+`y_unit` valem em todas.
+
+| Função | Descrição |
+|---|---|
+| `plot.line(df, x:, y:, by?) -> Plot` | uma linha por valor de `by`; interrompe-se num nulo |
+| `plot.bar(df, x:, y:, by?) -> Plot` | uma barra por linha da tabela, a partir do zero |
+| `plot.scatter(df, x:, y:, by?) -> Plot` | um ponto por linha da tabela |
+| `plot.hist(df, x:, bins?) -> Plot` | contagens por intervalo, como o `numpy.histogram` |
+| `plot.box(df, y:, x?) -> Plot` | mediana, quartis, bigodes e valores de fora |
+| `plot.heatmap(df) -> Plot` | a primeira coluna dá os nomes das linhas, como em `corr()` e `pivot()` |
+
+**`Plot`** — `save(path)` em `.svg` ou `.html`, `to_svg() -> string`, `to_html() -> string`.
+
+Um `x` repetido em `line` e `bar`, mais de 8 séries ou nenhum valor para desenhar são `E0534`. O que não se desenha
+(nulos, `NaN`, infinitos) é dito numa nota do gráfico.
+
+Fonte: [`crates/ayize-stdlib/src/plot/`](../ayize-lang/crates/ayize-stdlib/src/plot/mod.rs).
 
 ### `image`
 Tela RGB com I/O de PPM/PNG. `image.new(w, h) -> Image`;

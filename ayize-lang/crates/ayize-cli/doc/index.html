@@ -139,6 +139,7 @@
 </details>
 <details><summary>Dados</summary>
   <a href="#data">data</a>
+  <a href="#plot">plot</a>
   <a href="#dataset">dataset · image</a>
   <a href="#json">json</a>
   <a href="#csv">csv</a>
@@ -5806,6 +5807,7 @@ fn main() {
 <h2 id="stdlib-dados">Dados</h2>
 <div class="cards">
   <a class="card" href="#data"><b class="m">data</b>Camada semântica para treino (dataset/example) e mini-DataFrame colunar (Frame) para dados tabulares.</a>
+  <a class="card" href="#plot"><b class="m">plot</b>Gráficos de um Frame: linhas, barras, dispersão, histograma, caixas e mapa de calor, em SVG e HTML.</a>
   <a class="card" href="#dataset"><b class="m">dataset · image</b>Carrega dados de treino de ficheiros, divide-os, e lê e escreve imagens.</a>
   <a class="card" href="#json"><b class="m">json</b>Lê, escreve e repara JSON.</a>
   <a class="card" href="#csv"><b class="m">csv</b>Lê e escreve CSV segundo o RFC 4180.</a>
@@ -7366,6 +7368,78 @@ tipada nesses dois formatos ainda não existe. Structs e enums em JSON são do i
 (<code>ayize run</code>): o <code>build --native</code> recusa um programa com
 <code>json.parse(text, T)</code>, e um <code>json.to_string</code> de um struct compilado falha em
 runtime com <code>E0539</code>.</p>
+</section>
+
+<section class="page" id="plot">
+<p class="eyebrow">Biblioteca · dados</p>
+<h1>plot</h1>
+<p class="lead">Desenha um <a href="#data"><code>Frame</code></a> em seis tipos de gráfico, e grava em SVG ou numa página HTML.</p>
+
+<pre data-doc="corre"><code>import data
+import plot
+
+fn main() {
+    let sales = data.from_csv("month,city,tons\n1,Luanda,120\n2,Luanda,135\n3,Luanda,\n1,Huambo,80\n2,Huambo,78\n3,Huambo,95\n")
+    let chart = plot.line(sales, x: "month", y: "tons", by: "city", title: "Sales", y_label: "Sales", y_unit: "t")
+    chart.save("sales.html")
+    print(chart)
+
+    let total = sales.group_by("city", {"tons": "sum"})
+    plot.bar(total, x: "city", y: "sum_tons").save("total.svg")
+}</code></pre>
+<pre class="out"><code class="text">Plot[line: tons by month, 2 values of city, 5 points]</code></pre>
+<table>
+  <tr><th>Função</th><th>Desenha</th></tr>
+  <tr><td><code>plot.line(df, x:, y:, by?)</code></td><td>uma linha por valor de <code>by</code>, pela ordem de <code>x</code></td></tr>
+  <tr><td><code>plot.bar(df, x:, y:, by?)</code></td><td>uma barra por linha da tabela, a partir do zero</td></tr>
+  <tr><td><code>plot.scatter(df, x:, y:, by?)</code></td><td>um ponto por linha; cada valor de <code>by</code> tem uma cor e uma forma</td></tr>
+  <tr><td><code>plot.hist(df, x:, bins?)</code></td><td>quantos valores há em cada intervalo, com os limites do <code>numpy.histogram</code></td></tr>
+  <tr><td><code>plot.box(df, y:, x?)</code></td><td>mediana, quartis, bigodes até 1,5 × IQR e os valores de fora, uma caixa por valor de <code>x</code></td></tr>
+  <tr><td><code>plot.heatmap(df)</code></td><td>uma célula por valor: a primeira coluna dá os nomes das linhas. É a forma de <code>df.corr()</code> e de <code>df.pivot(…)</code></td></tr>
+</table>
+<p>Todas aceitam <code>title</code>, <code>x_label</code>, <code>y_label</code>, <code>x_unit</code> e <code>y_unit</code>. Sem nome, o eixo tem o da coluna. Só a tabela vai por posição.</p>
+<pre data-doc="corre"><code>import data
+import plot
+
+fn main() {
+    let homes = data.from_csv("area,price,zone\n60,95,north\n75,120,north\n82,118,south\n90,150,south\n120,210,north\n")
+    print(plot.scatter(homes, x: "area", y: "price", by: "zone", x_unit: "m²"))
+    print(plot.hist(homes, x: "price", bins: 4))
+    print(plot.box(homes, y: "price", x: "zone"))
+    print(plot.heatmap(homes.corr(), title: "Correlation"))
+}</code></pre>
+<pre class="out"><code class="text">Plot[scatter: price by area, 2 values of zone, 5 points]
+Plot[hist: price, 5 values in 4 bins]
+Plot[box: price by zone, 2 boxes]
+Plot[heatmap: 2 rows × 2 columns]</code></pre>
+<h3 id="plot-metodos">Métodos de <code>Plot</code></h3>
+<table>
+  <tr><th>Método</th><th>Descrição</th></tr>
+  <tr><td><code>save(path)</code></td><td>grava em <code>.svg</code> ou <code>.html</code>, conforme a extensão; outra é <code>E0534</code></td></tr>
+  <tr><td><code>to_svg()</code> · <code>to_html()</code></td><td>o mesmo conteúdo, como texto</td></tr>
+</table>
+<p>A página HTML é um só ficheiro e abre sem rede. Mostra o valor de cada marca ao passar o rato ou com o Tab, os dados numa tabela (até 1000 linhas) e segue o modo escuro. Numa linha com mais de 2000 pontos, os valores estão só na tabela.</p>
+<h3 id="plot-regras">O que o gráfico não esconde</h3>
+<ul>
+  <li><strong>Valores em falta.</strong> Uma linha interrompe-se num nulo. Em todos os gráficos, uma nota diz quantos nulos, <code>NaN</code> e infinitos ficaram de fora.</li>
+  <li><strong>Valores repetidos.</strong> Em <code>bar</code> e <code>line</code>, o mesmo <code>x</code> duas vezes na mesma série é um erro: diz primeiro como os juntar, com <code>group_by</code>.</li>
+  <li><strong>Demasiado para ler.</strong> Mais de 8 séries, 300 barras ou 20 000 pontos é um erro, com o que fazer. Uma linha não tem limite.</li>
+</ul>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>import data
+import plot
+
+fn main() {
+    let sales = data.from_csv("city,tons\nLuanda,120\nLuanda,135\nHuambo,80\n")
+    print(plot.bar(sales, x: "city", y: "tons"))
+}</code></pre>
+<pre class="out"><code class="text">Traceback (most recent call last):
+  File "example.az", line 6, in main
+        print(plot.bar(sales, x: "city", y: "tons"))
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0534] plot.bar: city `Luanda` appears more than once
+  hint: say how to join the values, as in `df.group_by("city", {"tons": "sum"})`</code></pre>
+<p>Para ter uma série por coluna, passa a tabela a comprida com <code>melt</code> e usa <code>by</code>:
+<code>plot.line(df.melt(["month"], "kind", "value"), x: "month", y: "value", by: "kind")</code>.</p>
 </section>
 
 <section class="page" id="csv">
@@ -10865,6 +10939,7 @@ aceite, e <code>Accepted</code> que foi, mesmo que falte implementar uma parte. 
   <tr id="aep-69"><td>69</td><td>Contrato de modelo: um modelo escrito em Ayize usa-se como um builtin, e <code>ayize test --model</code></td><td>Accepted</td></tr>
   <tr id="aep-72"><td>72</td><td>Operadores entre colunas, <code>df["coluna"]</code> e <code>Lazy</code> com o mesmo código</td><td>Accepted</td></tr>
   <tr id="aep-73"><td>73</td><td>Testes: anotações com argumentos, asserções que mostram os valores e snapshots</td><td>Accepted</td></tr>
+  <tr id="aep-76"><td>76</td><td>Gráficos (<code>plot</code>) e notebook (<code>ayize kernel</code>)</td><td>Accepted</td></tr>
 </table>
 </section>
 

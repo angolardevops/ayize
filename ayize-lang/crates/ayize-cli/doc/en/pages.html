@@ -2893,7 +2893,7 @@ task B:             reads 10                writes 11</code></pre>
 </ul>
 <p>The full model is in <code>docs/PACKAGES.md</code> and the syntax of the commands in <code>docs/CLI.md</code> (both in Portuguese).</p>
 </section>
-<section class="page" id="stdlib" data-src="86248373e5d1628b">
+<section class="page" id="stdlib" data-src="0520620292332ec9">
 <p class="eyebrow">Library · models and training</p>
 <h1>The standard library</h1>
 <p class="lead">Every module is imported with <code>import name</code> and ships inside the binary.</p>
@@ -2921,6 +2921,7 @@ task B:             reads 10                writes 11</code></pre>
 <h2 id="stdlib-dados">Data</h2>
 <div class="cards">
   <a class="card" href="#data"><b class="m">data</b>A semantic layer for training (dataset/example) and a columnar mini-DataFrame (Frame) for tabular data.</a>
+  <a class="card" href="#plot"><b class="m">plot</b>Charts of a Frame: lines, bars, scatter, histogram, boxes and heatmap, as SVG and HTML.</a>
   <a class="card" href="#dataset"><b class="m">dataset · image</b>Loads training data from files, splits it, and reads and writes images.</a>
   <a class="card" href="#json"><b class="m">json</b>Reads, writes and repairs JSON.</a>
   <a class="card" href="#csv"><b class="m">csv</b>Reads and writes CSV following RFC 4180.</a>
@@ -3646,6 +3647,44 @@ corpus and not only its end.</p>
 <pre data-n="2"></pre>
 <pre data-n="3"></pre>
 <p class="note"><code>yaml.to_string</code> and <code>toml.to_string</code> share this conversion, so they also write structs and enums (TOML still rejects <code>nil</code>). Typed reading in those two formats does not exist yet. Structs and enums in JSON belong to the interpreter (<code>ayize run</code>): <code>build --native</code> rejects a program with <code>json.parse(text, T)</code>, and a <code>json.to_string</code> of a compiled struct fails at run time with <code>E0539</code>.</p>
+</section>
+
+<section class="page" id="plot" data-src="0a9a027a0d361791">
+<p class="eyebrow">Library · data</p>
+<h1>plot</h1>
+<p class="lead">Draws a <a href="#data"><code>Frame</code></a> as one of six kinds of chart, and saves it as SVG or as an HTML page.</p>
+
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<table>
+  <tr><th>Function</th><th>Draws</th></tr>
+  <tr><td><code>plot.line(df, x:, y:, by?)</code></td><td>one line per value of <code>by</code>, in the order of <code>x</code></td></tr>
+  <tr><td><code>plot.bar(df, x:, y:, by?)</code></td><td>one bar per row of the table, starting at zero</td></tr>
+  <tr><td><code>plot.scatter(df, x:, y:, by?)</code></td><td>one point per row; each value of <code>by</code> has a color and a shape</td></tr>
+  <tr><td><code>plot.hist(df, x:, bins?)</code></td><td>how many values fall in each interval, with the edges of <code>numpy.histogram</code></td></tr>
+  <tr><td><code>plot.box(df, y:, x?)</code></td><td>median, quartiles, whiskers up to 1.5 × IQR and the outliers, one box per value of <code>x</code></td></tr>
+  <tr><td><code>plot.heatmap(df)</code></td><td>one cell per value: the first column names the rows. It is the shape of <code>df.corr()</code> and <code>df.pivot(…)</code></td></tr>
+</table>
+<p>All of them accept <code>title</code>, <code>x_label</code>, <code>y_label</code>, <code>x_unit</code> and <code>y_unit</code>. Without a label, the axis has the name of the column. Only the table goes by position.</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<h3 id="plot-metodos">Methods of <code>Plot</code></h3>
+<table>
+  <tr><th>Method</th><th>Description</th></tr>
+  <tr><td><code>save(path)</code></td><td>writes <code>.svg</code> or <code>.html</code>, by the extension; any other is <code>E0534</code></td></tr>
+  <tr><td><code>to_svg()</code> · <code>to_html()</code></td><td>the same content, as text</td></tr>
+</table>
+<p>The HTML page is a single file and opens offline. It shows the value of each mark on hover or with Tab, the data in a table (up to 1000 rows), and follows dark mode. In a line with more than 2000 points, the values are only in the table.</p>
+<h3 id="plot-regras">What the chart does not hide</h3>
+<ul>
+  <li><strong>Missing values.</strong> A line breaks at a null. In every chart, a note says how many nulls, <code>NaN</code>s and infinities were left out.</li>
+  <li><strong>Repeated values.</strong> In <code>bar</code> and <code>line</code>, the same <code>x</code> twice in one series is an error: first say how to join them, with <code>group_by</code>.</li>
+  <li><strong>Too much to read.</strong> More than 8 series, 300 bars or 20,000 points is an error that says what to do. A line has no limit.</li>
+</ul>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<p>For one series per column, make the table long with <code>melt</code> and use <code>by</code>:
+<code>plot.line(df.melt(["month"], "kind", "value"), x: "month", y: "value", by: "kind")</code>.</p>
 </section>
 
 <section class="page" id="csv" data-src="9c20ddf42e0644af">
@@ -5170,7 +5209,7 @@ corpus and not only its end.</p>
 </table>
 </section>
 
-<section class="page" id="aeps" data-src="5f924851e61d39e1">
+<section class="page" id="aeps" data-src="d34a97aba3c22304">
 <p class="eyebrow">Reference</p>
 <h1>AEPs: evolution proposals</h1>
 <p class="lead">The <strong>AEPs</strong> are the design documents of Ayize, the equivalent of the PEP (Python) or the JEP (Java). They are written in Portuguese; the titles are translated here. <em>Standards Track</em> follows the <strong>spec-first</strong> rule: spec + reference implementation + tests before moving to <code>Final</code>.</p>
@@ -5249,6 +5288,7 @@ corpus and not only its end.</p>
   <tr id="aep-69"><td>69</td><td>Model contract: a model written in Ayize is used like a builtin, and <code>ayize test --model</code></td><td>Accepted</td></tr>
   <tr id="aep-72"><td>72</td><td>Operators between columns, <code>df["column"]</code> and <code>Lazy</code> with the same code</td><td>Accepted</td></tr>
   <tr id="aep-73"><td>73</td><td>Tests: annotations with arguments, assertions that show the values, and snapshots</td><td>Accepted</td></tr>
+  <tr id="aep-76"><td>76</td><td>Charts (<code>plot</code>) and notebook (<code>ayize kernel</code>)</td><td>Accepted</td></tr>
 </table>
 </section>
 
